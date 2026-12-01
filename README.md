@@ -1,2 +1,3 @@
-# obsidian2
+# robsidian
+
 Obsidian opinionated clone
