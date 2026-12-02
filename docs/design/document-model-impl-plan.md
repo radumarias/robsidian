@@ -412,8 +412,10 @@ The note's steps, with the op log:
 3. Otherwise: commit `op_log` `Write { file_id, path, old_hash, new_hash }` and the
    candidate (`dm_doc.candidate`, `cand_upto`); `Storage::write(path, bytes,
    Unchanged(stat))`; then commit step 3 at once (new disk record, candidate as base,
-   covered tail rows deleted, op-log row and candidate removed). On `Conflict`: drop the
-   row and the candidate in one commit, merge the outside change, start again.
+   covered tail rows deleted, op-log row and candidate removed). On any storage error:
+   drop the row and the candidate in one commit (the write did not happen); on
+   `Conflict`, merge the outside change and start again. A new file whose path a file
+   the core does not track holds gets no row: the flush imports that file first.
 4. The retry loop (point 6): if the outside change finds bytes that are not UTF-8, the
    flush for that note is suspended (`dm_file.flags`) and nothing is written until the
    file changes again; the note is then read-only like E22 (a).
@@ -480,18 +482,24 @@ Local or remote, in this order, under the model lock:
 4. Files follow the view (below).
 5. Note twins whose two documents are both held: apply `encode_diff_v1` of the loser
    against the keeper's state vector to the keeper's document (origin `"sync"`, committed
-   as a tail row of the keeper), carry the loser's disk record over to the keeper (the
-   file is at the keeper's path already), send `FileIdReplaced`. The keeper is dirty and
-   gets written.
+   as a tail row of the keeper) and, for a merge nobody has written yet, write
+   `state ["merged", keeper]` in the same commit (only when the vault can write; else
+   nothing is merged). Carry the loser's disk record over to the keeper when the keeper
+   has none (the file is at the keeper's path already), send `FileIdReplaced`. The keeper
+   is dirty and gets written. Text follows written marks only: the diff is applied again
+   for every written mark whose two documents are here (it carries deletes, which add
+   nothing to a state vector), and once more for a mark a delete overwrote since the last
+   step (`Tracking::merged`). Steps 2 to 5 run up to 4 times when following the view
+   imported a file in the way.
 6. Attachments: conflict copies are P1-02d's. In this row a register whose hash differs
    from the disk record keeps the local file as it is.
 7. If repairs remain to be written, arm the repair task: sleep a random 0 to 2,000 ms from
    `Env`, take the lock, compute again, write what is still needed with `try_update` in
-   one transaction (origin `"sync"`), including `state ["merged", keeper]`, `["live"]`
-   for resurrections and the folder and file renames.
+   one transaction (origin `"sync"`): folder and attachment merges, `["live"]` for
+   resurrections and the folder and file renames. A note merge is never the task's (step
+   5 writes it with its text).
 
-A remote note update for a merged loser whose state vector passes the keeper's is carried
-into the keeper the same way. A remote note update for an id with no entry yet is stored
+A remote note update for a merged loser is carried into the keeper the same way. A remote note update for an id with no entry yet is stored
 (new lineage) and shows when its entry arrives.
 
 ### Files following the view
@@ -500,7 +508,10 @@ Desired paths come from the view, current paths from `dm_file` and `dm_folder`.
 
 1. Folders in target order, shallowest first: create missing ones
    (`create_dir_all`); move one whose local path differs (`RenameDir` through the op log),
-   then update the current paths of everything under it in memory.
+   then update the current paths of everything under it in memory. A folder whose target
+   lies under its own current path (two devices broke one cycle differently) first moves
+   to a `.robsidian-move-<16 hex>` name in its parent. Passes repeat while they make
+   progress, up to twice the number of folders.
 2. Files: move each whose local path differs (`Rename`). When the target is held by a
    tracked file that moves too, the chain is broken by moving one file to a hidden
    `.robsidian-move-<16 hex>` name in the same folder first; the op log covers a crash.
@@ -510,8 +521,10 @@ Desired paths come from the view, current paths from `dm_file` and `dm_folder`.
    file's hash must match the disk record; if not, the outside change is merged first.
 4. Entries with a held document and no local file are written from the document (no
    BOM, `\n`). Entries without a held document get no file yet.
-5. A merge loser waiting for the keeper's document keeps its own file where it is, and
-   the keeper gets no file (E5).
+5. A merge loser waiting for the keeper's document keeps its own file, and the keeper
+   gets no file (E5); when the keeper's path changes, the loser's file moves there (it
+   stands for the keeper on disk). A dirty note with no file waits while another entry's
+   file holds its path, so the flush rests.
 6. Folders that left the view are removed when empty, never with anything untracked in
    them.
 
@@ -716,6 +729,35 @@ attached vault's first download (P4-12, E6a) needs it.
 6. The codes and kinds above are accepted.
 7. UTC dates.
 8. `VaultId` is never replaced; document-model.md is fixed to match.
+
+## Fixes from P1-02c's random runs
+
+P1-02c's seeded runs (`vault/tests/random.rs`, `ROBSIDIAN_PROP_RUNS=10000`) found these in
+this row's code. Each has a regression test that failed before its fix; the seed run
+named is the one the shrinker started from.
+
+| Bug | Root cause | Fix | Test |
+|---|---|---|---|
+| Twin merged, then renamed: doubled | The text merge ran at once, the `merged` mark with the repairs after the jitter; a rename in between ended the clash with the text already in the keeper. Also a third note at the path, unknown to the merging device | Mark and text in one commit (`after::merge_twin`); text follows written marks only; the repair task never writes a note merge | `twin_merge_then_rename_doubles`, `twins_then_a_third_note_at_their_path` |
+| Waiting twin after a restart: busy for ever | The waiting loser's file stayed at the old path when the keeper was renamed; the flush met it (`Exists`), imported nothing and asked for another step | The loser's file follows the keeper (`files::stand_in`); `flush::writable` waits while another entry's file holds the path | `twins_rename_and_third_twin_settle_after_restart`, `waiting_twin_file_follows_its_renamed_keeper` |
+| Folder under the folder that takes its path | Following the view renamed a folder into its own subtree; storage refused it | Step aside to a temp name in its parent first, through the op log; passes repeat while they make progress | `folders_moved_into_each_other`, `folder_moves_under_the_folder_that_takes_its_path`, `crash_sweep_folder_move_under_its_own_path` |
+| A failed write left its row | Only `Conflict` and `AlreadyExists` ended the row; recovery later judged a changed file by the stale row and took the candidate as base | Any storage error ends the row and drops the candidate | `failed_write_ends_its_row` |
+| `write_file` over an unseen outside change: doubled | The bytes, built from the changed file, went over a document without that change; the write then met the changed file and merged it again | `scan::merge_before_write` merges the file first (with the fetch, without the flush) and keeps the lock; `write_onto_note` merges against the file's text; a conflict with the base behind is a conflict copy | `write_file_over_an_unseen_outside_change_doubles`, `write_file_over_an_unseen_outside_change_keeps_in_app_edits` |
+| Merge by hunks drops or undoes a delete, doubles text (seed run 7079) | A hunk was judged from its ranges only; next to the other side's change its two sides stood for different base ranges | Runs carry base ranges; a hunk is decided only where both sides stand for one base range, a one-sided hunk also at its shifted places | `merge_by_hunks_keeps_deletes_next_to_a_hunk`, `model::text` tests |
+| A twin loser's deletes lost (strict seed runs 1257, 7290) | The loser's diff was applied only when its state vector passed the keeper's; a mark a delete overwrote stopped the carry | The diff is always applied; `Tracking::merged` carries once more when a delete overwrites a mark | `twin_loser_deletes_reach_its_keeper`, `twin_mark_overwritten_by_a_delete_still_carries_deletes` |
+| A crash after a new note's write met an untracked file: text lost (runs 11453, 12888 from 10000) | The row began before the write met the file; recovery took the file for the note's own write changed outside | The flush stats a new file's path before its row | `crash_sweep_create_over_an_untracked_file` |
+| A crash in a move of a file changed outside: doubled (run 17417 from 10000) | `Rename` recovery found the file at `to` with an unknown hash and left the record at `from`; the scan imported it | The file at `to` only is the note's, recorded with its old stat | `crash_sweep_move_of_a_file_changed_outside` |
+
+Two more need a design change and are left as Known limits 8 and 9 of the note, each
+with an ignored test: `three_twins_decided_apart_double` (seed runs 11677 and 16775 from
+10000) and `twin_mark_overwritten_by_a_restore_doubles` (runs 10651 and 11384).
+
+The harness also learned the mass-delete guard (an entry held with its file gone), no
+longer skips `write_file` over an unmerged outside change (it predicts both merges), and
+accepts a change that went to a conflict copy under Known limit 7 when it was left for a
+later scan or when the device crashed after the call. It knows a conflict copy by its id
+(from the `conflictCopy` warning), with the markers the copy held when it was made, so a
+copy renamed later still counts as one for I2.
 
 ## Diff review
 

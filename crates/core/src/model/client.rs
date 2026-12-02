@@ -95,11 +95,6 @@ pub(crate) fn text_of(doc: &Doc) -> String {
     text.get_string(&txn)
 }
 
-/// Whether `a` holds everything `b` holds (by state vector; deletions are not counted).
-pub(crate) fn covers(a: &StateVector, b: &StateVector) -> bool {
-    b.iter().all(|(client, clock)| a.get(client) >= *clock)
-}
-
 /// Whether `a` holds everything `b` holds apart from the clock ranges in `except`
 /// (`(client, from, to)`, `to` exclusive): what a deleted note's `gone` must cover of its
 /// state vector, the ranges a link rewrite listed in `rw` aside (E7a).

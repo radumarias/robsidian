@@ -138,46 +138,85 @@ pub(crate) fn grapheme_distance(a: &str, b: &str) -> usize {
         .sum()
 }
 
+/// One run of `diff(base, side)`: its range in `side` and the range of `base` it stands
+/// for, in byte offsets. A removal is a point of `side`, an insertion a point of `base`.
 #[derive(Clone, Copy, Debug)]
 struct Run {
     tag: Tag,
     start: usize,
     end: usize,
+    base_start: usize,
+    base_end: usize,
 }
 
-/// Runs of `diff(base, side)` in byte offsets of `side`. A removal is a point.
 fn runs(ops: &[Op]) -> Vec<Run> {
     let mut out = Vec::new();
-    let mut pos = 0;
+    let (mut pos, mut at) = (0, 0);
     for op in ops {
-        if op.tag == Tag::Remove {
-            out.push(Run {
-                tag: Tag::Remove,
-                start: pos,
-                end: pos,
-            });
-        } else {
-            out.push(Run {
-                tag: op.tag,
-                start: pos,
-                end: pos + op.text.len(),
-            });
-            pos += op.text.len();
-        }
+        let len = op.text.len();
+        let (side, base) = match op.tag {
+            Tag::Equal => (len, len),
+            Tag::Remove => (0, len),
+            Tag::Insert => (len, 0),
+        };
+        out.push(Run {
+            tag: op.tag,
+            start: pos,
+            end: pos + side,
+            base_start: at,
+            base_end: at + base,
+        });
+        pos += side;
+        at += base;
     }
     out
 }
 
-fn unchanged(runs: &[Run], start: usize, end: usize) -> bool {
-    if start < end {
-        runs.iter()
-            .any(|r| r.tag == Tag::Equal && r.start <= start && end <= r.end)
-    } else {
-        !runs.iter().any(|r| {
-            (r.tag == Tag::Remove && r.start == start)
-                || (r.tag == Tag::Insert && r.start < start && start < r.end)
-        })
+/// The base points a point of the side can stand for: one, except where base text was
+/// removed at it (then from before to after the removal).
+fn base_points(runs: &[Run], point: usize) -> (usize, usize) {
+    let first = runs.partition_point(|r| r.end < point);
+    let mut found: Option<(usize, usize)> = None;
+    for r in runs[first..].iter().take_while(|r| r.start <= point) {
+        let (lo, hi) = match r.tag {
+            Tag::Equal if r.start < point && point < r.end => {
+                let at = r.base_start + point - r.start;
+                (at, at)
+            }
+            Tag::Equal if point == r.start => (r.base_start, r.base_start),
+            Tag::Equal => (r.base_end, r.base_end),
+            Tag::Remove | Tag::Insert => (r.base_start, r.base_end),
+        };
+        found = Some(found.map_or((lo, hi), |(a, b)| (a.min(lo), b.max(hi))));
     }
+    found.unwrap_or((0, 0))
+}
+
+/// The base range a range of the side holds unchanged: a range inside one equal run, or a
+/// point where no base text was removed and that is not strictly inside an insertion.
+fn unchanged(runs: &[Run], start: usize, end: usize) -> Option<(usize, usize)> {
+    if start < end {
+        return runs
+            .iter()
+            .find(|r| r.tag == Tag::Equal && r.start <= start && end <= r.end)
+            .map(|r| (r.base_start + start - r.start, r.base_start + end - r.start));
+    }
+    let inside = runs.iter().any(|r| {
+        (r.tag == Tag::Remove && r.start == start)
+            || (r.tag == Tag::Insert && r.start < start && start < r.end)
+    });
+    let (lo, hi) = base_points(runs, start);
+    (!inside && lo == hi).then_some((lo, lo))
+}
+
+/// Whether the range of the side can stand for the base range `base`: each end can stand
+/// for the base point at that end.
+fn stands_for(runs: &[Run], start: usize, end: usize, base: (usize, usize)) -> bool {
+    let within = |point, at| {
+        let (lo, hi) = base_points(runs, point);
+        lo <= at && at <= hi
+    };
+    within(start, base.0) && within(end, base.1)
 }
 
 /// A range `x` of `onto` (byte offsets) and the text of `other` that stands in its place.
@@ -234,6 +273,120 @@ fn hunks(ops: &[Op]) -> Vec<Hunk> {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Conflict;
 
+/// Which side changed a hunk since the base.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Changed {
+    Onto,
+    Other,
+}
+
+/// The side that changed the hunk `x` of `onto` against `y` of `other`, when the other
+/// side holds it unchanged and both stand for the same base range.
+fn changed(ro: &[Run], rt: &[Run], x: (usize, usize), y: (usize, usize)) -> Option<Changed> {
+    match (unchanged(ro, x.0, x.1), unchanged(rt, y.0, y.1)) {
+        (Some(base), None) if stands_for(rt, y.0, y.1, base) => Some(Changed::Other),
+        (None, Some(base)) if stands_for(ro, x.0, x.1, base) => Some(Changed::Onto),
+        _ => None,
+    }
+}
+
+/// How far a hunk that only inserts or only removes is shifted over the equal text next
+/// to it, each way.
+const SHIFT_LIMIT: usize = 256;
+
+/// One side of a hunk: its text, its range, and the ends of the hunks around it.
+#[derive(Clone, Copy)]
+struct Side<'t> {
+    text: &'t str,
+    start: usize,
+    end: usize,
+    lo: usize,
+    hi: usize,
+}
+
+/// The ranges of `full` and points of `flat` that a hunk with text on one side only
+/// takes when shifted over the equal text next to it, one char at a time, to the right
+/// (the char after it is the first of its text) or to the left (the char before it is
+/// the last).
+fn shifts(full: Side<'_>, flat: Side<'_>, right: bool) -> Vec<(usize, usize, usize)> {
+    let mut out = Vec::new();
+    let (mut start, mut end, mut point) = (full.start, full.end, flat.start);
+    for _ in 0..SHIFT_LIMIT {
+        let next = if right {
+            full.text[end..].chars().next()
+        } else {
+            full.text[..start].chars().next_back()
+        };
+        let Some(ch) = next else {
+            break;
+        };
+        let len = ch.len_utf8();
+        let fits = if right {
+            end + len <= full.hi
+                && point + len <= flat.hi
+                && full.text[start..].starts_with(ch)
+                && flat.text[point..].starts_with(ch)
+        } else {
+            start >= full.lo + len
+                && point >= flat.lo + len
+                && full.text[..end].ends_with(ch)
+                && flat.text[..point].ends_with(ch)
+        };
+        if !fits {
+            break;
+        }
+        (start, end, point) = if right {
+            (start + len, end + len, point + len)
+        } else {
+            (start - len, end - len, point - len)
+        };
+        out.push((start, end, point));
+    }
+    out
+}
+
+/// The places a hunk can equally stand: itself, and, when one of its sides is empty, the
+/// hunk shifted over the equal text around it (an insertion of `ab` before `a` is one of
+/// `ba` after it), within `lo` and `hi`, the ends of its neighbours.
+fn places(
+    onto: &str,
+    other: &str,
+    hunk: &Hunk,
+    lo: (usize, usize),
+    hi: (usize, usize),
+) -> Vec<((usize, usize), (usize, usize))> {
+    let xs = Side {
+        text: onto,
+        start: hunk.x_start,
+        end: hunk.x_end,
+        lo: lo.0,
+        hi: hi.0,
+    };
+    let ys = Side {
+        text: other,
+        start: hunk.y_start,
+        end: hunk.y_end,
+        lo: lo.1,
+        hi: hi.1,
+    };
+    let mut out = vec![((xs.start, xs.end), (ys.start, ys.end))];
+    let (full, flat, inserts) = match (xs.start == xs.end, ys.start == ys.end) {
+        (true, false) => (ys, xs, true),
+        (false, true) => (xs, ys, false),
+        _ => return out,
+    };
+    for right in [true, false] {
+        for (start, end, point) in shifts(full, flat, right) {
+            out.push(if inserts {
+                ((point, point), (start, end))
+            } else {
+                ((start, end), (point, point))
+            });
+        }
+    }
+    out
+}
+
 /// The changes `other` made since `base` that `onto` lacks, as hunks to apply onto `onto`.
 pub(crate) fn merge_text(base: &str, onto: &str, other: &str) -> Result<Vec<Hunk>, Conflict> {
     if onto == other {
@@ -241,15 +394,28 @@ pub(crate) fn merge_text(base: &str, onto: &str, other: &str) -> Result<Vec<Hunk
     }
     let ro = runs(&diff(base, onto));
     let rt = runs(&diff(base, other));
+    let all = hunks(&diff(onto, other));
     let mut take = Vec::new();
-    for h in hunks(&diff(onto, other)) {
-        match (
-            unchanged(&ro, h.x_start, h.x_end),
-            unchanged(&rt, h.y_start, h.y_end),
-        ) {
-            (true, false) => take.push(h),
-            (false, true) => {}
-            _ => return Err(Conflict),
+    for (i, h) in all.iter().enumerate() {
+        let lo = i
+            .checked_sub(1)
+            .map_or((0, 0), |p| (all[p].x_end, all[p].y_end));
+        let hi = all
+            .get(i + 1)
+            .map_or((onto.len(), other.len()), |n| (n.x_start, n.y_start));
+        let mut found = None;
+        for (x, y) in places(onto, other, h, lo, hi) {
+            match (found, changed(&ro, &rt, x, y)) {
+                (_, None) => {}
+                (None, side) => found = side,
+                (Some(f), Some(side)) if f != side => return Err(Conflict),
+                _ => {}
+            }
+        }
+        match found {
+            Some(Changed::Other) => take.push(h.clone()),
+            Some(Changed::Onto) => {}
+            None => return Err(Conflict),
         }
     }
     Ok(take)
@@ -362,6 +528,64 @@ mod tests {
         assert_eq!(merge_text("ab\n", "aXb\n", "aYb\n"), Err(Conflict));
         // A change both made is kept once.
         assert_eq!(merge_text("a\n", "a\nb\n", "a\nb\n"), Ok(Vec::new()));
+    }
+
+    /// The merge by hunks of the design's examples: E26a (b) and (c), E28b both ways, and
+    /// E28c.
+    #[test]
+    fn merge_by_hunks_examples() {
+        let merged =
+            |base, onto, other| merge_text(base, onto, other).map(|h| merged_string(onto, &h));
+        assert_eq!(
+            merge_text("Milk\n", "Milk\nEggs\nBread\n", "Milk\nEggs\n"),
+            Ok(Vec::new())
+        );
+        assert_eq!(
+            merged("Milk\n", "Milk\nEggs\n", "Milk\nEggs\nJam\n"),
+            Ok("Milk\nEggs\nJam\n".to_owned())
+        );
+        let (a, b) = ("Hello brave world\nTuesday\n", "Hello world!\nTuesday\n");
+        for (onto, other) in [(a, b), (b, a)] {
+            assert_eq!(
+                merged("Hello world\n", onto, other),
+                Ok("Hello brave world!\nTuesday\n".to_owned())
+            );
+        }
+        assert_eq!(
+            merged(
+                "Hello world\nTuesday\n",
+                "Hello world\nTuesday\n",
+                "Hello world\nTuesday\nCall Ana\n"
+            ),
+            Ok("Hello world\nTuesday\nCall Ana\n".to_owned())
+        );
+        assert_eq!(
+            merge_text(
+                "Hello world\n",
+                "Hello world\nTuesday\n",
+                "Hello world\nWednesday\n"
+            ),
+            Err(Conflict)
+        );
+    }
+
+    /// A hunk is taken or kept only when both sides stand for the same base range there.
+    /// Judged from its ranges alone, a change right at a hunk's edge made the hunk's two
+    /// sides stand for different places: a delete was dropped (`S2r`), undone (`D7fV4c`),
+    /// or a hunk went in whole although part of it was there already (`E1l` twice). Each
+    /// conflicts now, and the scratch merge applies both sides.
+    #[test]
+    fn hunks_at_a_change_of_the_other_side_conflict() {
+        for (base, onto, other) in [
+            ("S2rA1fB3j", "C4sS2r", "A1fB3j"),
+            ("#D7fV4c\n\n", "J10b\n#", "#D7fV4c\n\nY11h"),
+            ("T2u\nE1l\n", "T2uX5k\n\nK4dE1lN3z\n\n", "T2u\nE1l\nJ6t"),
+        ] {
+            assert_eq!(merge_text(base, onto, other), Err(Conflict), "{base:?}");
+        }
+        // An insertion the two diffs place on either side of equal text is one change.
+        let hunks = merge_text("a\nb\n", "A\nb\n", "a\nb\nc\n").unwrap();
+        assert_eq!(merged_string("A\nb\n", &hunks), "A\nb\nc\n");
     }
 
     #[test]

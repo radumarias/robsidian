@@ -358,6 +358,16 @@ async fn rename(
         (None, Some(bytes)) if Hash::of(bytes) == hash => {
             rows.extend(record_at(cx, m, id, to).await?);
         }
+        // The file moved, and its bytes changed outside the app before or after the move:
+        // it keeps its recorded stat at the new path, as a move does, so the change is
+        // still seen and merged. Left recorded at `from`, it was imported at `to` as a new
+        // note holding this note's text a second time.
+        (None, Some(_)) => {
+            if let Some(record) = m.files.get(&id).cloned() {
+                let stat = record.stat.clone();
+                rows.push(Row::PutFile(id, moved_record(record, to.clone(), stat)));
+            }
+        }
         // Both present: `to` is someone else's and the scan imports it; or neither.
         _ => {}
     }

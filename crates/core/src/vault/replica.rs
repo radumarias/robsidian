@@ -104,9 +104,8 @@ pub(crate) async fn apply_items(
                 rows.push(Row::Commit(m.receive_vault(&update)?));
             }
             SyncItem::Note(id, update) => {
-                if update == client::EMPTY_UPDATE {
-                    continue;
-                }
+                // A note created empty has a document with no update at all: its empty
+                // item is still stored, or the note would never be readable here.
                 let fresh = !m.stored.contains(&id) && !m.notes.contains_key(&id);
                 if fresh {
                     let lineage = LineageId::generate(&*m.env);
@@ -116,6 +115,9 @@ pub(crate) async fn apply_items(
                         lineage: Some(lineage),
                         base: client::EMPTY_UPDATE.to_vec(),
                     });
+                }
+                if update == client::EMPTY_UPDATE {
+                    continue;
                 }
                 if let Some(mut commit) = m
                     .apply_note_update(id, &update, super::persist::Source::Received)

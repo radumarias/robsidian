@@ -197,6 +197,12 @@ async fn write_logged(
     let Some(path) = write.record.path.clone() else {
         return Ok(Written::Skipped);
     };
+    // A new file's path taken by a file the core does not track: no row. A row whose
+    // write a crash cut off would be recovered against that file as if it were this
+    // note's, changed outside, and its text would replace the note's.
+    if write.when == WriteCondition::CreateNew && cx.files().stat(&path).await?.is_some() {
+        return Ok(Written::Exists);
+    }
     let done = m
         .commit(vec![
             Row::OpBegin(FileOp::Write {
@@ -225,12 +231,14 @@ async fn write_logged(
             .await?;
             Ok(Written::Done)
         }
-        Err(e)
-            if matches!(
-                e.kind,
-                StorageErrorKind::Conflict | StorageErrorKind::AlreadyExists
-            ) =>
-        {
+        // The write did not happen (storage replaces a file atomically, or reports an
+        // error): the row and the candidate end, as every other file operation's row
+        // does. Left open, a later recovery would judge the file by this write's hashes
+        // and candidate after the file or the record had moved on: a file changed outside
+        // meanwhile matches neither hash, and the candidate it was never written from
+        // can become the base and lose the in-app edits. A crash never gets here, since
+        // the commit fails with it; its row stays for recovery.
+        Err(e) => {
             m.commit(vec![
                 Row::OpEnd(seq),
                 Row::SetCandidate {
@@ -239,13 +247,12 @@ async fn write_logged(
                 },
             ])
             .await?;
-            Ok(if e.kind == StorageErrorKind::Conflict {
-                Written::Conflict
-            } else {
-                Written::Exists
-            })
+            match e.kind {
+                StorageErrorKind::Conflict => Ok(Written::Conflict),
+                StorageErrorKind::AlreadyExists => Ok(Written::Exists),
+                _ => Err(e.into()),
+            }
         }
-        Err(e) => Err(e.into()),
     }
 }
 
@@ -269,9 +276,15 @@ pub(crate) async fn flush_note(cx: &Arc<VaultInner>, m: &mut Model, id: FileId) 
                 _ => {}
             },
             Written::Exists => {
-                if let Some(path) = m.vault.view.files.get(&id).cloned() {
-                    super::scan::import_paths(cx, m, vec![path]).await?;
+                let Some(path) = m.vault.view.files.get(&id).cloned() else {
+                    return Ok(changed);
+                };
+                // Another entry's file holds the path: it moves away first, and the note
+                // waits (`writable`). Only a file the core does not track is imported.
+                if m.record_at(&path).is_some() {
+                    return Ok(changed);
                 }
+                super::scan::import_paths(cx, m, vec![path]).await?;
                 return Ok(true);
             }
         }
@@ -279,11 +292,18 @@ pub(crate) async fn flush_note(cx: &Arc<VaultInner>, m: &mut Model, id: FileId) 
     Ok(changed)
 }
 
-/// Whether a dirty note can be written here.
+/// Whether a dirty note can be written here. A note with no file yet waits while another
+/// entry's file holds its path (a merge loser standing for its keeper, a move not done
+/// yet): writing would only meet that file again, and the flush would never rest.
 fn writable(m: &Model, id: FileId) -> bool {
     match m.files.get(&id) {
         Some(r) => !r.suspended && r.path.is_some(),
-        None => m.vault.view.files.contains_key(&id),
+        None => m
+            .vault
+            .view
+            .files
+            .get(&id)
+            .is_some_and(|p| m.record_at(p).is_none_or(|other| other == id)),
     }
 }
 

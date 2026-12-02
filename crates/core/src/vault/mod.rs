@@ -580,7 +580,8 @@ impl Vault {
     }
 
     /// Writes a file. Onto a note, the new text is merged in as an outside change with
-    /// origin `Local` (E23). `modified`, the file time an import would keep, is accepted
+    /// origin `Local` (E23), once a change made to the note's file outside the app and not
+    /// merged yet is merged. `modified`, the file time an import would keep, is accepted
     /// and not applied yet: the file gets the time of the write.
     ///
     /// # Errors
@@ -597,7 +598,7 @@ impl Vault {
         self.inner.check_open()?;
         self.inner
             .run(move |cx| async move {
-                let mut m = cx.lock_model().await;
+                let mut m = scan::merge_before_write(&cx, &path).await?;
                 ops::write_file(&cx, &mut m, path, bytes, overwrite, modified).await
             })
             .await

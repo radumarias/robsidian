@@ -220,7 +220,7 @@ async fn merge_bytes(
         .as_ref()
         .is_some_and(|env| Hash::of(&envelope::encode(&base_text, &base_text, env)) == record.hash);
     if !base_matches {
-        return conflict_copy(cx, m, id, new_record, &bytes, &new_text).await;
+        return conflict_copy(cx, m, id, &path, Some(new_record), &bytes, &new_text).await;
     }
     scratch_merge(cx, m, id, new_record, new_text, &base_text, source).await
 }
@@ -307,18 +307,18 @@ fn changed(cx: &VaultInner, id: FileId, source: Source) {
 }
 
 /// The file's text could not be merged safely: it is kept as a new note next to the
-/// original, the disk record takes the file's stat in the same transaction, and the
-/// document is left alone, so the next flush writes it over the file. A copy name that
-/// already holds the same bytes is not made twice (E31).
+/// original, the disk record (when given) takes the file's stat in the same transaction,
+/// and the document is left alone, so the next flush writes it over the file. A copy name
+/// that already holds the same bytes is not made twice (E31).
 async fn conflict_copy(
     cx: &Arc<VaultInner>,
     m: &mut Model,
     id: FileId,
-    new_record: DiskRecord,
+    path: &VaultPath,
+    new_record: Option<DiskRecord>,
     bytes: &[u8],
     text: &str,
 ) -> Result<Outcome> {
-    let path = new_record.path.clone().ok_or_else(Error::not_yet)?;
     let name = conflict_name(path.file_name(), &conflict_suffix(cx.env().now()));
     let parent = path.parent();
     let at = |name: &str| match &parent {
@@ -326,7 +326,10 @@ async fn conflict_copy(
         None => VaultPath::new(name),
     };
     let mut copy = at(&name)?;
-    let mut rows = vec![Row::PutFile(id, new_record)];
+    let mut rows: Vec<Row> = new_record
+        .map(|r| Row::PutFile(id, r))
+        .into_iter()
+        .collect();
     let same = match cx.files().stat(&copy).await? {
         None => false,
         Some(_) => cx.files().read(&copy).await.is_ok_and(|b| b == bytes),
@@ -350,7 +353,9 @@ async fn conflict_copy(
             m.hints.insert(copy_id, (envelope, text));
         }
     }
-    m.commit(rows).await?;
+    if !rows.is_empty() {
+        m.commit(rows).await?;
+    }
     cx.warn(&Error::Conflict {
         code: ErrorCode::ConflictCopy,
         target: Target::Path(copy),
@@ -413,7 +418,12 @@ async fn bytes_changed(
 }
 
 /// `write_file` onto a note (E23): the bytes are merged in as an outside change would be,
-/// with the given origin, and then written at once.
+/// with the given origin, and then written at once. They were made from the file as it is
+/// (`merge_before_write` merged it first), so the merge by hunks takes the file's text as
+/// its base. That is the base's text, unless the file moved past the base: a merge by
+/// hunks whose write is pending, or a conflict copy. Then a scratch merge from the base
+/// would bring the file's change since a second time, and bytes that do not merge by
+/// hunks go to a conflict copy instead (Known limit 7).
 pub(crate) async fn write_onto_note(
     cx: &Arc<VaultInner>,
     m: &mut Model,
@@ -438,8 +448,15 @@ pub(crate) async fn write_onto_note(
     if doc_text != new_text {
         let dirty = m.note(id).await?.tail_last.is_some();
         let base_text = m.base_text(id).await?;
+        let file_text = if dirty {
+            recorded_text(cx, m, id).await?
+        } else {
+            None
+        };
+        let moved = file_text.as_ref().is_some_and(|f| *f != base_text);
+        let from = file_text.as_deref().unwrap_or(&base_text);
         let hunks = if dirty {
-            merge_text(&base_text, &doc_text, &new_text).ok()
+            merge_text(from, &doc_text, &new_text).ok()
         } else {
             None
         };
@@ -452,6 +469,14 @@ pub(crate) async fn write_onto_note(
             m.change_note(id, source, |t, txn| apply_hunks(t, txn, &doc_text, &hunks))
                 .await?
                 .1
+        } else if moved {
+            let path = m
+                .files
+                .get(&id)
+                .and_then(|r| r.path.clone())
+                .ok_or_else(Error::not_yet)?;
+            conflict_copy(cx, m, id, &path, None, bytes, &new_text).await?;
+            return Ok(());
         } else {
             // The scratch merge against the base, as for a file.
             let base = m.note(id).await?.base.clone();
@@ -475,6 +500,29 @@ pub(crate) async fn write_onto_note(
     // The write keeps the given bytes' envelope.
     m.hints.insert(id, (envelope, new_text));
     Ok(())
+}
+
+/// The text of the note's file as it is now, when it still holds what its disk record
+/// says; `None` with no file here, or one that changed since or is not text.
+async fn recorded_text(cx: &Arc<VaultInner>, m: &Model, id: FileId) -> Result<Option<String>> {
+    let Some(record) = m.files.get(&id).filter(|r| !r.suspended) else {
+        return Ok(None);
+    };
+    let Some(path) = &record.path else {
+        return Ok(None);
+    };
+    let bytes = match cx.files().read(path).await {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind == StorageErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    if Hash::of(&bytes) != record.hash {
+        return Ok(None);
+    }
+    Ok(match envelope::decode(&bytes) {
+        Decoded::Text { text, .. } => Some(text),
+        Decoded::NotUtf8 => None,
+    })
 }
 
 /// Whether a trashed or deleted note's stored document has edits past `gone`. The clock

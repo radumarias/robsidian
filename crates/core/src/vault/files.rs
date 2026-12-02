@@ -79,15 +79,60 @@ async fn folders(cx: &Arc<VaultInner>, m: &mut Model) -> Result<()> {
         .map(|(id, p)| (*id, p.clone()))
         .collect();
     want.sort_by_key(|(_, p)| depth(p));
-    for (id, path) in want {
-        if m.folders.get(&id) == Some(&path) {
-            continue;
+    // A folder whose path a moving folder still holds waits for it, and one that must
+    // move under its own path steps through a free name first: passes repeat while one
+    // makes progress (at most twice per folder), so neither waits for the next run of the
+    // steps.
+    for _ in 0..(2 * want.len()).max(1) {
+        let mut progress = false;
+        let mut waiting = false;
+        for (id, path) in &want {
+            let before = m.folders.get(id).cloned();
+            if before.as_ref() == Some(path) {
+                continue;
+            }
+            if let Err(error) = folder_to(cx, m, *id, path).await {
+                cx.warn(&error);
+            }
+            let after = m.folders.get(id);
+            if after == Some(path) {
+                progress = true;
+            } else {
+                waiting = true;
+                progress |= after != before.as_ref();
+            }
         }
-        if let Err(error) = folder_to(cx, m, id, &path).await {
-            cx.warn(&error);
+        if !(progress && waiting) {
+            break;
         }
     }
     Ok(())
+}
+
+/// Whether `path` lies strictly under the folder `dir` on this device's storage.
+fn under(case: CaseMode, path: &VaultPath, dir: &VaultPath) -> bool {
+    let (path, dir) = match case {
+        CaseMode::Exact => (path.as_str().to_owned(), dir.as_str().to_owned()),
+        CaseMode::Key => (
+            path.key().as_str().to_owned(),
+            dir.key().as_str().to_owned(),
+        ),
+    };
+    path.strip_prefix(&dir)
+        .is_some_and(|rest| rest.starts_with('/'))
+}
+
+/// A free hidden name next to `from` (in its folder), for a move that must step aside.
+fn temp_next_to(cx: &VaultInner, from: &VaultPath) -> Result<VaultPath> {
+    let mut hex = [0u8; 8];
+    cx.env().fill_random(&mut hex);
+    let name: String = core::iter::once(MOVE_PREFIX.to_owned())
+        .chain(hex.iter().map(|b| format!("{b:02x}")))
+        .collect();
+    Ok(match from.parent() {
+        Some(p) => p.join(&name)?,
+        None => VaultPath::new(name)?,
+    })
 }
 
 async fn folder_to(
@@ -117,20 +162,29 @@ async fn folder_to(
         .is_some_and(|from| same_path(m.case, from, path));
     let target_free = case_only || cx.files().stat(path).await?.is_none();
     if let Some(from) = current.clone().filter(|_| target_free) {
-        if let Some(parent) = path.parent() {
+        // A move under its own path (`x` to `x/x`, the view giving `x` to another folder)
+        // is not one rename: storage refuses to move a folder into itself. It steps aside
+        // to a free hidden name first, through the op log like any move, and the next
+        // pass moves it on once the folder that takes its path is there.
+        let to = if under(m.case, path, &from) {
+            temp_next_to(cx, &from)?
+        } else {
+            path.clone()
+        };
+        if let Some(parent) = to.parent() {
             cx.files().create_dir_all(&parent).await?;
         }
         let done = m
             .commit(vec![Row::OpBegin(FileOp::RenameDir {
                 folder_id: id,
                 from: from.clone(),
-                to: path.clone(),
+                to: to.clone(),
             })])
             .await?;
         let seq = done.ops[0];
-        match cx.files().rename(&from, path, false).await {
+        match cx.files().rename(&from, &to, false).await {
             Ok(()) => {
-                let mut rows = moved_rows(m, &from, path);
+                let mut rows = moved_rows(m, &from, &to);
                 rows.push(Row::OpEnd(seq));
                 m.commit(rows).await?;
                 return Ok(());
@@ -228,8 +282,14 @@ async fn leave(cx: &Arc<VaultInner>, m: &mut Model, id: FileId) -> Result<bool> 
     };
     let keeper = m.vault.view.resolve(id);
     if keeper != id {
-        if rec.kind == FileKind::Note && !(m.stored.contains(&keeper) && m.stored.contains(&id)) {
-            return Ok(false);
+        // A note's file waits until its text is in the keeper: both documents here and
+        // the merge written down to the keeper (the twin merges apply the text with it).
+        if rec.kind == FileKind::Note
+            && !(m.stored.contains(&keeper)
+                && m.stored.contains(&id)
+                && super::after::written_keeper(m, id) == keeper)
+        {
+            return stand_in(cx, m, id, keeper).await;
         }
         if !confirm(cx, m, id).await? {
             return Ok(true);
@@ -267,6 +327,27 @@ async fn leave(cx: &Arc<VaultInner>, m: &mut Model, id: FileId) -> Result<bool> 
         // Live but not visible (its folder has not arrived), or merged into itself.
         FileState::Live | FileState::Merged(_) => Ok(false),
     }
+}
+
+/// A merge loser waiting for its keeper keeps its file, which stands for the keeper on this
+/// device (E5). While the keeper has no file here, the loser's file follows the keeper's
+/// path: a keeper renamed meanwhile must not leave it holding a path the view gave to
+/// another entry, whose file could then never be written.
+async fn stand_in(cx: &Arc<VaultInner>, m: &mut Model, id: FileId, keeper: FileId) -> Result<bool> {
+    let Some(want) = m.vault.view.files.get(&keeper).cloned() else {
+        return Ok(false);
+    };
+    let Some(from) = m.files.get(&id).and_then(|r| r.path.clone()) else {
+        return Ok(false);
+    };
+    // The keeper has its own file here, or another stand-in has its path already.
+    if m.files.contains_key(&keeper)
+        || same_path(m.case, &from, &want)
+        || m.record_at(&want).is_some()
+    {
+        return Ok(false);
+    }
+    move_file(cx, m, id, &from, &want).await
 }
 
 async fn remove(cx: &Arc<VaultInner>, m: &mut Model, id: FileId) -> Result<()> {
@@ -327,6 +408,15 @@ async fn move_file(
     if let Some(parent) = to.parent() {
         cx.files().create_dir_all(&parent).await?;
     }
+    // Whether the file still holds what its record says. A file changed outside the app
+    // keeps its recorded stat at the new path, so the change is still seen and merged:
+    // recording the moved file's stat would hide it from the scan, and the flush would
+    // find the bytes changed with no outside change to merge, again and again.
+    let known = cx
+        .files()
+        .stat(from)
+        .await?
+        .is_some_and(|s| record.stat.unchanged(&s));
     let done = m
         .commit(vec![Row::OpBegin(FileOp::Rename {
             file_id: id,
@@ -338,7 +428,11 @@ async fn move_file(
     let seq = done.ops[0];
     match cx.files().rename(from, to, false).await {
         Ok(()) => {
-            let stat = cx.files().stat(to).await?.unwrap_or(record.stat.clone());
+            let stat = if known {
+                cx.files().stat(to).await?.unwrap_or(record.stat.clone())
+            } else {
+                record.stat.clone()
+            };
             m.commit(vec![
                 Row::PutFile(id, moved_record(record, to.clone(), stat)),
                 Row::OpEnd(seq),
@@ -486,16 +580,7 @@ async fn moves(cx: &Arc<VaultInner>, m: &mut Model) -> Result<bool> {
                 todo.remove(0);
                 continue;
             };
-            let mut hex = [0u8; 8];
-            cx.env().fill_random(&mut hex);
-            let name: String = core::iter::once(MOVE_PREFIX.to_owned())
-                .chain(hex.iter().map(|b| format!("{b:02x}")))
-                .collect();
-            let temp = match from.parent() {
-                Some(p) => p.join(&name)?,
-                None => VaultPath::new(name)?,
-            };
-            (id, temp)
+            (id, temp_next_to(cx, &from)?)
         };
         let Some(from) = m.files.get(&id).and_then(|r| r.path.clone()) else {
             continue;

@@ -1,0 +1,3045 @@
+//! P1-02c: random runs across two to four replicas, checking the invariants I1 to I7 of
+//! docs/design/document-model.md.
+//!
+//! A run is a [`Case`]: a seed, the devices' backends and a list of abstract [`Op`]s. Each op
+//! carries raw random numbers and is resolved against the state when it runs (the n-th
+//! visible note, the m-th token boundary), so any sub-list of a case is still a valid case.
+//! That is what the shrinker relies on: a failing case is cut down by delta debugging to a
+//! short list that still fails the same way, and that list is printed with a trace of what
+//! each op did. The generator is a `SplitMix64` of its own rather than `proptest`, so a case
+//! is the same on every target (the core runs single-threaded on Wasm) and the shrinker
+//! can work on ops whose meaning depends on the state.
+//!
+//! The ops: in-app edits (insert a unique marker token, delete a range of whole tokens),
+//! create, rename, move, delete and restore of notes, folder create, rename, move and
+//! delete, `write_file` onto a note, changes made outside the app on one device's storage
+//! (edit, envelope change, create, remove, new folder), each merged at once with
+//! `check_path` or left for a later flush or scan, sync messages that are partial, built
+//! against stale or foreign state (so they arrive out of order and duplicated), delivered in
+//! any order and sometimes twice, time passing, restarts, and crashes after a random number
+//! of changing calls. Joins are P1-02d's and are not modelled; outside changes are events of
+//! one device (a folder-sync tool between devices is Known limit 1, E26a d).
+//!
+//! At the end every message is delivered, every device rescans, and the devices exchange
+//! everything until their states stop changing. Then: the same vault document, view and
+//! text on every device (I1); every marker at most once among the visible notes and in
+//! each document (I2); every marker that was inserted and never deleted present in its
+//! note, or in its tombstone's document, or in a conflict copy where Known limit 7 sent it
+//! (I3); a file the outside writer left and the core
+//! had no reason to edit keeps its bytes (I4); no two visible siblings share a key (I5);
+//! every id the core returned is still in the vault document (I6); no `\r` in any document
+//! (I7); and each device's files are its visible entries, each note's file decoding to the
+//! note's text, with no op-log row left. An entry the mass-delete guard holds
+//! (`massDeleteHeld`) is live with no file on that device, as the guard intends.
+//!
+//! Markers are `U<n>l`: an upper-case letter, a unique number and a lower-case letter, so
+//! a text is a sequence of tokens and newlines. An outside change is a diff, and a diff
+//! picks one of several equal alignments when an inserted or removed run starts with the
+//! character that follows it (or ends with the one before it); a concurrent edit next to it
+//! can then split a token without any text being lost. The outside writer therefore only
+//! makes changes whose diff is unambiguous.
+//!
+//! `ROBSIDIAN_PROP_RUNS` sets the number of runs (default 48), `ROBSIDIAN_PROP_START` the
+//! first run index, and `ROBSIDIAN_PROP_SEED` replays one seed with its trace. With
+//! `ROBSIDIAN_PROP_STRICT=1`, deleted text that comes back, and an outside delete the
+//! merge did not apply, fail the run instead of being counted.
+
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::too_many_lines,
+    clippy::many_single_char_names,
+    clippy::unreadable_literal,
+    clippy::single_match_else,
+    clippy::needless_range_loop,
+    reason = "a test driver: random numbers are cut to indices, the op table is long, \
+              replayed cases keep their seeds and random words as the driver prints them, \
+              and outcomes read best as matches and devices as indices"
+)]
+
+use core::fmt::Write as _;
+use core::time::Duration;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use yrs::updates::decoder::Decode;
+use yrs::{GetString, StateVector, Text};
+
+use super::*;
+use crate::api::{DeleteMode, ErrorKind, Event, FileId, FileKind};
+use crate::model::Hash;
+use crate::model::envelope::{self, Decoded};
+use crate::model::vaultdoc::FileState;
+use crate::vault::Subscription;
+use crate::vault::replica::{ReplicaState, SyncItem};
+
+// ---------------------------------------------------------------------------------------
+// Cases
+
+/// `SplitMix64`: the same numbers on every target.
+#[derive(Clone)]
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    fn below(&mut self, n: u64) -> u64 {
+        self.next() % n
+    }
+
+    fn chance(&mut self, percent: u64) -> bool {
+        self.below(100) < percent
+    }
+}
+
+/// What an op does. Its targets are picked when it runs.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Kind {
+    Insert,
+    Remove,
+    Create,
+    Rename,
+    Delete,
+    Restore,
+    MkFolder,
+    RenameFolder,
+    DeleteFolder,
+    WriteFile,
+    OutEdit,
+    OutCreate,
+    OutRemove,
+    OutMkdir,
+    Check,
+    Send,
+    Deliver,
+    Tick,
+    Settle,
+    Restart,
+}
+
+impl Kind {
+    /// Weights of the generator.
+    const TABLE: [(Self, u64); 20] = [
+        (Self::Insert, 18),
+        (Self::Remove, 6),
+        (Self::Create, 8),
+        (Self::Rename, 6),
+        (Self::Delete, 3),
+        (Self::Restore, 2),
+        (Self::MkFolder, 3),
+        (Self::RenameFolder, 3),
+        (Self::DeleteFolder, 1),
+        (Self::WriteFile, 2),
+        (Self::OutEdit, 7),
+        (Self::OutCreate, 3),
+        (Self::OutRemove, 1),
+        (Self::OutMkdir, 1),
+        (Self::Check, 2),
+        (Self::Send, 12),
+        (Self::Deliver, 12),
+        (Self::Tick, 6),
+        (Self::Settle, 2),
+        (Self::Restart, 1),
+    ];
+
+    /// Whether a crash may be armed around it.
+    fn crashable(self) -> bool {
+        !matches!(self, Self::Send | Self::Restart | Self::OutMkdir)
+    }
+}
+
+/// One step of a run: its kind, its device, an optional crash after that many changing
+/// calls of the device, and raw random numbers for its choices.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) struct Op {
+    pub(super) kind: Kind,
+    pub(super) dev: usize,
+    pub(super) crash: Option<usize>,
+    pub(super) r: [u64; 3],
+}
+
+/// One run.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(super) struct Case {
+    pub(super) seed: u64,
+    pub(super) backends: Vec<Backend>,
+    /// Per device: whether its storage reports outside writers (`read_text` then merges
+    /// an outside change first).
+    pub(super) writers: Vec<bool>,
+    pub(super) ops: Vec<Op>,
+}
+
+impl Case {
+    /// The case as Rust, for a regression test.
+    pub(super) fn rust(&self) -> String {
+        let mut out = format!(
+            "Case {{ seed: {:#x}, backends: vec!{:?}, writers: vec!{:?}, ops: vec![",
+            self.seed,
+            self.backends
+                .iter()
+                .map(|b| format!("Backend::{b:?}"))
+                .collect::<Vec<_>>(),
+            self.writers
+        )
+        .replace('"', "");
+        for op in &self.ops {
+            let _ = write!(
+                out,
+                "Op {{ kind: Kind::{:?}, dev: {}, crash: {:?}, r: [{:#x}, {:#x}, {:#x}] }}, ",
+                op.kind, op.dev, op.crash, op.r[0], op.r[1], op.r[2]
+            );
+        }
+        out.push_str("] }");
+        out
+    }
+
+    /// The case of a seed: two to four devices, a quarter of them colocated, 20 to 80 ops.
+    pub(super) fn generate(seed: u64) -> Self {
+        let mut rng = Rng(seed);
+        let n = 2 + rng.below(3) as usize;
+        let backends = (0..n)
+            .map(|_| {
+                if rng.chance(25) {
+                    Backend::Colocated
+                } else {
+                    Backend::Memory
+                }
+            })
+            .collect();
+        let writers = (0..n).map(|_| rng.chance(50)).collect();
+        let total: u64 = Kind::TABLE.iter().map(|(_, w)| w).sum();
+        let len = 20 + rng.below(61);
+        let ops = (0..len)
+            .map(|_| {
+                let mut x = rng.below(total);
+                let mut kind = Kind::Insert;
+                for (k, w) in Kind::TABLE {
+                    if x < w {
+                        kind = k;
+                        break;
+                    }
+                    x -= w;
+                }
+                let dev = rng.below(n as u64) as usize;
+                let crash = (kind.crashable() && rng.chance(5)).then(|| rng.below(30) as usize);
+                Op {
+                    kind,
+                    dev,
+                    crash,
+                    r: [rng.next(), rng.next(), rng.next()],
+                }
+            })
+            .collect();
+        Self {
+            seed,
+            backends,
+            writers,
+            ops,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Markers
+
+/// What is known of one marker.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum St {
+    /// In a document for sure: it must stay, in its note or its tombstone.
+    Live,
+    /// Written outside the app and not yet seen merged: it must be there at the end when
+    /// its note is visible.
+    Lazy,
+    /// Its op crashed: decided after the restart.
+    Uncertain,
+    /// Deleted by an edit for sure: it must not come back.
+    Gone,
+    /// Never committed, or perhaps deleted: only "at most once" applies.
+    Maybe,
+}
+
+#[derive(Clone, Debug)]
+struct Mark {
+    token: String,
+    /// The note whose document it went to.
+    home: Option<FileId>,
+    st: St,
+    /// The device that made it.
+    dev: usize,
+}
+
+/// The tokens of a text: `(start, end, number)`.
+fn tokens(text: &str) -> Vec<(usize, usize, u32)> {
+    let b = text.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i].is_ascii_uppercase() {
+            let mut j = i + 1;
+            while j < b.len() && b[j].is_ascii_digit() {
+                j += 1;
+            }
+            if j > i + 1
+                && j < b.len()
+                && b[j].is_ascii_lowercase()
+                && let Ok(n) = text[i + 1..j].parse()
+            {
+                out.push((i, j + 1, n));
+                i = j + 1;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+/// The positions not inside a token.
+fn boundaries(text: &str) -> Vec<usize> {
+    let toks = tokens(text);
+    (0..=text.len())
+        .filter(|p| !toks.iter().any(|(s, e, _)| s < p && p < e))
+        .collect()
+}
+
+/// Whether a change, as runs of kept, removed and inserted text, splits a token: keeps part
+/// of one and changes the rest, so the token's characters get another token's identity.
+/// Each step of a clean edit is unambiguous against the file before it, but the core diffs
+/// against its base, which can lie several lazy edits back, and the merge by hunks aligns
+/// its result with the document; both can pick an alignment through coincident
+/// characters. A concurrent delete of the old token then takes part of the new one.
+fn splits(old: &str, new: &str, ops: &[crate::model::text::Op]) -> bool {
+    use crate::model::text::Tag;
+    // For each side, the byte ranges of its runs and whether they were kept.
+    let mut kept_old = Vec::new();
+    let mut kept_new = Vec::new();
+    let (mut o, mut n) = (0, 0);
+    for op in ops {
+        let len = op.text.len();
+        match op.tag {
+            Tag::Equal => {
+                kept_old.push((o, o + len, true));
+                kept_new.push((n, n + len, true));
+                o += len;
+                n += len;
+            }
+            Tag::Remove => {
+                kept_old.push((o, o + len, false));
+                o += len;
+            }
+            Tag::Insert => {
+                kept_new.push((n, n + len, false));
+                n += len;
+            }
+        }
+    }
+    let split = |text: &str, runs: &[(usize, usize, bool)]| {
+        tokens(text).into_iter().any(|(s, e, _)| {
+            let touched: Vec<bool> = runs
+                .iter()
+                .filter(|(a, b, _)| *a < e && s < *b)
+                .map(|(_, _, k)| *k)
+                .collect();
+            // Kept whole in one run, or changed whole.
+            !(touched == [true] || touched.iter().all(|k| !k))
+        })
+    };
+    split(old, &kept_old) || split(new, &kept_new)
+}
+
+/// The runs that `hunks` make of `onto`.
+fn hunk_ops(onto: &str, hunks: &[crate::model::text::Hunk]) -> Vec<crate::model::text::Op> {
+    use crate::model::text::{Op, Tag};
+    let mut ops = Vec::new();
+    let mut at = 0;
+    let mut run = |tag, text: &str| {
+        if !text.is_empty() {
+            ops.push(Op {
+                tag,
+                text: text.to_owned(),
+            });
+        }
+    };
+    for h in hunks {
+        run(Tag::Equal, &onto[at..h.x_start]);
+        run(Tag::Remove, &onto[h.x_start..h.x_end]);
+        run(Tag::Insert, &h.y);
+        at = h.x_end;
+    }
+    run(Tag::Equal, &onto[at..]);
+    ops
+}
+
+/// Bytes as an outside editor writes them.
+fn outside_bytes(text: &str, crlf: bool, bom: bool) -> Vec<u8> {
+    let mut out = Vec::new();
+    if bom {
+        out.extend_from_slice(b"\xEF\xBB\xBF");
+    }
+    if crlf {
+        out.extend_from_slice(text.replace('\n', "\r\n").as_bytes());
+    } else {
+        out.extend_from_slice(text.as_bytes());
+    }
+    out
+}
+
+/// A change to a text whose diff has one alignment. The token goes where the character
+/// after it differs from its first and the one before it from its last; a removed range
+/// starts with another character than the one after it and ends with another than the one
+/// before it.
+fn clean_edit(text: &str, insert: Option<&str>, r: u64) -> Option<(String, Vec<u32>)> {
+    let b = text.as_bytes();
+    let bounds = boundaries(text);
+    let n = bounds.len();
+    match insert {
+        Some(s) => {
+            let (first, last) = (s.as_bytes()[0], s.as_bytes()[s.len() - 1]);
+            (0..n).find_map(|k| {
+                let p = bounds[(r as usize + k) % n];
+                let ok = (p == b.len() || b[p] != first) && (p == 0 || b[p - 1] != last);
+                ok.then(|| (format!("{}{s}{}", &text[..p], &text[p..]), Vec::new()))
+            })
+        }
+        None => {
+            if n < 2 {
+                return None;
+            }
+            let span = 1 + (r >> 32) as usize % 3;
+            (0..n - 1).find_map(|k| {
+                let i = (r as usize + k) % (n - 1);
+                let j = (i + span).min(n - 1);
+                let (from, to) = (bounds[i], bounds[j]);
+                let ok =
+                    (to == b.len() || b[from] != b[to]) && (from == 0 || b[to - 1] != b[from - 1]);
+                ok.then(|| {
+                    let gone = tokens(text)
+                        .into_iter()
+                        .filter(|(s, e, _)| from <= *s && *e <= to)
+                        .map(|(_, _, m)| m)
+                        .collect();
+                    (format!("{}{}", &text[..from], &text[to..]), gone)
+                })
+            })
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// The world of one run
+
+const NOTE_NAMES: [&str; 3] = ["a.md", "b.md", "c.md"];
+const ATTACHMENT_NAMES: [&str; 2] = ["p.png", "q.png"];
+const FOLDER_NAMES: [&str; 3] = ["x", "y", "z"];
+
+fn pick<T: Clone>(items: &[T], r: u64) -> Option<T> {
+    (!items.is_empty()).then(|| items[r as usize % items.len()].clone())
+}
+
+fn join(parent: Option<&String>, name: &str) -> String {
+    parent.map_or_else(|| name.to_owned(), |p| format!("{p}/{name}"))
+}
+
+fn is_note(path: &str) -> bool {
+    path.to_ascii_lowercase().ends_with(".md")
+}
+
+fn is_copy(path: &str) -> bool {
+    path.contains("(conflict ")
+}
+
+/// A device's state vectors: its vault document's and each note document's.
+type States = (StateVector, BTreeMap<FileId, StateVector>);
+
+/// A failure: a stable class (for the shrinker) and what happened.
+type Fail = String;
+
+/// Counts of what the runs did.
+#[derive(Default)]
+pub(super) struct Stats(BTreeMap<String, u64>);
+
+impl Stats {
+    fn bump(&mut self, key: impl Into<String>) {
+        *self.0.entry(key.into()).or_default() += 1;
+    }
+
+    fn add(&mut self, other: &Self) {
+        for (k, v) in &other.0 {
+            *self.0.entry(k.clone()).or_default() += v;
+        }
+    }
+}
+
+struct World {
+    env: Arc<ManualEnv>,
+    devs: Vec<Device>,
+    subs: Vec<Subscription>,
+    marks: BTreeMap<u32, Mark>,
+    next: u32,
+    /// Messages in flight: the receiver and the items.
+    inflight: Vec<(usize, Vec<SyncItem>)>,
+    /// Past replica states of each device, for stale messages.
+    history: Vec<Vec<ReplicaState>>,
+    /// Every id the core returned (I6).
+    ids: BTreeSet<FileId>,
+    /// The bytes the outside writer last left for an entry on a device, once merged (I4).
+    written: BTreeMap<(usize, FileId), Vec<u8>>,
+    /// Markers whose op crashed: `(marker, the op inserted it)`.
+    pending: Vec<(u32, bool)>,
+    /// The device a crash is armed on.
+    armed: Option<usize>,
+    /// Deleted text that must stay deleted is a failure, not a count: see the module note.
+    strict: bool,
+    /// Markers an outside delete removed from the file but the merge kept.
+    kept: Vec<u32>,
+    /// A file edit whose call succeeded on a device that crashed meanwhile, checked after
+    /// the restart for a conflict copy: `(home, added, gone)`.
+    recheck: Vec<(FileId, Vec<u32>, Vec<u32>)>,
+    /// Conflict copies and the markers each held when it was made: a copy holds the
+    /// whole file (Known limit 7), so those markers may be in its note too, whatever the
+    /// copy is renamed to later.
+    copies: BTreeMap<FileId, BTreeSet<u32>>,
+    trace: Vec<String>,
+    stats: Stats,
+}
+
+/// An error a flow may return without anything being wrong.
+fn expected(kind: ErrorKind) -> bool {
+    matches!(
+        kind,
+        ErrorKind::NotFound | ErrorKind::AlreadyExists | ErrorKind::Invalid | ErrorKind::Busy
+    )
+}
+
+impl World {
+    fn new(case: &Case) -> Self {
+        let env = Arc::new(ManualEnv::new(case.seed));
+        let devs: Vec<Device> = case
+            .backends
+            .iter()
+            .zip(&case.writers)
+            .map(|(b, w)| {
+                Device::with(
+                    &env,
+                    *b,
+                    crate::storage::MemoryOptions {
+                        external_writers: *w,
+                        ..crate::storage::MemoryOptions::default()
+                    },
+                    VaultOptions::default(),
+                )
+            })
+            .collect();
+        for d in &devs {
+            d.run(d.vault.attach_as_creator()).expect("attach");
+        }
+        let subs = devs.iter().map(|d| d.vault.subscribe()).collect();
+        let n = devs.len();
+        Self {
+            env,
+            devs,
+            subs,
+            marks: BTreeMap::new(),
+            next: 1,
+            inflight: Vec::new(),
+            history: vec![Vec::new(); n],
+            ids: BTreeSet::new(),
+            written: BTreeMap::new(),
+            pending: Vec::new(),
+            armed: None,
+            strict: env_number("ROBSIDIAN_PROP_STRICT").is_some_and(|v| v != 0),
+            kept: Vec::new(),
+            recheck: Vec::new(),
+            copies: BTreeMap::new(),
+            trace: Vec::new(),
+            stats: Stats::default(),
+        }
+    }
+
+    fn log(&mut self, line: String) {
+        self.trace.push(line);
+    }
+
+    fn new_mark(&mut self, dev: usize, r: u64) -> (u32, String) {
+        let n = self.next;
+        self.next += 1;
+        let upper = char::from(b'A' + (r % 26) as u8);
+        let lower = char::from(b'a' + ((r >> 8) % 26) as u8);
+        let token = format!("{upper}{n}{lower}");
+        self.marks.insert(
+            n,
+            Mark {
+                token: token.clone(),
+                home: None,
+                st: St::Uncertain,
+                dev,
+            },
+        );
+        (n, token)
+    }
+
+    fn set(&mut self, marks: &[u32], st: St, home: Option<FileId>) {
+        for m in marks {
+            if let Some(mark) = self.marks.get_mut(m) {
+                mark.st = st;
+                if home.is_some() {
+                    mark.home = home;
+                }
+            }
+        }
+    }
+
+    /// Visible files on a device, notes or all.
+    fn files(&self, d: usize, notes_only: bool) -> Vec<(FileId, String)> {
+        self.devs[d]
+            .view()
+            .into_iter()
+            .filter(|(_, p)| !notes_only || is_note(p))
+            .collect()
+    }
+
+    /// The root (`None`) and every visible folder.
+    fn parents(&self, d: usize) -> Vec<Option<String>> {
+        core::iter::once(None)
+            .chain(self.devs[d].folders().into_iter().map(Some))
+            .collect()
+    }
+
+    /// The device of an outside op: one whose files can be changed from outside.
+    fn outside_dev(&self, d: usize) -> Option<usize> {
+        let devs: Vec<usize> = (0..self.devs.len())
+            .filter(|i| self.devs[*i].has_outside())
+            .collect();
+        pick(&devs, d as u64)
+    }
+
+    /// Non-hidden files on a device's storage.
+    fn stored_files(&self, d: usize) -> BTreeMap<String, Vec<u8>> {
+        self.devs[d]
+            .tree()
+            .into_iter()
+            .filter(|(p, _)| !Device::path(p).is_hidden())
+            .collect()
+    }
+
+    fn arm(&mut self, d: usize, crash: Option<usize>) {
+        if let Some(n) = crash {
+            self.devs[d].crash_after(n);
+            self.armed = Some(d);
+        }
+    }
+
+    /// The result of a flow: `Some` on success, `None` for an error a flow may return (or
+    /// any error once the device has crashed), a failure otherwise.
+    fn outcome<T>(
+        &mut self,
+        d: usize,
+        what: &str,
+        r: crate::error::Result<T>,
+    ) -> Result<Option<T>, Fail> {
+        match r {
+            Ok(v) => {
+                self.stats.bump(format!("{what} ok"));
+                Ok(Some(v))
+            }
+            Err(e) => {
+                let crashed = self.devs[d].crash.crashed();
+                self.stats.bump(format!("{what} {:?}", e.kind()));
+                if !crashed && !expected(e.kind()) {
+                    return Err(format!("error: {what} on d{d} failed: {e:?}"));
+                }
+                self.log(format!(
+                    "    -> {e:?}{}",
+                    if crashed { " (crashed)" } else { "" }
+                ));
+                Ok(None)
+            }
+        }
+    }
+
+    /// The entry an untracked file became: the import may have been renamed by a clash at
+    /// once, so it is found by its bytes.
+    fn imported(&self, d: usize, bytes: &[u8]) -> Option<FileId> {
+        let hash = Hash::of(bytes);
+        let dev = &self.devs[d];
+        dev.run(async {
+            let m = dev.vault.inner().model.lock().await;
+            m.files
+                .iter()
+                .find(|(id, r)| r.hash == hash && !self.ids.contains(*id))
+                .map(|(id, _)| *id)
+        })
+    }
+
+    /// The note whose document an edit of `id` goes to.
+    fn target(&self, d: usize, id: FileId) -> FileId {
+        let dev = &self.devs[d];
+        dev.run(async {
+            let m = dev.vault.inner().model.lock().await;
+            crate::vault::ops::resolve_for_doc(&m, id)
+        })
+    }
+
+    fn doc_text(&self, d: usize, id: FileId) -> Option<String> {
+        self.devs[d].doc_texts().ok()?.remove(&id)
+    }
+
+    /// [`World::settle`] before the end: tasks that keep running are a failure only if
+    /// they still do once every update is in, since a device may retry while it waits
+    /// for one (a file whose entry is not complete yet, say).
+    fn wait(&mut self, watch: Option<usize>) {
+        if let Err(fail) = self.settle(watch) {
+            self.stats.bump("busy while waiting for updates");
+            self.log(format!("    {fail}"));
+        }
+    }
+
+    /// Runs every task; with `watch`, stops early once that device has crashed.
+    fn settle(&self, watch: Option<usize>) -> Result<(), Fail> {
+        for _ in 0..400 {
+            let mut left = 0;
+            for _ in 0..50 {
+                left = self.env.run_pending();
+                if watch.is_some_and(|d| self.devs[d].crash.crashed()) {
+                    return Ok(());
+                }
+                if left == 0 {
+                    break;
+                }
+            }
+            if left == 0 {
+                return Ok(());
+            }
+            self.env.advance(Duration::from_millis(50));
+        }
+        Err(format!(
+            "stuck: tasks still running after settling{}",
+            self.diag()
+        ))
+    }
+
+    /// What each device holds, for a failure report.
+    fn diag(&self) -> String {
+        let mut out = String::new();
+        for (d, dev) in self.devs.iter().enumerate() {
+            let line = dev.run(async {
+                let m = dev.vault.inner().model.lock().await;
+                let view: Vec<_> = m.vault.view.files.iter().map(|(id, p)| (*id, p.as_str().to_owned())).collect();
+                let files: Vec<_> = m
+                    .files
+                    .iter()
+                    .map(|(id, r)| (*id, r.path.as_ref().map(|p| p.as_str().to_owned())))
+                    .collect();
+                let hidden: Vec<_> = m
+                    .files
+                    .keys()
+                    .filter(|id| !m.vault.view.files.contains_key(id))
+                    .map(|id| (*id, m.vault.snapshot.files.get(id).cloned()))
+                    .collect();
+                format!(
+                    "\n d{d}: view {view:?}\n   records {files:?}\n   dirty {:?} stored {:?}\n   recorded but not in the view {hidden:?}",
+                    m.dirty, m.stored
+                )
+            });
+            out.push_str(&line);
+            let _ = write!(
+                out,
+                "\n   storage {:?}",
+                dev.tree().keys().collect::<Vec<_>>()
+            );
+        }
+        out
+    }
+
+    /// Reads every device's events; a warning of damage or a bug is a failure.
+    fn drain(&mut self) -> Result<(), Fail> {
+        for d in 0..self.devs.len() {
+            let crashed = self.devs[d].crash.crashed();
+            let mut copied = false;
+            while let Some(Some(event)) = self.env.run_until(self.subs[d].next(), 1) {
+                if let Event::Warning { error } = event {
+                    let code = error.fields().code;
+                    copied |= code == crate::api::ErrorCode::ConflictCopy;
+                    self.stats.bump(format!("warning {code:?}"));
+                    self.log(format!(
+                        "    d{d} warning {code:?}: {}",
+                        error.fields().message
+                    ));
+                    let bad = matches!(error.kind(), ErrorKind::Corrupt | ErrorKind::Internal)
+                        || (error.kind() == ErrorKind::Storage && !crashed);
+                    if bad {
+                        return Err(format!(
+                            "warning: d{d} {code:?}: {}",
+                            error.fields().message
+                        ));
+                    }
+                }
+            }
+            if copied && !crashed {
+                self.note_copies(d);
+            }
+        }
+        Ok(())
+    }
+
+    /// Records the conflict copies visible on a device that were not known yet.
+    fn note_copies(&mut self, d: usize) {
+        let new: Vec<FileId> = self.devs[d]
+            .view()
+            .into_iter()
+            .filter(|(id, path)| is_copy(path) && !self.copies.contains_key(id))
+            .map(|(id, _)| id)
+            .collect();
+        if new.is_empty() {
+            return;
+        }
+        let Ok(docs) = self.devs[d].doc_texts() else {
+            return;
+        };
+        for id in new {
+            let held = docs
+                .get(&id)
+                .map_or_default(|t| tokens(t).into_iter().map(|(_, _, m)| m).collect());
+            self.copies.insert(id, held);
+        }
+    }
+
+    fn restart(&mut self, d: usize) {
+        self.devs[d].revive();
+        self.devs[d].restart();
+        self.subs[d] = self.devs[d].vault.subscribe();
+    }
+
+    /// After a crash op: restart the device if it died, and decide its markers.
+    fn after_crash(&mut self, d: usize) -> Result<(), Fail> {
+        if self.devs[d].crash.crashed() {
+            self.stats.bump("crash fired");
+            self.log(format!("    d{d} crashed; restart"));
+            self.restart(d);
+            let docs = self.devs[d]
+                .doc_texts()
+                .map_err(|e| format!("error: d{d} reads its documents after a restart: {e:?}"))?;
+            for (m, inserted) in core::mem::take(&mut self.pending) {
+                let token = self.marks[&m].token.clone();
+                let found: Vec<FileId> = docs
+                    .iter()
+                    .filter(|(_, t)| t.contains(&token))
+                    .map(|(id, _)| *id)
+                    .collect();
+                let mark = self.marks.get_mut(&m).expect("mark");
+                if inserted {
+                    if let Some(home) = mark
+                        .home
+                        .filter(|h| found.contains(h))
+                        .or(found.first().copied())
+                    {
+                        mark.st = St::Live;
+                        mark.home = Some(home);
+                    } else {
+                        mark.st = St::Maybe;
+                    }
+                } else if found.is_empty() {
+                    mark.st = St::Gone;
+                }
+                let st = mark.st;
+                self.log(format!("    marker {token} after the restart: {st:?}"));
+            }
+            for (home, added, gone) in core::mem::take(&mut self.recheck) {
+                if let Some(copy) = self.copy_of(d, &docs, home, &added, &gone) {
+                    self.set(&added, St::Live, Some(copy));
+                    self.set(&gone, St::Maybe, None);
+                }
+            }
+        } else {
+            self.recheck.clear();
+            self.devs[d].crash.clear();
+            self.devs[d].revive();
+            for (m, inserted) in core::mem::take(&mut self.pending) {
+                // The op failed without a crash: nothing was committed.
+                if inserted {
+                    self.set(&[m], St::Maybe, None);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    // -----------------------------------------------------------------------------------
+    // Ops
+
+    fn step(&mut self, i: usize, op: Op) -> Result<(), Fail> {
+        let n = self.devs.len();
+        let d = op.dev % n;
+        let [r0, r1, r2] = op.r;
+        let crash = op.crash;
+        let tag = if crash.is_some() {
+            " [crash armed]"
+        } else {
+            ""
+        };
+        match op.kind {
+            Kind::Insert => {
+                let Some((id, path)) = pick(&self.files(d, true), r0) else {
+                    return Ok(());
+                };
+                let (m, token) = self.new_mark(d, r1);
+                let s = if r2 & 1 == 0 {
+                    token.clone()
+                } else {
+                    format!("{token}\n")
+                };
+                let at_r = r2 >> 1;
+                let mut at = 0;
+                self.arm(d, crash);
+                let res = self.devs[d].try_edit(id, |t, txn| {
+                    let text = t.get_string(txn);
+                    let b = boundaries(&text);
+                    at = b[at_r as usize % b.len()];
+                    t.insert(txn, at as u32, &s);
+                    true
+                });
+                self.log(format!("#{i} d{d} insert {s:?} into {path} at {at}{tag}"));
+                match self.outcome(d, "insert", res)? {
+                    Some(target) => self.set(&[m], St::Live, target),
+                    None => {
+                        self.marks.get_mut(&m).expect("mark").home = Some(self.target(d, id));
+                        self.pending.push((m, true));
+                    }
+                }
+            }
+            Kind::Remove => {
+                let Some((id, path)) = pick(&self.files(d, true), r0) else {
+                    return Ok(());
+                };
+                let mut gone = Vec::new();
+                let mut range = (0, 0);
+                self.arm(d, crash);
+                let res = self.devs[d].try_edit(id, |t, txn| {
+                    let text = t.get_string(txn);
+                    let b = boundaries(&text);
+                    if b.len() < 2 {
+                        return false;
+                    }
+                    let i = r1 as usize % (b.len() - 1);
+                    let j = (i + 1 + r2 as usize % 3).min(b.len() - 1);
+                    range = (b[i], b[j]);
+                    gone = tokens(&text)
+                        .into_iter()
+                        .filter(|(s, e, _)| b[i] <= *s && *e <= b[j])
+                        .map(|(_, _, m)| m)
+                        .collect();
+                    t.remove_range(txn, b[i] as u32, (b[j] - b[i]) as u32);
+                    true
+                });
+                self.log(format!(
+                    "#{i} d{d} remove {}..{} of {path} (markers {gone:?}){tag}",
+                    range.0, range.1
+                ));
+                match self.outcome(d, "remove", res)? {
+                    Some(Some(_)) => self.set(&gone, St::Gone, None),
+                    Some(None) => {}
+                    None => self.pending.extend(gone.iter().map(|m| (*m, false))),
+                }
+            }
+            Kind::Create => {
+                let parent = pick(&self.parents(d), r0).flatten();
+                let path = join(parent.as_ref(), NOTE_NAMES[r1 as usize % 3]);
+                let mut marks = Vec::new();
+                let text = match r2 % 5 {
+                    0 => String::new(),
+                    1 | 2 => "#\n".to_owned(),
+                    _ => {
+                        let mut text = String::new();
+                        for k in 0..=(r2 >> 8) % 2 {
+                            let (m, token) = self.new_mark(d, r2 >> (16 + 8 * k));
+                            marks.push(m);
+                            text.push_str(&token);
+                            text.push('\n');
+                        }
+                        text
+                    }
+                };
+                self.log(format!("#{i} d{d} create {path} {text:?}{tag}"));
+                self.arm(d, crash);
+                let res =
+                    self.devs[d].run(self.devs[d].vault.create_note(Device::path(&path), text));
+                match self.outcome(d, "create", res)? {
+                    Some(entry) => {
+                        self.ids.insert(entry.id);
+                        self.set(&marks, St::Live, Some(entry.id));
+                    }
+                    None => self.pending.extend(marks.iter().map(|m| (*m, true))),
+                }
+            }
+            Kind::Rename => {
+                let Some((id, path)) = pick(&self.files(d, false), r0) else {
+                    return Ok(());
+                };
+                let parent = pick(&self.parents(d), r1).flatten();
+                let name = if is_note(&path) {
+                    NOTE_NAMES[r2 as usize % 3]
+                } else {
+                    ATTACHMENT_NAMES[r2 as usize % 2]
+                };
+                let to = join(parent.as_ref(), name);
+                if to == path {
+                    return Ok(());
+                }
+                self.log(format!("#{i} d{d} rename {path} -> {to}{tag}"));
+                self.arm(d, crash);
+                let res = self.devs[d].run(self.devs[d].vault.rename(
+                    id,
+                    Device::path(&to),
+                    RenameOptions::default(),
+                ));
+                self.outcome(d, "rename", res)?;
+            }
+            Kind::Delete => {
+                let Some((id, path)) = pick(&self.files(d, false), r0) else {
+                    return Ok(());
+                };
+                let mode = if r1 % 3 == 0 {
+                    DeleteMode::Permanent
+                } else {
+                    DeleteMode::Trash
+                };
+                self.log(format!("#{i} d{d} delete {path} {mode:?}{tag}"));
+                self.arm(d, crash);
+                let res = self.devs[d].run(self.devs[d].vault.delete(id, mode));
+                if self.outcome(d, "delete", res)?.is_some() && mode == DeleteMode::Permanent {
+                    // The file is gone: a restore writes it anew.
+                    self.written.retain(|(_, w), _| *w != id);
+                }
+            }
+            Kind::Restore => {
+                let (snapshot, _) = self.devs[d].snapshot();
+                let dead: Vec<FileId> = snapshot
+                    .files
+                    .iter()
+                    .filter(|(_, f)| {
+                        matches!(f.state, FileState::Trashed(_) | FileState::Deleted(_))
+                    })
+                    .map(|(id, _)| *id)
+                    .collect();
+                let Some(id) = pick(&dead, r0) else {
+                    return Ok(());
+                };
+                let name = snapshot.files[&id].name.value.clone();
+                self.log(format!("#{i} d{d} restore {name} ({id}){tag}"));
+                self.arm(d, crash);
+                let res = self.devs[d].run(self.devs[d].vault.restore(id));
+                if let Some(entry) = self.outcome(d, "restore", res)? {
+                    self.ids.insert(entry.id);
+                }
+            }
+            Kind::MkFolder => {
+                let parent = pick(&self.parents(d), r0).flatten();
+                let path = join(parent.as_ref(), FOLDER_NAMES[r1 as usize % 3]);
+                self.log(format!("#{i} d{d} create folder {path}{tag}"));
+                self.arm(d, crash);
+                let res = self.devs[d].run(self.devs[d].vault.create_folder(Device::path(&path)));
+                self.outcome(d, "create folder", res)?;
+            }
+            Kind::RenameFolder => {
+                let folders: Vec<String> = self.devs[d].folders().into_iter().collect();
+                let Some(from) = pick(&folders, r0) else {
+                    return Ok(());
+                };
+                let parent = pick(&self.parents(d), r1).flatten();
+                let to = join(parent.as_ref(), FOLDER_NAMES[r2 as usize % 3]);
+                if to == from {
+                    return Ok(());
+                }
+                self.log(format!("#{i} d{d} rename folder {from} -> {to}{tag}"));
+                self.arm(d, crash);
+                let res = self.devs[d].run(self.devs[d].vault.rename_folder(
+                    Device::path(&from),
+                    Device::path(&to),
+                    RenameOptions::default(),
+                ));
+                self.outcome(d, "rename folder", res)?;
+            }
+            Kind::DeleteFolder => {
+                let folders: Vec<String> = self.devs[d].folders().into_iter().collect();
+                let Some(path) = pick(&folders, r0) else {
+                    return Ok(());
+                };
+                let mode = if r1 % 3 == 0 {
+                    DeleteMode::Permanent
+                } else {
+                    DeleteMode::Trash
+                };
+                self.log(format!("#{i} d{d} delete folder {path} {mode:?}{tag}"));
+                self.arm(d, crash);
+                let res =
+                    self.devs[d].run(self.devs[d].vault.delete_folder(Device::path(&path), mode));
+                if self.outcome(d, "delete folder", res)?.is_some() && mode == DeleteMode::Permanent
+                {
+                    self.written.clear();
+                }
+            }
+            Kind::WriteFile => {
+                let Some((id, path)) = pick(&self.files(d, true), r0) else {
+                    return Ok(());
+                };
+                self.file_edit(i, d, &path, Some(id), op)?;
+            }
+            Kind::OutEdit => {
+                let Some(d) = self.outside_dev(d) else {
+                    return Ok(());
+                };
+                let files: Vec<String> = self
+                    .stored_files(d)
+                    .into_keys()
+                    .filter(|p| is_note(p))
+                    .collect();
+                let Some(path) = pick(&files, r0) else {
+                    return Ok(());
+                };
+                self.file_edit(i, d, &path, None, op)?;
+            }
+            Kind::OutCreate => {
+                let Some(d) = self.outside_dev(d) else {
+                    return Ok(());
+                };
+                let stored = self.stored_files(d);
+                let dirs: Vec<Option<String>> = core::iter::once(None)
+                    .chain(self.devs[d].dirs().into_iter().map(Some))
+                    .chain(core::iter::once(Some("o".to_owned())))
+                    .collect();
+                let parent = pick(&dirs, r0).flatten();
+                let attachment = r1 % 6 == 0;
+                let name = if attachment {
+                    ATTACHMENT_NAMES[(r1 >> 8) as usize % 2]
+                } else {
+                    NOTE_NAMES[(r1 >> 8) as usize % 3]
+                };
+                let path = join(parent.as_ref(), name);
+                if stored.contains_key(&path) || self.devs[d].dirs().contains(&path) {
+                    return Ok(());
+                }
+                // A file removed without a check is still the core's: the new one is a
+                // change to that note (as from an editor that saves by delete and create).
+                // So is the file of an entry the mass-delete guard holds at the path.
+                let prior = self.devs[d]
+                    .disk_id(&path)
+                    .or_else(|| self.devs[d].held().get(&path).copied())
+                    .map(|id| self.target(d, id));
+                let mut marks = Vec::new();
+                let bytes = if attachment {
+                    let mut b = format!("bin {}", self.next).into_bytes();
+                    self.next += 1;
+                    b.push(0xFF);
+                    b
+                } else {
+                    let mut text = String::new();
+                    for k in 0..=r2 % 2 {
+                        let (m, token) = self.new_mark(d, r2 >> (8 + 8 * k));
+                        marks.push(m);
+                        text.push_str(&token);
+                        text.push('\n');
+                    }
+                    outside_bytes(&text, r2 & 0x100_0000 != 0, r2 & 0x7000_0000 == 0)
+                };
+                if let Some(prior) = prior
+                    && !attachment
+                {
+                    let text = String::from_utf8_lossy(&bytes).replace('\r', "");
+                    let base = self.base_text(d, prior);
+                    if base.is_some_and(|b| splits(&b, &text, &crate::model::text::diff(&b, &text)))
+                    {
+                        self.stats.bump("file edit skipped: ambiguous alignment");
+                        self.set(&marks, St::Maybe, None);
+                        return Ok(());
+                    }
+                }
+                let check = r2 >> 40 & 3 != 0;
+                self.log(format!(
+                    "#{i} d{d} outside create {path} {:?}{}{tag}",
+                    String::from_utf8_lossy(&bytes),
+                    if check { " + check" } else { " (lazy)" }
+                ));
+                self.devs[d].write_outside(&path, &bytes);
+                if !check {
+                    self.set(&marks, St::Lazy, None);
+                    return Ok(());
+                }
+                self.arm(d, crash);
+                let res = self.devs[d].run(self.devs[d].vault.check_path(Device::path(&path)));
+                match self.outcome(d, "outside create check", res)? {
+                    Some(()) => {
+                        let Some(home) = self.imported(d, &bytes).or(prior) else {
+                            return Err(format!("import: d{d} did not import {path}"));
+                        };
+                        self.ids.insert(home);
+                        if !attachment {
+                            let home = self.verify(d, home, &marks, &[])?.unwrap_or(home);
+                            self.set(&marks, St::Live, Some(home));
+                            self.written.insert((d, home), bytes);
+                        }
+                    }
+                    None => self.pending.extend(marks.iter().map(|m| (*m, true))),
+                }
+            }
+            Kind::OutRemove => {
+                let Some(d) = self.outside_dev(d) else {
+                    return Ok(());
+                };
+                let tracked: Vec<(String, Vec<u8>)> = self
+                    .stored_files(d)
+                    .into_iter()
+                    .filter(|(p, _)| self.devs[d].disk_id(p).is_some())
+                    .collect();
+                let Some((path, bytes)) = pick(&tracked, r0) else {
+                    return Ok(());
+                };
+                let check = r1 % 4 != 0;
+                self.log(format!(
+                    "#{i} d{d} outside remove {path}{}{tag}",
+                    if check { " + check" } else { " (lazy)" }
+                ));
+                // Changes in it not merged yet go with it. Unchecked, a file created later
+                // at the path makes the core see one change that removes all of it.
+                let text = String::from_utf8_lossy(&bytes).into_owned();
+                let lost: Vec<u32> = tokens(&text)
+                    .into_iter()
+                    .map(|(_, _, m)| m)
+                    .filter(|m| {
+                        self.marks
+                            .get(m)
+                            .is_some_and(|k| k.st == St::Lazy || (!check && k.st == St::Live))
+                    })
+                    .collect();
+                self.set(&lost, St::Maybe, None);
+                self.devs[d].remove_outside(&path);
+                if let Some(home) = self.devs[d].disk_id(&path) {
+                    self.written.remove(&(d, home));
+                }
+                if check {
+                    self.arm(d, crash);
+                    let res = self.devs[d].run(self.devs[d].vault.check_path(Device::path(&path)));
+                    self.outcome(d, "outside remove check", res)?;
+                }
+            }
+            Kind::OutMkdir => {
+                let Some(d) = self.outside_dev(d) else {
+                    return Ok(());
+                };
+                let parent = pick(&self.parents(d), r0).flatten();
+                let path = join(parent.as_ref(), FOLDER_NAMES[r1 as usize % 3]);
+                if self.stored_files(d).contains_key(&path) {
+                    return Ok(());
+                }
+                self.log(format!("#{i} d{d} outside mkdir {path}"));
+                let outside = self.devs[d].outside();
+                self.devs[d]
+                    .run(outside.create_dir_all(&Device::path(&path)))
+                    .map_err(|e| format!("error: outside mkdir {path}: {e:?}"))?;
+                if r2 % 2 == 0 {
+                    let res = self.devs[d].run(self.devs[d].vault.check_path(Device::path(&path)));
+                    self.outcome(d, "outside mkdir check", res)?;
+                }
+            }
+            Kind::Check => {
+                if r0 % 3 == 0 {
+                    self.log(format!("#{i} d{d} rescan{tag}"));
+                    self.arm(d, crash);
+                    let res = self.devs[d].run(self.devs[d].vault.rescan());
+                    self.outcome(d, "rescan", res)?;
+                } else {
+                    let paths: Vec<String> = self.stored_files(d).into_keys().collect();
+                    let Some(path) = pick(&paths, r1) else {
+                        return Ok(());
+                    };
+                    self.log(format!("#{i} d{d} check {path}{tag}"));
+                    self.arm(d, crash);
+                    let res = self.devs[d].run(self.devs[d].vault.check_path(Device::path(&path)));
+                    self.outcome(d, "check", res)?;
+                }
+            }
+            Kind::Send => {
+                let to = (d + 1 + r0 as usize % (n - 1)) % n;
+                let now = self.devs[to]
+                    .run(self.devs[to].vault.replica_state())
+                    .map_err(|e| format!("error: replica_state: {e:?}"))?;
+                let (since, how) = match r1 % 4 {
+                    2 if !self.history[to].is_empty() => {
+                        (pick(&self.history[to], r1 >> 8).expect("history"), "stale")
+                    }
+                    3 => {
+                        let k = (r1 >> 8) as usize % n;
+                        let state = self.devs[k]
+                            .run(self.devs[k].vault.replica_state())
+                            .map_err(|e| format!("error: replica_state: {e:?}"))?;
+                        (state, "foreign")
+                    }
+                    _ => (now.clone(), "current"),
+                };
+                self.history[to].push(now);
+                if self.history[to].len() > 6 {
+                    self.history[to].remove(0);
+                }
+                let mut items = self.devs[d]
+                    .run(self.devs[d].vault.export_since(since))
+                    .map_err(|e| format!("error: export_since: {e:?}"))?;
+                let partial = r2 % 3 == 0;
+                if partial {
+                    let mut bits = Rng(r2);
+                    items.retain(|_| bits.chance(70));
+                }
+                items.retain(|item| match item {
+                    SyncItem::Vault(u) | SyncItem::Note(_, u) => u.len() > 2,
+                });
+                self.log(format!(
+                    "#{i} d{d} send to d{to}: {} items ({how}{})",
+                    items.len(),
+                    if partial { ", partial" } else { "" }
+                ));
+                if !items.is_empty() {
+                    self.inflight.push((to, items));
+                }
+            }
+            Kind::Deliver => {
+                if self.inflight.is_empty() {
+                    return Ok(());
+                }
+                let k = r0 as usize % self.inflight.len();
+                let keep = r1 % 4 == 0;
+                let (to, mut items) = if keep {
+                    self.inflight[k].clone()
+                } else {
+                    self.inflight.remove(k)
+                };
+                if r2 & 1 == 1 {
+                    items.reverse();
+                }
+                self.log(format!(
+                    "#{i} deliver {} items to d{to}{}{}{tag}",
+                    items.len(),
+                    if keep { " (kept for a duplicate)" } else { "" },
+                    if r2 & 1 == 1 { ", reversed" } else { "" }
+                ));
+                self.arm(to, crash);
+                let res = self.devs[to].run(self.devs[to].vault.apply_remote(items));
+                self.outcome(to, "deliver", res)?;
+            }
+            Kind::Tick => {
+                let ms = r0 % 3000;
+                self.log(format!("#{i} tick {ms} ms{tag}"));
+                self.arm(d, crash);
+                self.env.advance(Duration::from_millis(ms));
+                for _ in 0..20 {
+                    if self.env.run_pending() == 0 || self.devs[d].crash.crashed() {
+                        break;
+                    }
+                }
+            }
+            Kind::Settle => {
+                self.log(format!("#{i} settle{tag}"));
+                self.arm(d, crash);
+            }
+            Kind::Restart => {
+                self.log(format!("#{i} d{d} restart"));
+                self.restart(d);
+                return self.drain();
+            }
+        }
+        if let Some(d) = self.armed.take() {
+            // Background work (the flush, repairs) may meet the crash too.
+            self.wait(Some(d));
+            self.drain()?;
+            return self.after_crash(d);
+        }
+        if op.kind == Kind::Settle {
+            self.wait(None);
+        }
+        self.drain()
+    }
+
+    /// An edit of a note's file: through `write_file` (`id` given) or by an outside editor,
+    /// merged at once (`check_path`) or left for later.
+    /// The text the core last wrote or read at a note's file.
+    fn base_text(&self, d: usize, id: FileId) -> Option<String> {
+        let dev = &self.devs[d];
+        dev.run(async {
+            let mut m = dev.vault.inner().model.lock().await;
+            let base = m.note(id).await.ok()?.base.clone();
+            // Its own env: one of the run's would take from the run's random numbers.
+            crate::model::client::load(&ManualEnv::new(0), "base", [base.as_slice()])
+                .ok()
+                .map(|d| crate::model::client::text_of(&d))
+        })
+    }
+
+    fn file_edit(
+        &mut self,
+        i: usize,
+        d: usize,
+        path: &str,
+        id: Option<FileId>,
+        op: Op,
+    ) -> Result<(), Fail> {
+        let [_, r1, r2] = op.r;
+        let tag = if op.crash.is_some() {
+            " [crash armed]"
+        } else {
+            ""
+        };
+        // Both work on the file as it is on storage: `write_file` onto a note is a new
+        // version of its file, merged like an outside change (core-api.md, E23).
+        let Some(bytes) = self.devs[d].bytes(path) else {
+            return Ok(());
+        };
+        let Decoded::Text { text, envelope } = envelope::decode(&bytes) else {
+            return Ok(());
+        };
+        let crlf = bytes.windows(2).any(|w| w == b"\r\n");
+        let mut added = Vec::new();
+        let (new_text, gone) = match r1 % 5 {
+            0..=2 => {
+                let (m, token) = self.new_mark(d, r1 >> 8);
+                added.push(m);
+                match clean_edit(&text, Some(&token), r2) {
+                    Some(edit) => edit,
+                    None => {
+                        self.set(&added, St::Maybe, None);
+                        return Ok(());
+                    }
+                }
+            }
+            3 => match clean_edit(&text, None, r2) {
+                Some(edit) => edit,
+                None => return Ok(()),
+            },
+            // The envelope alone.
+            _ => (text.clone(), Vec::new()),
+        };
+        let (crlf, bom) = if id.is_some() {
+            (crlf, envelope.bom)
+        } else {
+            (
+                crlf ^ ((r1 >> 40).trailing_zeros() >= 2),
+                envelope.bom ^ ((r1 >> 44).trailing_zeros() >= 3),
+            )
+        };
+        let new_bytes = outside_bytes(&new_text, crlf, bom);
+        if new_bytes == bytes {
+            self.set(&added, St::Maybe, None);
+            return Ok(());
+        }
+        let check = id.is_some() || r1 >> 48 & 3 != 0;
+        let how = if id.is_some() {
+            "write_file"
+        } else if check {
+            "outside edit + check"
+        } else {
+            "outside edit (lazy)"
+        };
+        let tokens_of = |ms: &[u32], marks: &BTreeMap<u32, Mark>| -> Vec<String> {
+            ms.iter().map(|m| marks[m].token.clone()).collect()
+        };
+        self.log(format!(
+            "#{i} d{d} {how} {path}: +{:?} -{:?} crlf {crlf} bom {bom}: {text:?} -> {new_text:?}{tag}",
+            tokens_of(&added, &self.marks),
+            tokens_of(&gone, &self.marks),
+        ));
+        let home = match id {
+            Some(id) => Some(self.target(d, id)),
+            None => self.devs[d].disk_id(path),
+        };
+        if let Some(home) = home {
+            let dev = &self.devs[d];
+            let (doc, base, union, dirty, recorded) = dev.run(async {
+                let mut m = dev.vault.inner().model.lock().await;
+                let recorded = m.files.get(&home).map(|r| r.hash);
+                let Ok(note) = m.note(home).await else {
+                    return (None, None, None, false, recorded);
+                };
+                let doc = crate::model::client::text_of(&note.doc);
+                let state = crate::model::client::full_state(&note.doc);
+                let base = note.base.clone();
+                let dirty = note.tail_last.is_some();
+                let union = crate::model::client::load(
+                    &ManualEnv::new(0),
+                    "u",
+                    [base.as_slice(), state.as_slice()],
+                )
+                .ok()
+                .map(|d| crate::model::client::text_of(&d));
+                (
+                    Some(doc),
+                    m.base_text(home).await.ok(),
+                    union,
+                    dirty,
+                    recorded,
+                )
+            });
+            // `write_file` merges the file as it is first (a change made outside the app
+            // and not merged yet), without writing the result, then its bytes against the
+            // file's text (E23).
+            let (doc, base) = match (id, doc, base) {
+                (Some(_), Some(doc), Some(base)) => {
+                    let first = if doc == text || recorded == Some(Hash::of(&bytes)) {
+                        Some(doc)
+                    } else if !dirty {
+                        Some(text.clone())
+                    } else {
+                        crate::model::text::merge_text(&base, &doc, &text)
+                            .ok()
+                            .map(|h| crate::model::text::merged_string(&doc, &h))
+                    };
+                    if first.is_none() {
+                        self.log("    skipped: its file's merge is a scratch merge".to_owned());
+                        self.stats.bump("file edit skipped: ambiguous alignment");
+                        self.set(&added, St::Maybe, None);
+                        return Ok(());
+                    }
+                    (first, Some(text.clone()))
+                }
+                (_, doc, base) => (doc, base),
+            };
+            let hunks = match (&base, &doc) {
+                (Some(b), Some(d)) => Some(crate::model::text::merge_text(b, d, &new_text)),
+                _ => None,
+            };
+            self.log(format!(
+                "    its document {doc:?}, base {base:?}, the two merged {union:?}, hunks {hunks:?}"
+            ));
+            // The core diffs the file against its base, and the merge by hunks aligns its
+            // result with the document: an alignment through coincident characters would
+            // give a new token an old one's characters (see `splits`).
+            let ambiguous = base
+                .as_ref()
+                .is_some_and(|b| splits(b, &new_text, &crate::model::text::diff(b, &new_text)))
+                || matches!((&doc, &hunks), (Some(d), Some(Ok(h))) if {
+                    let merged = crate::model::text::merged_string(d, h);
+                    splits(d, &merged, &hunk_ops(d, h))
+                });
+            if ambiguous {
+                self.log("    skipped: the core's alignment of it is ambiguous".to_owned());
+                self.stats.bump("file edit skipped: ambiguous alignment");
+                self.set(&added, St::Maybe, None);
+                return Ok(());
+            }
+        }
+        if let Some(home) = home {
+            self.set(&added, St::Uncertain, Some(home));
+        }
+        if id.is_none() {
+            self.devs[d].write_outside(path, &new_bytes);
+            if let Some(home) = home {
+                self.written.insert((d, home), new_bytes.clone());
+            }
+            if !check {
+                self.set(&added, St::Lazy, None);
+                let maybe: Vec<u32> = gone
+                    .iter()
+                    .copied()
+                    .filter(|m| self.marks[m].st != St::Gone)
+                    .collect();
+                self.set(&maybe, St::Maybe, None);
+                return Ok(());
+            }
+        }
+        self.arm(d, op.crash);
+        let res = match id {
+            Some(_) => self.devs[d]
+                .run(self.devs[d].vault.write_file(
+                    Device::path(path),
+                    new_bytes.clone(),
+                    true,
+                    None,
+                ))
+                .map(|_| ()),
+            None => self.devs[d].run(self.devs[d].vault.check_path(Device::path(path))),
+        };
+        if let Some(home) = home {
+            let after = self.doc_text(d, home);
+            let file = self.devs[d].file(path);
+            self.log(format!("    after: document {after:?}, file {file:?}"));
+        }
+        match self.outcome(d, how, res)? {
+            Some(()) => {
+                let Some(home) = home.or_else(|| self.imported(d, &new_bytes)) else {
+                    return Err(format!("import: d{d} did not import {path}"));
+                };
+                match self.verify(d, home, &added, &gone)? {
+                    None => {
+                        self.set(&added, St::Live, Some(home));
+                        let kept = core::mem::take(&mut self.kept);
+                        let gone: Vec<u32> =
+                            gone.iter().copied().filter(|m| !kept.contains(m)).collect();
+                        self.set(&gone, St::Gone, None);
+                    }
+                    Some(copy) => {
+                        self.set(&added, St::Live, Some(copy));
+                        self.set(&gone, St::Maybe, None);
+                    }
+                }
+                if id.is_none() {
+                    self.written.insert((d, home), new_bytes);
+                } else {
+                    self.written.remove(&(d, home));
+                }
+            }
+            None => {
+                self.pending.extend(added.iter().map(|m| (*m, true)));
+                self.pending.extend(gone.iter().map(|m| (*m, false)));
+            }
+        }
+        Ok(())
+    }
+
+    /// The change of a file is in its note's document on that device.
+    /// Returns the conflict copy the change went to instead, when it did: Known limit 7
+    /// (a second outside change before the core's own write, whose merge conflicts).
+    /// The conflict copy a file edit went to, when its note's document did not take it and
+    /// a copy holds it (Known limit 7).
+    fn copy_of(
+        &mut self,
+        d: usize,
+        docs: &BTreeMap<FileId, String>,
+        home: FileId,
+        added: &[u32],
+        gone: &[u32],
+    ) -> Option<FileId> {
+        let holds = |t: &str| {
+            added.iter().all(|m| t.contains(&self.marks[m].token))
+                && gone.iter().all(|m| !t.contains(&self.marks[m].token))
+        };
+        if docs.get(&home).is_some_and(|t| holds(t)) {
+            return None;
+        }
+        let (copy, path) = self
+            .files(d, true)
+            .into_iter()
+            .find(|(id, path)| is_copy(path) && docs.get(id).is_some_and(|t| holds(t)))?;
+        self.stats.bump("known limit 7: conflict copy");
+        self.log(format!(
+            "    the change went to the conflict copy {path} (Known limit 7)"
+        ));
+        Some(copy)
+    }
+
+    fn verify(
+        &mut self,
+        d: usize,
+        home: FileId,
+        added: &[u32],
+        gone: &[u32],
+    ) -> Result<Option<FileId>, Fail> {
+        if self.devs[d].crash.crashed() {
+            // Committed, since the call succeeded; checked at the end, and for a conflict
+            // copy after the restart.
+            self.recheck.push((home, added.to_vec(), gone.to_vec()));
+            return Ok(None);
+        }
+        let docs = self.devs[d]
+            .doc_texts()
+            .map_err(|e| format!("error: d{d} reads its documents: {e:?}"))?;
+        let Some(text) = docs.get(&home) else {
+            return Err(format!("merge: d{d} has no document for {home}"));
+        };
+        if let Some(copy) = self.copy_of(d, &docs, home, added, gone) {
+            return Ok(Some(copy));
+        }
+        for m in added {
+            if !text.contains(&self.marks[m].token) {
+                return Err(format!(
+                    "merge: d{d} did not take {} into {home}: {text:?}",
+                    self.marks[m].token
+                ));
+            }
+        }
+        let mut kept = Vec::new();
+        for m in gone {
+            if text.contains(&self.marks[m].token) {
+                let fail = format!(
+                    "merge: d{d} did not delete {} from {home}: {text:?}",
+                    self.marks[m].token
+                );
+                if self.strict {
+                    return Err(fail);
+                }
+                self.stats.bump("deletes: an outside delete not applied");
+                self.log(format!(
+                    "    {fail} (the merge by hunks; checked with ROBSIDIAN_PROP_STRICT)"
+                ));
+                kept.push(*m);
+            }
+        }
+        self.kept = kept;
+        Ok(None)
+    }
+
+    // -----------------------------------------------------------------------------------
+    // The end
+
+    fn states(&self) -> Result<Vec<States>, Fail> {
+        let decode =
+            |b: &[u8]| StateVector::decode_v1(b).map_err(|e| format!("error: state vector: {e}"));
+        self.devs
+            .iter()
+            .map(|d| {
+                let s = d
+                    .run(d.vault.replica_state())
+                    .map_err(|e| format!("error: replica_state: {e:?}"))?;
+                let notes = s
+                    .notes
+                    .iter()
+                    .map(|(id, sv)| Ok((*id, decode(sv)?)))
+                    .filter(|r| {
+                        r.as_ref()
+                            .map_or(true, |(_, sv)| *sv != StateVector::default())
+                    })
+                    .collect::<Result<_, Fail>>()?;
+                Ok((decode(&s.vault)?, notes))
+            })
+            .collect()
+    }
+
+    /// Delivers what is in flight, then exchanges everything until nothing changes.
+    fn sync_all(&mut self) -> Result<(), Fail> {
+        for (to, items) in core::mem::take(&mut self.inflight) {
+            let what: Vec<String> = items
+                .iter()
+                .map(|i| match i {
+                    SyncItem::Vault(u) => format!("vault {}", u.len()),
+                    SyncItem::Note(id, u) => format!("{id} {}", u.len()),
+                })
+                .collect();
+            self.log(format!("deliver to d{to}: {what:?}"));
+            let res = self.devs[to].run(self.devs[to].vault.apply_remote(items));
+            self.outcome(to, "deliver", res)?;
+            let view = self.devs[to].view();
+            self.log(format!("    view {view:?}"));
+        }
+        self.wait(None);
+        let n = self.devs.len();
+        let mut last = None;
+        for _ in 0..30 {
+            for d in 0..n {
+                let res = self.devs[d].run(self.devs[d].vault.rescan());
+                self.outcome(d, "final rescan", res)?;
+            }
+            for from in 0..n {
+                for to in 0..n {
+                    if from == to {
+                        continue;
+                    }
+                    let since = self.devs[to]
+                        .run(self.devs[to].vault.replica_state())
+                        .map_err(|e| format!("error: replica_state: {e:?}"))?;
+                    let items = self.devs[from]
+                        .run(self.devs[from].vault.export_since(since))
+                        .map_err(|e| format!("error: export_since: {e:?}"))?;
+                    let res = self.devs[to].run(self.devs[to].vault.apply_remote(items));
+                    self.outcome(to, "final sync", res)?;
+                }
+            }
+            self.wait(None);
+            self.drain()?;
+            let states = self.states()?;
+            let same = states.iter().all(|s| *s == states[0]);
+            if same && last.as_ref() == Some(&states) {
+                self.settle(None)?;
+                return self.drain();
+            }
+            last = Some(states);
+        }
+        let states = self.states()?;
+        let mut why = String::new();
+        for (d, s) in states.iter().enumerate() {
+            let _ = write!(why, "\n d{d}: vault {:?}", s.0);
+            for (id, sv) in &s.1 {
+                if states[0].1.get(id) != Some(sv)
+                    || last.as_ref().is_some_and(
+                        |l: &Vec<(StateVector, BTreeMap<FileId, StateVector>)>| {
+                            l[d].1.get(id) != Some(sv)
+                        },
+                    )
+                {
+                    let _ = write!(why, "\n   {id}: {sv:?}");
+                }
+            }
+        }
+        Err(format!(
+            "convergence: the states still change after 30 rounds{why}"
+        ))
+    }
+
+    fn check(&mut self) -> Result<(), Fail> {
+        let n = self.devs.len();
+        // I1: the vault document, the view, the folders.
+        let snaps: Vec<_> = self.devs.iter().map(Device::snapshot).collect();
+        for d in 1..n {
+            if snaps[d].0 != snaps[0].0 {
+                return Err(format!(
+                    "convergence: the vault documents of d0 and d{d} differ"
+                ));
+            }
+            if snaps[d].1.files != snaps[0].1.files || snaps[d].1.folders != snaps[0].1.folders {
+                return Err(format!(
+                    "convergence: the views of d0 and d{d} differ: {:?} vs {:?}",
+                    snaps[0].1.files, snaps[d].1.files
+                ));
+            }
+        }
+        let view = snaps[0].1.clone();
+        let snapshot = snaps[0].0.clone();
+        // I5: no two visible siblings share a key.
+        let mut keys = BTreeSet::new();
+        for path in view.files.values().chain(view.folders.values()) {
+            if !keys.insert(path.key()) {
+                return Err(format!(
+                    "I5: two visible entries share the key of {}",
+                    path.as_str()
+                ));
+            }
+        }
+        // I6.
+        for id in &self.ids {
+            if !snapshot.files.contains_key(id) {
+                return Err(format!("I6: {id} is not in the vault document"));
+            }
+        }
+        // Texts.
+        let mut docs = Vec::new();
+        for d in 0..n {
+            let texts = self.devs[d]
+                .doc_texts()
+                .map_err(|e| format!("error: d{d} reads its documents: {e:?}"))?;
+            docs.push(texts);
+        }
+        let mut visible: Vec<BTreeMap<FileId, String>> = Vec::new();
+        for d in 0..n {
+            let mut texts = BTreeMap::new();
+            for (id, path) in &view.files {
+                if !is_note(path.as_str()) {
+                    continue;
+                }
+                let text = self.devs[d]
+                    .run(self.devs[d].vault.read_text(*id))
+                    .map_err(|e| format!("error: d{d} reads {}: {e:?}", path.as_str()))?;
+                texts.insert(*id, text);
+            }
+            if d > 0 && texts != visible[0] {
+                let diff: Vec<_> = texts
+                    .iter()
+                    .filter(|(id, t)| visible[0].get(id) != Some(t))
+                    .map(|(id, t)| {
+                        (
+                            view.files[id].as_str().to_owned(),
+                            t.clone(),
+                            visible[0].get(id).cloned(),
+                        )
+                    })
+                    .collect();
+                return Err(format!(
+                    "convergence: texts of d0 and d{d} differ: {diff:?}"
+                ));
+            }
+            visible.push(texts);
+        }
+        for d in 0..n {
+            // I7.
+            for (id, text) in &docs[d] {
+                if text.contains('\r') {
+                    return Err(format!("I7: d{d}'s document {id} holds a carriage return"));
+                }
+            }
+            // I2: at most once among the visible notes (conflict copies aside), and in
+            // each document; no token that is not a marker's.
+            let mut seen: BTreeMap<u32, String> = BTreeMap::new();
+            for (id, text) in &visible[d] {
+                let path = view.files[id].as_str();
+                for (s, e, m) in tokens(text) {
+                    let Some(mark) = self.marks.get(&m) else {
+                        return Err(format!("mangled: {path} on d{d} holds {:?}", &text[s..e]));
+                    };
+                    if mark.token != text[s..e] {
+                        return Err(format!("mangled: {path} on d{d} holds {:?}", &text[s..e]));
+                    }
+                    if is_copy(path) || self.copies.get(id).is_some_and(|held| held.contains(&m)) {
+                        self.stats.bump("marker in a conflict copy");
+                        continue;
+                    }
+                    if let Some(other) = seen.insert(m, path.to_owned()) {
+                        return Err(format!(
+                            "doubled: {} in {other} and {path} on d{d}",
+                            mark.token
+                        ));
+                    }
+                }
+            }
+            for (id, text) in &docs[d] {
+                let mut once = BTreeSet::new();
+                for (_, _, m) in tokens(text) {
+                    if !once.insert(m) {
+                        return Err(format!(
+                            "doubled: marker {m} twice in document {id} on d{d}: {text:?}"
+                        ));
+                    }
+                }
+            }
+            // I3, and deleted text that stays deleted.
+            let mut copied = 0;
+            for (m, mark) in &self.marks {
+                let in_visible =
+                    |id: FileId| visible[d].get(&id).is_some_and(|t| t.contains(&mark.token));
+                match mark.st {
+                    St::Live | St::Lazy => {
+                        let Some(home) = mark.home else {
+                            if mark.st == St::Lazy
+                                && !docs[d].values().any(|t| t.contains(&mark.token))
+                            {
+                                return Err(format!(
+                                    "lost: {} (written outside on d{}) on d{d}",
+                                    mark.token, mark.dev
+                                ));
+                            }
+                            continue;
+                        };
+                        let keeper = view.resolve(home);
+                        if view.files.contains_key(&keeper) {
+                            // Known limit 7: an outside change merged by a later scan, after
+                            // a merge by hunks whose write had not happened yet, whose merge
+                            // conflicts, goes to a conflict copy.
+                            let in_copy = || {
+                                visible[d].iter().any(|(id, t)| {
+                                    is_copy(view.files[id].as_str()) && t.contains(&mark.token)
+                                })
+                            };
+                            if !in_visible(keeper) && mark.st == St::Lazy && in_copy() {
+                                copied += 1;
+                            } else if !in_visible(keeper) {
+                                return Err(format!(
+                                    "lost: {} ({:?}, from d{}) missing from {} on d{d}: {:?}",
+                                    mark.token,
+                                    mark.st,
+                                    mark.dev,
+                                    view.files[&keeper].as_str(),
+                                    visible[d].get(&keeper)
+                                ));
+                            }
+                        } else if mark.st == St::Live
+                            && !docs[d]
+                                .get(&keeper)
+                                .is_some_and(|t| t.contains(&mark.token))
+                        {
+                            return Err(format!(
+                                "lost: {} (from d{}) missing from the tombstone {keeper} on d{d}",
+                                mark.token, mark.dev
+                            ));
+                        }
+                    }
+                    St::Gone => {
+                        if let Some((id, _)) = visible[d].iter().find(|(id, t)| {
+                            t.contains(&mark.token) && !is_copy(view.files[*id].as_str())
+                        }) {
+                            let fail = format!(
+                                "zombie: deleted {} is back in {} on d{d}",
+                                mark.token,
+                                view.files[id].as_str()
+                            );
+                            if self.strict {
+                                return Err(fail);
+                            }
+                            self.stats.bump("deletes: deleted text back");
+                        }
+                    }
+                    St::Uncertain | St::Maybe => {}
+                }
+                let _ = m;
+            }
+            for _ in 0..copied {
+                self.stats.bump("known limit 7: conflict copy");
+            }
+            // Files: the visible entries, each note's file decoding to its text.
+            let files = self.stored_files(d);
+            for path in files.keys() {
+                if !view.files.values().any(|p| p.as_str() == path) {
+                    return Err(format!(
+                        "files: d{d} holds {path}, which is not in the view"
+                    ));
+                }
+            }
+            for (id, path) in &view.files {
+                let rec = &snapshot.files[id];
+                match (rec.kind, files.get(path.as_str())) {
+                    (FileKind::Note, None) if self.devs[d].held().contains_key(path.as_str()) => {
+                        // The mass-delete guard holds it (`massDeleteHeld`): live, with no
+                        // file here and nothing written here, until a scan lets it go.
+                        // Writing a dirty one back would make the listing look less
+                        // emptied, and the next scan trash the rest.
+                        self.stats.bump("mass delete held");
+                    }
+                    (FileKind::Note, None) => {
+                        return Err(format!("files: d{d} has no file for {}", path.as_str()));
+                    }
+                    (FileKind::Note, Some(bytes)) => match envelope::decode(bytes) {
+                        Decoded::Text { text, .. } if text == visible[d][id] => {}
+                        other => {
+                            return Err(format!(
+                                "files: d{d}'s {} is {other:?}, its note {:?}",
+                                path.as_str(),
+                                visible[d][id]
+                            ));
+                        }
+                    },
+                    (FileKind::Attachment, Some(bytes)) => {
+                        if rec.blob.as_ref().is_none_or(|b| b.hash != Hash::of(bytes)) {
+                            return Err(format!(
+                                "files: d{d}'s attachment {} has other bytes",
+                                path.as_str()
+                            ));
+                        }
+                    }
+                    (FileKind::Attachment, None) => {}
+                }
+            }
+            let dirs = self.devs[d].dirs();
+            for folder in view.folders.values() {
+                if !dirs.contains(folder.as_str()) {
+                    return Err(format!("files: d{d} has no folder {}", folder.as_str()));
+                }
+            }
+            if self.devs[d].op_rows() != 0 {
+                return Err(format!("files: d{d} has op-log rows left"));
+            }
+            // I4: bytes the outside writer left, for a note whose text has not changed since.
+            for ((wd, id), bytes) in &self.written {
+                if *wd != d {
+                    continue;
+                }
+                let (Some(path), Some(text)) = (view.files.get(id), visible[d].get(id)) else {
+                    continue;
+                };
+                let Decoded::Text { text: written, .. } = envelope::decode(bytes) else {
+                    continue;
+                };
+                if written == *text && files.get(path.as_str()) != Some(bytes) {
+                    return Err(format!(
+                        "I4: d{d}'s {} was {:?} and is now {:?}",
+                        path.as_str(),
+                        String::from_utf8_lossy(bytes),
+                        files
+                            .get(path.as_str())
+                            .map(|b| String::from_utf8_lossy(b).into_owned())
+                    ));
+                }
+            }
+        }
+        for (id, path) in &view.files {
+            if is_copy(path.as_str()) {
+                self.stats.bump("conflict copy");
+            }
+            let _ = id;
+        }
+        self.stats
+            .bump(format!("visible files {}", view.files.len().min(9)));
+        Ok(())
+    }
+}
+
+/// Runs a case: its ops, then the full sync and the checks.
+fn run_case(case: &Case, trace: bool) -> (Result<(), Fail>, Stats, Vec<String>) {
+    let mut world = None;
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let w = world.insert(World::new(case));
+        for (i, op) in case.ops.iter().enumerate() {
+            w.step(i, *op)?;
+        }
+        w.log("-- final sync".into());
+        w.sync_all()?;
+        w.check()
+    }));
+    let result = match result {
+        Ok(r) => r,
+        Err(payload) => {
+            let msg = payload
+                .downcast_ref::<String>()
+                .cloned()
+                .or_else(|| payload.downcast_ref::<&str>().map(|s| (*s).to_owned()))
+                .unwrap_or_default();
+            Err(format!("panic: {msg}"))
+        }
+    };
+    let (stats, lines) = world.map_or_else(
+        || (Stats::default(), Vec::new()),
+        |w| (w.stats, if trace { w.trace } else { Vec::new() }),
+    );
+    (result, stats, lines)
+}
+
+/// The class of a failure, which the shrinker keeps.
+fn class(fail: &str) -> &str {
+    fail.split(':').next().unwrap_or(fail)
+}
+
+/// Delta debugging: drops runs of ops while the case still fails the same way.
+fn shrink(case: &Case, fail: &str) -> Case {
+    let want = class(fail).to_owned();
+    let fails = |c: &Case| run_case(c, false).0.is_err_and(|f| class(&f) == want);
+    let mut best = case.clone();
+    let mut budget = 600;
+    let mut chunk = best.ops.len().div_ceil(2);
+    while chunk >= 1 && budget > 0 {
+        let mut i = 0;
+        let mut cut = false;
+        while i < best.ops.len() && budget > 0 {
+            let mut c = best.clone();
+            c.ops.drain(i..(i + chunk).min(c.ops.len()));
+            budget -= 1;
+            if fails(&c) {
+                best = c;
+                cut = true;
+            } else {
+                i += chunk;
+            }
+        }
+        if !cut {
+            chunk /= 2;
+        }
+    }
+    // Then without each crash.
+    for i in 0..best.ops.len() {
+        if best.ops[i].crash.is_some() {
+            let mut c = best.clone();
+            c.ops[i].crash = None;
+            if fails(&c) {
+                best = c;
+            }
+        }
+    }
+    best
+}
+
+/// Reports a failing case: shrinks it, and prints its trace and its ops.
+fn report(case: &Case, fail: &str) -> String {
+    let hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(|_| {}));
+    let small = shrink(case, fail);
+    std::panic::set_hook(hook);
+    let (result, _, trace) = run_case(&small, true);
+    let mut out = String::new();
+    let _ = writeln!(out, "seed {:#x} failed: {fail}", case.seed);
+    let _ = writeln!(
+        out,
+        "shrunk to {} of {} ops, which fail with: {}",
+        small.ops.len(),
+        case.ops.len(),
+        result.err().unwrap_or_default()
+    );
+    for line in trace {
+        let _ = writeln!(out, "  {line}");
+    }
+    let _ = writeln!(out, "replay with check_case(&{});", small.rust());
+    out
+}
+
+/// Runs one case and panics with its report when it fails.
+pub(super) fn check_case(case: &Case) {
+    let (result, _, trace) = run_case(case, true);
+    if let Err(fail) = result {
+        panic!("{fail}\n{}", trace.join("\n"));
+    }
+}
+
+fn env_number(name: &str) -> Option<u64> {
+    let s = std::env::var(name).ok()?;
+    let s = s.trim();
+    match s.strip_prefix("0x") {
+        Some(hex) => u64::from_str_radix(hex, 16).ok(),
+        None => s.parse().ok(),
+    }
+}
+
+/// The seed of run `i`.
+fn seed_of(i: u64) -> u64 {
+    Rng(i).next()
+}
+
+#[test]
+fn random_runs_converge() {
+    if let Some(seed) = env_number("ROBSIDIAN_PROP_SEED") {
+        let case = Case::generate(seed);
+        let (result, _, trace) = run_case(&case, true);
+        for line in &trace {
+            eprintln!("  {line}");
+        }
+        if let Err(fail) = result {
+            panic!("{}", report(&case, &fail));
+        }
+        return;
+    }
+    let runs = env_number("ROBSIDIAN_PROP_RUNS").unwrap_or(48);
+    let start = env_number("ROBSIDIAN_PROP_START").unwrap_or(0);
+    let threads = std::thread::available_parallelism().map_or(1, usize::from) as u64;
+    let begun = std::time::Instant::now();
+    let next = std::sync::atomic::AtomicU64::new(start);
+    let failures = std::sync::Mutex::new(Vec::new());
+    let stats = std::sync::Mutex::new(Stats::default());
+    std::thread::scope(|scope| {
+        for _ in 0..threads.min(runs.max(1)) {
+            scope.spawn(|| {
+                let mut mine = Stats::default();
+                loop {
+                    let i = next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    if i >= start + runs {
+                        break;
+                    }
+                    let case = Case::generate(seed_of(i));
+                    let (result, s, _) = run_case(&case, false);
+                    mine.add(&s);
+                    if let Err(fail) = result {
+                        failures
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .push((i, case, fail));
+                    }
+                }
+                stats
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .add(&mine);
+            });
+        }
+    });
+    let stats = stats
+        .into_inner()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut failures = failures
+        .into_inner()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    failures.sort_by_key(|(i, _, _)| *i);
+    eprintln!(
+        "{runs} random runs from {start} in {:.1} s, {} failed",
+        begun.elapsed().as_secs_f64(),
+        failures.len()
+    );
+    for (k, v) in &stats.0 {
+        eprintln!("  {k}: {v}");
+    }
+    for (i, case, fail) in &failures {
+        eprintln!("run {i} (seed {:#x}): {fail}", case.seed);
+    }
+    if let Some((_, case, fail)) = failures.first() {
+        panic!("{}", report(case, fail));
+    }
+}
+
+#[test]
+fn tokens_and_clean_edits() {
+    assert_eq!(tokens("A1b\nC22d"), vec![(0, 3, 1), (4, 8, 22)]);
+    assert_eq!(boundaries("A1b\n"), vec![0, 3, 4]);
+    // Before `A1b` a token starting with `A` would align two ways: the next spot is taken.
+    let (text, _) = clean_edit("A1b", Some("A2c"), 0).unwrap();
+    assert_eq!(text, "A1bA2c");
+    // Removing `A1b` from `A1bA2c` is ambiguous at its start; `A2c` is not.
+    let (text, gone) = clean_edit("A1bA2c", None, 0).unwrap();
+    assert_eq!((text.as_str(), gone), ("A1b", vec![2]));
+}
+
+// ---------------------------------------------------------------------------------------
+// Regressions found by the random runs
+
+/// A note created empty has a document with no update (its genesis is null), so the
+/// replica seam had nothing to send for it: the other device showed the entry but never
+/// stored a document, and `read_text` and `delete` failed there for good.
+#[test]
+fn empty_note_reaches_the_other_device() {
+    let env = env(0x02C1);
+    let (a, b) = pair(&env, Backend::Memory);
+    let id = a.create("e.md", "");
+    a.settle();
+    crate::vault::testkit::exchange(&a, &b);
+    assert_eq!(b.text(id), "");
+    assert_eq!(b.file("e.md").as_deref(), Some(""));
+    b.run(b.vault.delete(id, DeleteMode::Trash)).unwrap();
+}
+
+/// A file moved by the core while it held a change made outside the app took the moved
+/// file's stat into its record with the old hash. The scan then saw nothing to merge, and
+/// the flush of an in-app edit found the bytes changed, merged nothing, and retried for
+/// ever.
+#[test]
+fn outside_change_survives_a_move() {
+    let env = env(0x02C2);
+    let (a, _b) = pair(&env, Backend::Memory);
+    // Dirty: the flush must merge the change.
+    let id = a.create("b.md", "");
+    a.settle();
+    a.insert(id, 0, "H1u");
+    a.write_outside("b.md", b"N2f");
+    a.run(
+        a.vault
+            .rename(id, Device::path("c.md"), RenameOptions::default()),
+    )
+    .unwrap();
+    a.settle();
+    let text = a.text(id);
+    assert!(text.contains("H1u") && text.contains("N2f"), "{text:?}");
+    assert_eq!(a.file("c.md"), Some(text));
+    // Clean: the scan must merge it.
+    let id = a.create("d.md", "A1b\n");
+    a.settle();
+    a.write_outside("d.md", b"A1b\nC3d\n");
+    a.run(
+        a.vault
+            .rename(id, Device::path("e.md"), RenameOptions::default()),
+    )
+    .unwrap();
+    a.run(a.vault.rescan()).unwrap();
+    a.settle();
+    assert_eq!(a.text(id), "A1b\nC3d\n");
+}
+
+/// I2: a twin merge put the loser's text into the keeper's document at once, but wrote
+/// the loser's `merged` state only with the repairs, after the 0 to 2 s jitter, and only
+/// if the clash was still there. A rename of the keeper in between (here on the same
+/// device; on another device it can be concurrent) ended the clash: the loser stayed live,
+/// and its text was in both notes. The same happened when a third note at the path, not a
+/// twin, arrived before the mark (the twins are then renamed apart). The text merge and the
+/// mark are now one commit, and text follows only a written mark.
+#[test]
+fn twin_merge_then_rename_doubles() {
+    let env = env(0x02C3);
+    let (a, b) = pair(&env, Backend::Memory);
+    let mine = a.create("b.md", "#\n");
+    let twin = b.create("b.md", "#\n");
+    a.settle();
+    a.insert(mine, 0, "R2b\n");
+    b.insert(twin, 0, "S1a\n");
+    b.settle();
+    // A takes B's twin and merges its text into the keeper; the repair is not written yet.
+    crate::vault::testkit::try_send(&b, &a, false).unwrap();
+    let keeper = a.id("b.md");
+    a.run(
+        a.vault
+            .rename(keeper, Device::path("c.md"), RenameOptions::default()),
+    )
+    .unwrap();
+    crate::vault::testkit::exchange(&a, &b);
+    crate::vault::testkit::exchange(&a, &b);
+    let texts: Vec<String> = a.view().keys().map(|id| a.text(*id)).collect();
+    for marker in ["R2b", "S1a"] {
+        let total: usize = texts.iter().map(|t| t.matches(marker).count()).sum();
+        assert_eq!(total, 1, "{marker} in {texts:?}");
+    }
+}
+
+/// I3, seed runs 11453 (0x1a647153711bd963) and 12888 (0x7bef3edf1a2060d4): a new note
+/// (created here, or arriving through sync) whose path a file the core does not track
+/// holds. The flush began a `Write` row and met that file; a crash before the row ended
+/// left it, and recovery took the file, which matched neither of the row's hashes, for
+/// the note's own write changed outside: merged as an outside change, its text replaced
+/// the note's. The flush now looks for a file at a new file's path before it begins a row.
+#[test]
+fn crash_sweep_create_over_an_untracked_file() {
+    for n in 0..200 {
+        let env = env(0x02CF);
+        let mut d = Device::new(&env, Backend::Memory);
+        d.write_outside("a.md", b"F1k\r\nK2n\r\n");
+        d.crash_after(n);
+        let created = d
+            .run(
+                d.vault
+                    .create_note(Device::path("a.md"), "T3r\nR4h\n".to_owned()),
+            )
+            .is_ok();
+        d.settle();
+        let crashed = d.crash.crashed();
+        d.revive();
+        d.restart();
+        d.settle();
+        let texts: Vec<String> = d.view().keys().map(|id| d.text(*id)).collect();
+        let count = |marker: &str| texts.iter().filter(|t| t.contains(marker)).count();
+        assert_eq!(count("F1k"), 1, "after a crash at {n}: {texts:?}");
+        if created {
+            assert_eq!(count("T3r"), 1, "after a crash at {n}: {texts:?}");
+        } else {
+            assert!(count("T3r") <= 1, "after a crash at {n}: {texts:?}");
+        }
+        assert_eq!(d.op_rows(), 0, "op-log rows left after a crash at {n}");
+        if !crashed {
+            return;
+        }
+    }
+    panic!("the sweep never finished");
+}
+
+/// I2, seed run 17417 (0xd8d7159e7d965137): a note's file changed outside the app, not
+/// merged yet, and the note moved. A crash after the file's rename and before the move's
+/// record left the `Rename` row; recovery found the file at the new path, but with bytes
+/// that matched neither the record's hash nor anything else it knew, so it ended the row
+/// and left the record at the old path. The scan then imported the moved file as a new
+/// note, holding the note's text a second time (or, as here, the note went to the trash
+/// as gone and the import took its place). The file moved is the note's: it is recorded
+/// at the new path with its old stat, so the outside change is merged.
+#[test]
+fn crash_sweep_move_of_a_file_changed_outside() {
+    for n in 0..200 {
+        let env = env(0x02D0);
+        let mut d = Device::new(&env, Backend::Memory);
+        let id = d.create("a.md", "A1a\n");
+        d.settle();
+        d.write_outside("a.md", b"A1aI8r\n");
+        d.crash_after(n);
+        let moved = d
+            .run(
+                d.vault
+                    .rename(id, Device::path("b.md"), RenameOptions::default()),
+            )
+            .is_ok();
+        d.settle();
+        let crashed = d.crash.crashed();
+        d.revive();
+        d.restart();
+        d.settle();
+        let texts: Vec<String> = d.view().keys().map(|id| d.text(*id)).collect();
+        let count = |marker: &str| texts.iter().filter(|t| t.contains(marker)).count();
+        assert_eq!(count("A1a"), 1, "after a crash at {n}: {texts:?}");
+        assert_eq!(count("I8r"), 1, "after a crash at {n}: {texts:?}");
+        if moved {
+            let view = d.view();
+            assert_eq!(
+                view.get(&id).map(String::as_str),
+                Some("b.md"),
+                "after a crash at {n}: {view:?}"
+            );
+        }
+        assert_eq!(d.op_rows(), 0, "op-log rows left after a crash at {n}");
+        if !crashed {
+            return;
+        }
+    }
+    panic!("the sweep never finished");
+}
+
+/// I2, seed runs 11677 (0x887f655178f0a8d5) and 16775 (0xbd1006d3ac0d9004): three notes
+/// created at one path on three devices. B merges C's into its own, writes the mark and
+/// renames its note; A, which has not seen B's mark, merges C's note into its own and
+/// writes another mark. Each device chose the keeper among the twins it knew, so C's text
+/// went into two notes, and B's rename keeps them apart: C's marker is in both. A keeper
+/// chosen without knowing every twin cannot be made consistent here; see Known limit 8.
+#[test]
+#[ignore = "design: twins decided on devices that know different twins (Known limit 8)"]
+fn three_twins_decided_apart_double() {
+    let mut doubled = 0;
+    for seed in 0..8 {
+        let env = env(0x02D1_0000 + seed);
+        let a = Device::new(&env, Backend::Memory);
+        let b = Device::new(&env, Backend::Memory);
+        let c = Device::new(&env, Backend::Memory);
+        for d in [&a, &b, &c] {
+            d.run(d.vault.attach_as_creator()).unwrap();
+        }
+        a.create("a.md", "#\n");
+        b.create("a.md", "#\n");
+        let mine = c.create("a.md", "#\n");
+        crate::vault::testkit::try_send(&c, &b, false).unwrap();
+        c.insert(mine, 0, "J1t");
+        b.settle();
+        let keeper = b.id("a.md");
+        b.run(
+            b.vault
+                .rename(keeper, Device::path("c.md"), RenameOptions::default()),
+        )
+        .unwrap();
+        for _ in 0..2 {
+            for (p, q) in [(&c, &a), (&b, &a), (&b, &c)] {
+                crate::vault::testkit::exchange(p, q);
+            }
+        }
+        let texts: Vec<String> = a.view().keys().map(|id| a.text(*id)).collect();
+        let total: usize = texts.iter().map(|t| t.matches("J1t").count()).sum();
+        if total > 1 {
+            doubled += 1;
+        }
+    }
+    assert_eq!(doubled, 0, "J1t doubled in {doubled} of 8 seeds");
+}
+
+/// I2, seed runs 10651 (0xc830cef34133a1a) and 11384 (0x6448157efcbd755f): B merges A's
+/// twin into its own note (the mark and the text in one commit) while A, which has not
+/// seen it, trashes its note and restores it (or deletes it and a concurrent edit brings
+/// it back). The `state` register keeps one value: when A's `live` wins over the
+/// `merged` mark, A's note is visible again while its text is in B's note too, and a
+/// rename keeps the two apart. The mark would have to survive a concurrent state write;
+/// see Known limit 9.
+#[test]
+#[ignore = "design: a merged mark overwritten by a concurrent restore (Known limit 9)"]
+fn twin_mark_overwritten_by_a_restore_doubles() {
+    let mut doubled = 0;
+    for seed in 0..8 {
+        let env = env(0x02D2_0000 + seed);
+        let (a, b) = pair(&env, Backend::Memory);
+        let x = a.create("b.md", "#\n");
+        a.insert(x, 1, "Q1s");
+        b.create("b.md", "#\n");
+        a.settle();
+        b.settle();
+        crate::vault::testkit::try_send(&a, &b, false).unwrap();
+        b.settle();
+        a.run(a.vault.delete(x, DeleteMode::Trash)).unwrap();
+        a.run(a.vault.restore(x)).unwrap();
+        let keeper = b.id("b.md");
+        b.run(
+            b.vault
+                .rename(keeper, Device::path("c.md"), RenameOptions::default()),
+        )
+        .unwrap();
+        crate::vault::testkit::exchange(&a, &b);
+        crate::vault::testkit::exchange(&a, &b);
+        let texts: Vec<String> = a.view().keys().map(|id| a.text(*id)).collect();
+        let total: usize = texts.iter().map(|t| t.matches("Q1s").count()).sum();
+        if total > 1 {
+            doubled += 1;
+        }
+    }
+    assert_eq!(doubled, 0, "Q1s doubled in {doubled} of 8 seeds");
+}
+
+/// I3 (deleted text back), seed run 1257 (0x4a4d1685ad114474) in strict mode: a twin
+/// loser's edits reach its keeper as the loser's diff against the keeper's state vector,
+/// made only when that state vector did not cover the loser's. A delete adds nothing to a
+/// state vector, so the loser's deletes were not carried: of the genesis text both twins
+/// share, before they met, and of its own text after the merge, from a device that had
+/// not seen the mark yet. Run both ways round, so that the deleting device's note is the
+/// loser once.
+#[test]
+fn twin_loser_deletes_reach_its_keeper() {
+    for deleter_is_a in [true, false] {
+        let env = env(0x02CD);
+        let (a, b) = pair(&env, Backend::Memory);
+        let x = a.create("x.md", "G1g\nH2h\nJ3j\n");
+        let y = b.create("x.md", "G1g\nH2h\nJ3j\n");
+        a.settle();
+        b.settle();
+        let (d, o, id) = if deleter_is_a {
+            (&a, &b, x)
+        } else {
+            (&b, &a, y)
+        };
+        d.edit(id, |t, txn| t.remove_range(txn, 0, 4));
+        d.settle();
+        crate::vault::testkit::try_send(d, o, false).unwrap();
+        o.settle();
+        d.edit(id, |t, txn| t.remove_range(txn, 0, 4));
+        d.settle();
+        crate::vault::testkit::try_send(d, o, false).unwrap();
+        o.settle();
+        let texts: Vec<String> = o.view().keys().map(|k| o.text(*k)).collect();
+        assert_eq!(texts, ["J3j\n"], "deleter a: {deleter_is_a}");
+        crate::vault::testkit::exchange(&a, &b);
+        crate::vault::testkit::assert_converged(&a, &b);
+    }
+}
+
+/// I3 (deleted text back), seed run 7290 (0x4aacb1fbf3be3923) in strict mode: C merges A's
+/// note into B's twin while A's note still holds `U2h`; A, which has not seen the twin,
+/// deletes `U2h` and then the note. The `state` register keeps one of the concurrent
+/// `merged` and `deleted`; when the delete wins, the loser's edits were no longer carried,
+/// and `U2h` stayed in the keeper. Run with several seeds, so that A's note is the loser
+/// and the delete wins at least once.
+#[test]
+fn twin_mark_overwritten_by_a_delete_still_carries_deletes() {
+    let mut overwritten = 0;
+    for seed in 0..8 {
+        let env = env(0x02CE_0000 + seed);
+        let a = Device::new(&env, Backend::Memory);
+        let b = Device::new(&env, Backend::Memory);
+        let c = Device::new(&env, Backend::Memory);
+        for d in [&a, &b, &c] {
+            d.run(d.vault.attach_as_creator()).unwrap();
+        }
+        let x = a.create("x.md", "G1g\n");
+        a.insert(x, 4, "U2h\n");
+        b.create("x.md", "G1g\n");
+        a.settle();
+        b.settle();
+        crate::vault::testkit::try_send(&a, &c, false).unwrap();
+        crate::vault::testkit::try_send(&b, &c, false).unwrap();
+        c.settle();
+        a.edit(x, |t, txn| t.remove_range(txn, 4, 4));
+        a.run(a.vault.delete(x, DeleteMode::Permanent)).unwrap();
+        a.settle();
+        for _ in 0..2 {
+            for (p, q) in [(&a, &c), (&b, &c), (&a, &b)] {
+                crate::vault::testkit::exchange(p, q);
+            }
+        }
+        crate::vault::testkit::assert_converged(&a, &b);
+        crate::vault::testkit::assert_converged(&a, &c);
+        let (snapshot, view) = c.snapshot();
+        if matches!(snapshot.files[&x].state, FileState::Deleted(_))
+            && view.files.keys().any(|id| *id != x)
+        {
+            overwritten += 1;
+        }
+        for d in [&a, &b, &c] {
+            let texts: Vec<String> = d.view().keys().map(|id| d.text(*id)).collect();
+            assert!(
+                texts.iter().all(|t| !t.contains("U2h")),
+                "seed {seed}: {texts:?}"
+            );
+        }
+    }
+    assert!(overwritten > 0, "no seed had the delete overwrite the mark");
+}
+
+/// I2, seed run 1692 (0x1f1ae2faa4dca82b) and five like it: twins merged on a device that
+/// had not yet seen a third note at their path, with another first text and a smaller
+/// `rev`. That note is the keeper of the three, the twins are not merged into it but
+/// renamed apart, and before the fix the loser's text, already in the other twin's
+/// document, was then in both.
+#[test]
+fn twins_then_a_third_note_at_their_path() {
+    let env = env(0x02C9);
+    let a = Device::new(&env, Backend::Memory);
+    let b = Device::new(&env, Backend::Memory);
+    let c = Device::new(&env, Backend::Memory);
+    for d in [&a, &b, &c] {
+        d.run(d.vault.attach_as_creator()).unwrap();
+    }
+    // The twins get `rev` 2, the third note `rev` 1.
+    a.run(a.vault.create_folder(Device::path("x"))).unwrap();
+    b.run(b.vault.create_folder(Device::path("y"))).unwrap();
+    let ta = a.create("c.md", "#\n");
+    let tb = b.create("c.md", "#\n");
+    let third = c.create("c.md", "C3c\n");
+    a.insert(ta, 0, "A1a\n");
+    b.insert(tb, 0, "B2b\n");
+    for d in [&a, &b, &c] {
+        d.settle();
+    }
+    // A merges the twins, then hears of the third note before anything else.
+    crate::vault::testkit::try_send(&b, &a, false).unwrap();
+    crate::vault::testkit::try_send(&c, &a, false).unwrap();
+    for _ in 0..2 {
+        for (x, y) in [(&a, &b), (&b, &c), (&a, &c)] {
+            crate::vault::testkit::exchange(x, y);
+        }
+    }
+    crate::vault::testkit::assert_converged(&a, &b);
+    crate::vault::testkit::assert_converged(&a, &c);
+    assert_eq!(a.view()[&third], "c.md");
+    let texts: Vec<String> = a.view().keys().map(|id| a.text(*id)).collect();
+    for marker in ["A1a", "B2b", "C3c"] {
+        let total: usize = texts.iter().map(|t| t.matches(marker).count()).sum();
+        assert_eq!(total, 1, "{marker} in {texts:?}");
+    }
+}
+
+/// I2: `write_file` onto a note took its bytes as the file's new content, without first
+/// merging a change made outside the app that the core had not seen yet. A caller that
+/// built the bytes from the file (`read_bytes` of a clean note returns the file as it is)
+/// carries the outside change in them; the core's own write then met the changed file and
+/// merged that change a second time. The file as it is now is merged first.
+#[test]
+fn write_file_over_an_unseen_outside_change_doubles() {
+    let env = env(0x02C4);
+    let (a, _b) = pair(&env, Backend::Memory);
+    let id = a.create("b.md", "P1o\nO2k\n");
+    a.settle();
+    a.write_outside("b.md", b"P1o\nO2kN3r\n");
+    let mut bytes = a.run(a.vault.read_bytes(id)).unwrap();
+    assert_eq!(bytes, b"P1o\nO2kN3r\n");
+    bytes.pop();
+    a.run(a.vault.write_file(Device::path("b.md"), bytes, true, None))
+        .unwrap();
+    a.settle();
+    assert_eq!(a.text(id), "P1o\nO2kN3r");
+}
+
+/// The same with an in-app edit not written yet, and bytes that replace the outside
+/// change's text. The outside change merges by hunks and its write is pending, so the base
+/// is behind the file: merged against that base, the replaced text came back (the scratch
+/// merge brings the outside change again); flushed first, the in-app edit would look like
+/// text the caller removed. The write merges against the file's text.
+#[test]
+fn write_file_over_an_unseen_outside_change_keeps_in_app_edits() {
+    let env = env(0x02CC);
+    let (a, _b) = pair(&env, Backend::Memory);
+    let id = a.create("b.md", "P1o\nO2k\nQ5w\n");
+    a.settle();
+    a.edit(id, |t, txn| t.insert(txn, 0, "A4a\n"));
+    a.write_outside("b.md", b"P1o\nO2kN3r\nQ5w\n");
+    let bytes = a.bytes("b.md").unwrap();
+    assert_eq!(bytes, b"P1o\nO2kN3r\nQ5w\n");
+    let bytes = String::from_utf8(bytes).unwrap().replace("N3r", "M7q");
+    a.run(
+        a.vault
+            .write_file(Device::path("b.md"), bytes.into_bytes(), true, None),
+    )
+    .unwrap();
+    a.settle();
+    assert_eq!(a.text(id), "A4a\nP1o\nO2kM7q\nQ5w\n");
+    assert_eq!(a.file("b.md").as_deref(), Some("A4a\nP1o\nO2kM7q\nQ5w\n"));
+}
+
+/// The merge by hunks decides each hunk of `diff(onto, other)` from the hunk's ranges
+/// alone. When one side has a change right at a hunk's edge, the two sides of the hunk can
+/// stand for different places of the base, and a delete is lost: (a) the file removed
+/// `S2r` while the document replaced what follows it, the file's side looked unchanged and
+/// the document's was kept, so the outside delete was dropped; (b) the document removed
+/// `D7fV4c` and inserted `#` before the end, the end point looked unchanged, and the file's
+/// side, which still held the deleted text plus an addition, was taken, so the deleted text
+/// came back. No text is lost or doubled, but a delete is undone. Making such hunks
+/// conflict breaks E26a (b) and (c), whose fetched change must merge by hunks to be kept
+/// once, so the fix belongs to the merge itself (an alignment through the base). (c), from
+/// seed run 7079 (0xc8842c6756b5deda), doubles text: the file only appended `J6t`, its
+/// hunk was the line `E1l\n` made `E1l\nJ6t`, the document's diff had that line removed
+/// (its `E1l` sits inside a changed line), and the hunk went in whole at the end, so `E1l`
+/// is there twice (I2).
+#[test]
+fn merge_by_hunks_keeps_deletes_next_to_a_hunk() {
+    use crate::model::text::{merge_text, merged_string};
+    for (base, onto, other, want) in [
+        ("S2rA1fB3j", "C4sS2r", "A1fB3j", "C4s"),
+        ("#D7fV4c\n\n", "J10b\n#", "#D7fV4c\n\nY11h", "J10b\n#Y11h"),
+        (
+            "T2u\nE1l\n",
+            "T2uX5k\n\nK4dE1lN3z\n\n",
+            "T2u\nE1l\nJ6t",
+            "T2uX5k\n\nK4dE1lN3z\n\nJ6t",
+        ),
+    ] {
+        // A conflict is fine: the scratch merge then applies both sides.
+        if let Ok(hunks) = merge_text(base, onto, other) {
+            assert_eq!(
+                merged_string(onto, &hunks),
+                want,
+                "{base:?} {onto:?} {other:?}"
+            );
+        }
+    }
+}
+
+/// A folder renamed away and a new folder at its old path, arriving together (seed run
+/// 3727): the new folder waited for the old one to move, was not created in that pass, and
+/// the new note under it failed to write with "not found" and left its op-log row.
+#[test]
+fn new_folder_at_a_moved_folders_path() {
+    let env = env(0x02C5);
+    let (a, b) = pair(&env, Backend::Memory);
+    a.write_outside("o/c.md", b"c\n");
+    a.run(a.vault.check_path(Device::path("o/c.md"))).unwrap();
+    a.run(a.vault.create_folder(Device::path("y"))).unwrap();
+    crate::vault::testkit::exchange(&a, &b);
+    a.run(a.vault.rename_folder(
+        Device::path("o"),
+        Device::path("y/y"),
+        RenameOptions::default(),
+    ))
+    .unwrap();
+    a.write_outside("o/a.md", b"a\n");
+    a.run(a.vault.check_path(Device::path("o/a.md"))).unwrap();
+    a.settle();
+    crate::vault::testkit::try_send(&a, &b, false).unwrap();
+    b.settle();
+    assert!(b.dirs().contains("o"), "{:?}", b.dirs());
+    assert_eq!(
+        b.tree().keys().map(String::as_str).collect::<Vec<_>>(),
+        ["o/a.md", "y/y/c.md"]
+    );
+    assert_eq!(b.op_rows(), 0);
+}
+
+/// Two concurrent folder moves, each into the other (seed run 9429, 0xae3f64d836a7633d).
+/// The view breaks the cycle (E10), but on B, whose storage has `z` at `y/y`, following
+/// the view moves a folder under itself on the way: storage rejected the rename
+/// (`PathRejected`), nothing tried another way, and the folder stayed at `y/y` while the
+/// view said `y/z`. Also seed run 6608 (0x2bed59cdc2c0f5ff).
+#[test]
+fn folders_moved_into_each_other() {
+    let env = env(0x02C6);
+    let (a, b) = pair(&env, Backend::Memory);
+    a.run(a.vault.create_folder(Device::path("z"))).unwrap();
+    a.run(a.vault.create_folder(Device::path("y"))).unwrap();
+    a.settle();
+    crate::vault::testkit::exchange(&a, &b);
+    b.run(b.vault.rename_folder(
+        Device::path("z"),
+        Device::path("y/y"),
+        RenameOptions::default(),
+    ))
+    .unwrap();
+    a.run(a.vault.rename_folder(
+        Device::path("y"),
+        Device::path("z/z"),
+        RenameOptions::default(),
+    ))
+    .unwrap();
+    crate::vault::testkit::exchange(&a, &b);
+    crate::vault::testkit::exchange(&a, &b);
+    assert_eq!(a.folders(), b.folders());
+    assert_eq!(a.dirs(), a.folders());
+    assert_eq!(b.dirs(), b.folders());
+}
+
+/// A folder whose path another folder takes, while it moves under that folder (seed run
+/// 2766, 0x439516b7ff65a6d2). On B, `y` is at `x` and must go to `x/x`, while `o` takes
+/// `x`: files.rs `folder_to` renamed `x` to `x/x` in one step, a move into itself that
+/// storage rejects, and `o` waited for `x` to be free for good. Notes created there were
+/// never written, and the flush retried without end. The folder now steps aside to a free
+/// hidden name first.
+#[test]
+fn folder_moves_under_the_folder_that_takes_its_path() {
+    let env = env(0x02C7);
+    let (a, b) = pair(&env, Backend::Memory);
+    a.run(a.vault.create_folder(Device::path("o"))).unwrap();
+    a.run(a.vault.create_folder(Device::path("y"))).unwrap();
+    a.settle();
+    crate::vault::testkit::exchange(&a, &b);
+    a.run(a.vault.rename_folder(
+        Device::path("o"),
+        Device::path("x"),
+        RenameOptions::default(),
+    ))
+    .unwrap();
+    a.run(a.vault.rename_folder(
+        Device::path("y"),
+        Device::path("x/y"),
+        RenameOptions::default(),
+    ))
+    .unwrap();
+    b.run(b.vault.rename_folder(
+        Device::path("y"),
+        Device::path("x"),
+        RenameOptions::default(),
+    ))
+    .unwrap();
+    crate::vault::testkit::exchange(&a, &b);
+    crate::vault::testkit::exchange(&a, &b);
+    assert_eq!(a.folders(), b.folders());
+    assert_eq!(a.dirs(), a.folders());
+    assert_eq!(b.dirs(), b.folders());
+}
+
+/// The same move with a note in the folder, crashed after each changing call on B: the
+/// step aside and the step on are each one op-log row, so every crash ends as the run
+/// without one, the note's file under its folder and no row left.
+#[test]
+fn crash_sweep_folder_move_under_its_own_path() {
+    super::extra::crash_sweep_by(
+        || {
+            let env = env(0x02CA);
+            let (a, b) = pair(&env, Backend::Memory);
+            a.run(a.vault.create_folder(Device::path("o"))).unwrap();
+            a.create("y/n.md", "N1n\n");
+            a.settle();
+            crate::vault::testkit::exchange(&a, &b);
+            a.run(a.vault.rename_folder(
+                Device::path("o"),
+                Device::path("x"),
+                RenameOptions::default(),
+            ))
+            .unwrap();
+            a.run(a.vault.rename_folder(
+                Device::path("y"),
+                Device::path("x/y"),
+                RenameOptions::default(),
+            ))
+            .unwrap();
+            b.run(b.vault.rename_folder(
+                Device::path("y"),
+                Device::path("x"),
+                RenameOptions::default(),
+            ))
+            .unwrap();
+            a.settle();
+            b.settle();
+            let since = b.run(b.vault.replica_state()).unwrap();
+            let items = a.run(a.vault.export_since(since)).unwrap();
+            (a, b, items)
+        },
+        |s| &mut s.1,
+        |s| {
+            let _ = s.1.run(s.1.vault.apply_remote(s.2.clone()));
+        },
+        |_| {},
+        &["N1n"],
+        |d| (d.view(), d.folders(), d.dirs(), d.tree()),
+    );
+}
+
+/// I3: a flush whose write failed (a storage error, not a crash) left its op-log row, with
+/// the candidate it wrote from, although the file still held the old bytes. Recovered
+/// later, after the file had changed outside the app, the row matched neither hash; the
+/// candidate was nearer the file than the base, so it became the base, and the merge then
+/// took the in-app edit for one the file had deleted: `b` was lost. A storage error now
+/// ends the row (the write did not happen), as every other file operation's does; a crash
+/// still leaves it, since the commit fails with it.
+#[test]
+fn failed_write_ends_its_row() {
+    let env = env(0x02CB);
+    let mut d = Device::new(&env, Backend::Memory);
+    let id = d.create("x.md", "a\n");
+    d.settle();
+    d.memory.as_ref().unwrap().fail_next(
+        crate::storage::OpKind::Write,
+        crate::storage::StorageErrorKind::Io,
+    );
+    d.append(id, "b\n");
+    // One try of the flush, which fails; the next is seconds away.
+    for step in [0, 600] {
+        env.advance(Duration::from_millis(step));
+        for _ in 0..50 {
+            env.run_pending();
+        }
+    }
+    assert_eq!(d.file("x.md").as_deref(), Some("a\n"));
+    assert_eq!(d.op_rows(), 0);
+    d.write_outside("x.md", b"a\nc\n");
+    d.restart();
+    let text = d.text(id);
+    assert!(text.contains("b\n") && text.contains("c\n"), "{text:?}");
+    assert_eq!(d.file("x.md"), Some(text));
+    assert_eq!(d.op_rows(), 0);
+}
+
+/// A merge loser waiting for its keeper's document keeps its file at the path it was made
+/// at (E5), standing for the keeper. Its keeper renamed meanwhile and a new note at that
+/// path: the new note's file could never be written there, and the flush tried again
+/// every debounce for ever (what kept the restart of seed run 4340 from settling). The
+/// loser's file now follows its keeper's path, and a note whose path another entry's
+/// file still holds waits without keeping the flush busy.
+#[test]
+fn waiting_twin_file_follows_its_renamed_keeper() {
+    let env = env(0x02C8);
+    let (a, b) = pair(&env, Backend::Memory);
+    let ka = a.create("c.md", "#\n");
+    let kb = b.create("c.md", "#\n");
+    // The vault documents only: each sees both twins and holds one document.
+    crate::vault::testkit::exchange_vault_only(&a, &b);
+    let keeper = a.id("c.md");
+    let (y, x, loser) = if keeper == ka {
+        (&a, &b, kb)
+    } else {
+        (&b, &a, ka)
+    };
+    x.insert(loser, 0, "L1p\n");
+    x.settle();
+    // Y made the keeper; it takes the loser's document and merges it.
+    crate::vault::testkit::send(x, y, false);
+    assert_eq!(y.text(keeper), "L1p\n#\n");
+    // Y renames the keeper and makes a new note at the path, from the same first text.
+    y.run(
+        y.vault
+            .rename(keeper, Device::path("b.md"), RenameOptions::default()),
+    )
+    .unwrap();
+    let new = y.create("c.md", "#\n");
+    y.settle();
+    // X gets all of it but the keeper's document.
+    let since = x.run(x.vault.replica_state()).unwrap();
+    let mut items = y.run(y.vault.export_since(since)).unwrap();
+    items.retain(|i| !matches!(i, SyncItem::Note(id, _) if *id == keeper));
+    x.run(x.vault.apply_remote(items)).unwrap();
+    x.settle();
+    assert_eq!(x.file("c.md").as_deref(), Some("#\n"));
+    assert_eq!(x.file("b.md").as_deref(), Some("L1p\n#\n"));
+    assert_eq!(x.text(new), "#\n");
+    crate::vault::testkit::exchange(&a, &b);
+    crate::vault::testkit::assert_converged(&a, &b);
+    for d in [&a, &b] {
+        assert_eq!(d.text(keeper), "L1p\n#\n");
+        assert_eq!(d.file("b.md").as_deref(), Some("L1p\n#\n"));
+        assert_eq!(d.file("c.md").as_deref(), Some("#\n"));
+        assert_eq!(d.op_rows(), 0);
+    }
+}
+
+/// Seed run 4340 (0x5662392fa8941dc3), shrunk: twin notes `c.md` (one first text on both
+/// devices), the keeper renamed to `b.md` once the merge was written, a third note `c.md`
+/// with the same first text, and a partial message that brought d1 all of it but the
+/// keeper's document. On d1 the loser, waiting for that document, kept its file at `c.md`
+/// (E5), which the view now gave to the third note: that note's file could never be
+/// written, and the flush tried again every debounce, so the restart that ends the case
+/// never settled. `waiting_twin_file_follows_its_renamed_keeper` is the same case made
+/// deterministic. (The twin fix changes the random draws, so this replay no longer reaches
+/// that state by itself; it stays as a regression.)
+#[test]
+fn twins_rename_and_third_twin_settle_after_restart() {
+    check_case(&Case {
+        seed: 0x5662392fa8941dc3,
+        backends: vec![Backend::Memory, Backend::Memory],
+        writers: vec![true, false],
+        ops: vec![
+            Op {
+                kind: Kind::Create,
+                dev: 1,
+                crash: None,
+                r: [0xdfa002f8deb9bfbc, 0x302ebeecaa0def4d, 0xa994cfe6855c3f9],
+            },
+            Op {
+                kind: Kind::Send,
+                dev: 1,
+                crash: None,
+                r: [0x413b7194a5fb477e, 0xcbdf0cdeff9ea281, 0xd374543914126395],
+            },
+            Op {
+                kind: Kind::Create,
+                dev: 0,
+                crash: None,
+                r: [0xd7dec775ed0a1b, 0x40f12a3413935a25, 0xcb0a69ad3a30a258],
+            },
+            Op {
+                kind: Kind::Deliver,
+                dev: 0,
+                crash: None,
+                r: [0xdc0de3b3de1453e2, 0xb69aeaab33bc6f8, 0x98e90d266c609cd],
+            },
+            Op {
+                kind: Kind::Insert,
+                dev: 0,
+                crash: Some(27),
+                r: [0xbe2ad26c000a2661, 0x778f04b47d17977b, 0xdce8566dbbc25e61],
+            },
+            Op {
+                kind: Kind::Rename,
+                dev: 0,
+                crash: None,
+                r: [0xc163694edde10853, 0x6078c6579a2bf1d0, 0x18cf19f539a08c3a],
+            },
+            Op {
+                kind: Kind::Insert,
+                dev: 0,
+                crash: None,
+                r: [0x18285d09fcfdb28f, 0x414285b71c1b7897, 0xf9e7f5fc6ba0029d],
+            },
+            Op {
+                kind: Kind::Create,
+                dev: 0,
+                crash: None,
+                r: [0x798921a1c43ce26a, 0x5e1c5138a8ecd3df, 0x362bd9e4206bf55f],
+            },
+            Op {
+                kind: Kind::Send,
+                dev: 0,
+                crash: None,
+                r: [0x5baa8ff6dfe81fdb, 0x42d8f8aec5dda19d, 0x95bfea58f8523e41],
+            },
+            Op {
+                kind: Kind::Deliver,
+                dev: 1,
+                crash: None,
+                r: [0x29322a3b0dca11a3, 0x96b85f7ba296df9e, 0x7515a19fcb4cd158],
+            },
+            Op {
+                kind: Kind::Restart,
+                dev: 0,
+                crash: None,
+                r: [0x689b5cc0f741c55a, 0xc54f68ca6856acff, 0xbf6df7f85f28aa06],
+            },
+        ],
+    });
+}

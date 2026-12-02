@@ -230,13 +230,32 @@ impl Device {
         id: FileId,
         f: impl FnOnce(&yrs::TextRef, &mut yrs::TransactionMut<'_>),
     ) {
+        self.try_edit(id, |t, txn| {
+            f(t, txn);
+            true
+        })
+        .expect("apply_local_update");
+    }
+
+    /// [`Device::edit`] that reports failures. `f` returns whether it changed anything;
+    /// when it did not, nothing is sent. Returns the note whose document the edit went
+    /// to, when one was sent.
+    pub(crate) fn try_edit(
+        &self,
+        id: FileId,
+        f: impl FnOnce(&yrs::TextRef, &mut yrs::TransactionMut<'_>) -> bool,
+    ) -> crate::error::Result<Option<FileId>> {
         // The editor holds what was committed: the model is healed first, as any flow is.
-        let (state, sv) = self.run(async {
+        let (target, state, sv) = self.run(async {
             let mut m = self.vault.inner().lock_model().await;
             let target = super::ops::resolve_for_doc(&m, id);
-            let note = m.note(target).await.expect("note");
-            (full_state(&note.doc), note.doc.transact().state_vector())
-        });
+            let note = m.note(target).await?;
+            Ok::<_, crate::error::Error>((
+                target,
+                full_state(&note.doc),
+                note.doc.transact().state_vector(),
+            ))
+        })?;
         let doc = new_doc("editor", fresh_client(&*self.env, &sv));
         {
             let mut txn = doc.transact_mut();
@@ -245,13 +264,16 @@ impl Device {
         }
         let before: StateVector = doc.transact().state_vector();
         let text = doc.get_or_insert_text(TEXT_ROOT);
-        {
+        let changed = {
             let mut txn = doc.transact_mut();
-            f(&text, &mut txn);
+            f(&text, &mut txn)
+        };
+        if !changed {
+            return Ok(None);
         }
         let update = doc.transact().encode_diff_v1(&before);
-        self.run(self.vault.apply_local_update(id, update))
-            .expect("apply_local_update");
+        self.run(self.vault.apply_local_update(id, update))?;
+        Ok(Some(target))
     }
 
     /// Inserts `s` at UTF-16 `index`.
@@ -363,6 +385,62 @@ impl Device {
             }
         }
         out
+    }
+
+    /// The text of every note document in private state: tombstones and merged twins
+    /// included.
+    pub(crate) fn doc_texts(&self) -> crate::error::Result<BTreeMap<FileId, String>> {
+        self.run(async {
+            let mut m = self.vault.inner().model.lock().await;
+            let ids: Vec<FileId> = m.stored.iter().copied().collect();
+            let mut out = BTreeMap::new();
+            for id in ids {
+                let note = m.note(id).await?;
+                out.insert(id, crate::model::client::text_of(&note.doc));
+            }
+            Ok(out)
+        })
+    }
+
+    /// The entry whose file this device keeps at `path` (its disk record), if any.
+    pub(crate) fn disk_id(&self, path: &str) -> Option<FileId> {
+        let path = Self::path(path);
+        self.run(async {
+            let m = self.vault.inner().model.lock().await;
+            m.files
+                .iter()
+                .find(|(_, r)| r.path.as_ref() == Some(&path))
+                .map(|(id, _)| *id)
+        })
+    }
+
+    /// Visible entries the mass-delete guard holds with no file here (`dm_file.path`
+    /// NULL, not in the trash), by their view path.
+    pub(crate) fn held(&self) -> BTreeMap<String, FileId> {
+        self.run(async {
+            let m = self.vault.inner().model.lock().await;
+            m.files
+                .iter()
+                .filter(|(_, r)| r.path.is_none() && r.trash_path.is_none())
+                .filter_map(|(id, _)| {
+                    let path = m.vault.view.files.get(id)?;
+                    Some((path.as_str().to_owned(), *id))
+                })
+                .collect()
+        })
+    }
+
+    /// The vault document as plain Rust, and the view computed from it.
+    pub(crate) fn snapshot(&self) -> (crate::model::vaultdoc::Snapshot, crate::model::view::View) {
+        self.run(async {
+            let m = self.vault.inner().model.lock().await;
+            (m.vault.snapshot.clone(), m.vault.view.clone())
+        })
+    }
+
+    /// Whether the files are a `MemoryStorage` (they can be changed from outside).
+    pub(crate) fn has_outside(&self) -> bool {
+        self.memory.is_some()
     }
 
     /// The state's op-log rows.
