@@ -23,7 +23,7 @@ export type VaultPhase =
   | { phase: "open"; info: VaultInfo }
   /** Another tab has the vault open. Followers (forwarding to that tab) are a later row. */
   | { phase: "elsewhere"; vaultId: string; name: string }
-  | { phase: "failed"; vaultId: string | null; message: string };
+  | { phase: "failed"; vaultId: string | null; message: string; storageUnsupported?: boolean };
 
 export interface VaultSessionState {
   phase: VaultPhase;
@@ -47,6 +47,15 @@ export interface VaultSessionDeps {
 }
 
 const message = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+
+/**
+ * What the picker says when the core cannot store a vault in this browser: `openVault` or
+ * `createVault` failed with `unsupported`/`capability` because the worker has no OPFS sync
+ * access handles (some private windows, older browsers). Nothing falls back to a vault kept in
+ * memory: notes typed there would be lost at the next reload without warning.
+ */
+export const STORAGE_UNSUPPORTED =
+  "This browser cannot keep a vault here. Robsidian stores vaults in the browser's private file storage and needs fast access to it from a background worker, which this browser or window does not allow (private windows often do not). Open Robsidian in a normal window of a current browser.";
 const isCode = (e: unknown, code: string) => e instanceof CoreRequestError && e.code === code;
 
 /**
@@ -132,7 +141,7 @@ export function createVaultSession(deps: VaultSessionDeps) {
         set((s) => ({ vaults: [created, ...s.vaults.filter((v) => v.vaultId !== created.vaultId)], notice: null }));
         await api.open(created.vaultId);
       } catch (e) {
-        set({ notice: `Could not create the vault: ${message(e)}` });
+        set({ notice: isCode(e, "capability") ? STORAGE_UNSUPPORTED : `Could not create the vault: ${message(e)}` });
       }
     },
 
@@ -152,6 +161,8 @@ export function createVaultSession(deps: VaultSessionDeps) {
           storage.removeItem(LAST_VAULT_KEY);
           set({ phase: { phase: "picking" }, notice: "That vault no longer exists." });
           await api.refresh();
+        } else if (isCode(e, "capability")) {
+          set({ phase: { phase: "failed", vaultId, message: STORAGE_UNSUPPORTED, storageUnsupported: true } });
         } else {
           set({ phase: { phase: "failed", vaultId, message: message(e) } });
         }
