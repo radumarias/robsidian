@@ -394,3 +394,155 @@ fn e41c_a_merged_notes_session_moves_to_the_keeper() {
     t.send(&b, u).unwrap();
     assert_eq!(b.text(da), format!("x{}", super::path_map::MERGED));
 }
+
+/// P1-16b (docs/design/performance.md, "State-vector growth"): how a note's state vector and
+/// stored document grow over many sessions. Each session reloads the vault (a fresh core
+/// client) and opens an editor that types one character (a fresh editor client); every
+/// tenth session an outside edit is merged first, so the core's own client writes too. A
+/// measurement: run alone, optimized
+/// (`cargo test --release -p robsidian-core --lib -- --test-threads=1 state_vector_growth --nocapture`).
+#[cfg(not(target_family = "wasm"))]
+#[test]
+#[cfg_attr(debug_assertions, ignore = "a measurement: run alone with --release")]
+fn state_vector_growth_over_many_sessions() {
+    use std::time::Instant;
+
+    const SESSIONS: usize = 2_000;
+
+    let env = env(511);
+    let mut d = Device::new(&env, Backend::Colocated);
+    let id = note(&d, "Daily.md", "# Daily\n\n");
+    let mut rows = Vec::new();
+    for i in 1..=SESSIONS {
+        d.restart();
+        if i % 10 == 0 {
+            let text = format!("{}outside {i}\n", d.file("Daily.md").expect("the file"));
+            d.write_outside("Daily.md", text.as_bytes());
+            d.run(d.vault.rescan()).expect("rescan");
+            d.settle();
+        }
+        let start = Instant::now();
+        let editor = Editor::open(&d, id);
+        let open = start.elapsed();
+        let len = editor.text.len(&editor.doc.transact());
+        let u = editor.type_at(len, "x");
+        let start = Instant::now();
+        editor.send(&d, u).expect("send");
+        let apply = start.elapsed();
+        d.run(editor.session.close()).expect("close");
+        d.settle();
+        if [1, 10, 100, 500, 1_000, SESSIONS].contains(&i) {
+            let (session, snapshot) = d.run(d.vault.open_doc(id)).expect("open_doc");
+            d.run(session.close()).expect("close");
+            let sv = StateVector::decode_v1(&snapshot.state_vector).expect("state vector");
+            rows.push((
+                i,
+                sv.len(),
+                snapshot.state_vector.len(),
+                snapshot.update.len(),
+                d.text(id).len(),
+                open,
+                apply,
+            ));
+        }
+    }
+    for (i, clients, sv, update, text, open, apply) in &rows {
+        eprintln!(
+            "state vector after {i} sessions: {clients} clients, {sv} bytes; document \
+             {update} bytes for {text} bytes of text; open_doc {} us, apply_update {} us",
+            open.as_micros(),
+            apply.as_micros()
+        );
+    }
+    let &(_, clients, sv, ..) = rows.last().expect("rows");
+    // About ten bytes a client, one client per session that wrote.
+    assert!(clients <= SESSIONS + SESSIONS / 10 + 2, "{clients} clients");
+    assert!(sv <= 12 * clients + 16, "{sv} bytes for {clients} clients");
+}
+
+/// Polls every future until all are done; their outputs in order.
+async fn join_all<F: core::future::Future + Unpin>(mut futures: Vec<F>) -> Vec<F::Output> {
+    let mut out: Vec<Option<F::Output>> = futures.iter().map(|_| None).collect();
+    core::future::poll_fn(|cx| {
+        let mut pending = false;
+        for (future, slot) in futures.iter_mut().zip(out.iter_mut()) {
+            if slot.is_none() {
+                match core::pin::Pin::new(future).poll(cx) {
+                    core::task::Poll::Ready(value) => *slot = Some(value),
+                    core::task::Poll::Pending => pending = true,
+                }
+            }
+        }
+        if pending {
+            core::task::Poll::Pending
+        } else {
+            core::task::Poll::Ready(())
+        }
+    })
+    .await;
+    out.into_iter().map(|o| o.expect("done")).collect()
+}
+
+/// The editor sends each edit at once, without waiting for the reply before (P1-15a). The
+/// updates that wait while one is applied are applied in the order sent, merged into one
+/// commit, and each is answered.
+#[test]
+fn updates_sent_without_waiting_are_applied_in_order_in_one_group_commit() {
+    let env = env(509);
+    for backend in [Backend::Memory, Backend::Colocated] {
+        let d = Device::new(&env, backend);
+        let id = note(&d, "a.md", "");
+        let t1 = Editor::open(&d, id);
+        let mut t2 = Editor::open(&d, id);
+        let tail_seq = |d: &Device| {
+            d.run(d.state.read(|conn| {
+                Ok::<i64, crate::Error>(conn.query_row(
+                    "SELECT coalesce(max(seq), 0) FROM sqlite_sequence WHERE name = 'dm_tail'",
+                    [],
+                    |r| r.get(0),
+                )?)
+            }))
+            .unwrap()
+        };
+        let before = tail_seq(&d);
+        // Twenty keystrokes, each typed after the one before, all sent before any answer.
+        let typed = "the quick brown fox!";
+        let updates: Vec<Vec<u8>> = typed
+            .chars()
+            .enumerate()
+            .map(|(i, c)| t1.type_at(u32::try_from(i).unwrap(), &c.to_string()))
+            .collect();
+        let sends: Vec<_> = updates
+            .into_iter()
+            .map(|u| Box::pin(t1.session.apply_update(t1.lineage, u)))
+            .collect();
+        let results = d.run(join_all(sends));
+        assert!(results.iter().all(Result::is_ok), "{results:?}");
+        assert_eq!(d.text(id), typed);
+        // The first update alone, then the nineteen that waited for it in one commit.
+        let commits = tail_seq(&d) - before;
+        assert!(
+            (1..=2).contains(&commits),
+            "{commits} commits for {} updates",
+            typed.len()
+        );
+        t2.receive(&d);
+        assert_eq!(t2.string(), typed);
+
+        // A stale lineage in the group fails alone; the others are applied.
+        let good = t1.type_at(u32::try_from(typed.len()).unwrap(), ".");
+        let stale = LineageId::generate(&*d.env);
+        let sends = vec![
+            Box::pin(t1.session.apply_update(t1.lineage, t1.type_at(0, ">"))),
+            Box::pin(t1.session.apply_update(stale, vec![0, 0])),
+            Box::pin(t1.session.apply_update(t1.lineage, good)),
+        ];
+        let results = d.run(join_all(sends));
+        assert!(results[0].is_ok() && results[2].is_ok(), "{results:?}");
+        assert_eq!(
+            results[1].as_ref().unwrap_err().code(),
+            ErrorCode::LineageChanged
+        );
+        assert_eq!(d.text(id), format!(">{typed}."));
+    }
+}

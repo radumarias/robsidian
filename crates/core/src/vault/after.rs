@@ -34,9 +34,11 @@ pub(crate) async fn compute_view(m: &mut Model) -> Result<Vec<Repair>> {
         .filter(|(_, r)| matches!(r.state, FileState::Trashed(_) | FileState::Deleted(_)))
         .map(|(id, r)| (*id, r.clone()))
         .collect();
+    let rewrites = m.vault.snapshot.rewrites();
     let mut past_gone = BTreeSet::new();
     for (id, rec) in gone {
-        match super::outside::past_gone(m, id, &rec).await {
+        let except = rewrites.get(&id).map_or(&[][..], Vec::as_slice);
+        match super::outside::past_gone(m, id, &rec, except).await {
             Ok(true) => {
                 past_gone.insert(id);
             }

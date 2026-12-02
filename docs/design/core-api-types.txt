@@ -53,6 +53,25 @@ Span
 Tag
 Task
 
+# Index queries (P1-04b)
+AliasRef
+FileRef
+LinkOrigin
+LinkRef
+Mention
+SearchHit
+Snippet
+SnippetMark
+TagCount
+TaskRef
+
+# Editor link queries (P1-06c)
+Fragment
+LinkSuggestion
+Resolution
+ResolvedTarget
+SuggestionKind
+
 # Documents
 DocEvent
 DocSnapshot

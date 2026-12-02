@@ -2,6 +2,7 @@ import { useEffect, useRef } from "react";
 import type { EditorViewProps } from "../panels/registry.tsx";
 import { clearActiveEditor, setActiveEditor } from "../commands/activeEditor.ts";
 import { createEditor } from "./create.ts";
+import { linkSupport } from "./links/index.ts";
 import { openDocumentSource } from "./source.ts";
 
 /**
@@ -18,7 +19,7 @@ export function EditorView({ path, title }: EditorViewProps) {
     const editor = createEditor({
       parent,
       doc: source.initialText(),
-      extensions: source.extensions(),
+      extensions: [source.extensions(), linkSupport(path)],
       ariaLabel: `Editing ${path}`,
       placeholder: "Start writing",
     });

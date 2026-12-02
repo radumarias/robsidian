@@ -10,12 +10,14 @@
 )]
 
 use crate::api::{
-    ClientId, ClientMessage, ControlMessage, CoreError, DeleteMode, DirListing, DocEvent,
+    AliasRef, ClientId, ClientMessage, ControlMessage, CoreError, DeleteMode, DirListing, DocEvent,
     DocSnapshot, EntryKind, Epoch, ErrorCode, ErrorKind, Event, FileEntry, FileId, FileKind,
-    FileList, LineageId, ListedFile, Origin, Outcome, PROTOCOL_VERSION, RenameOptions, Reply,
-    Request, RequestId, Role, ServerMessage, SessionId, StorageCaps, StorageSpec, SubscriptionId,
-    TabMessage, Timestamp, UploadId, VaultId, VaultInfo, VaultOptions, VaultPath, VaultState,
-    VaultSummary,
+    FileList, FileRef, Fragment, LineageId, LinkKind, LinkOrigin, LinkRef, LinkSuggestion,
+    LinkTarget, ListedFile, Mention, Origin, Outcome, PROTOCOL_VERSION, RenameOptions, Reply,
+    Request, RequestId, Resolution, ResolvedTarget, Role, SearchHit, ServerMessage, SessionId,
+    Snippet, SnippetMark, Span, StorageCaps, StorageSpec, SubscriptionId, SuggestionKind,
+    TabMessage, TagCount, TaskRef, Timestamp, UploadId, VaultId, VaultInfo, VaultOptions,
+    VaultPath, VaultState, VaultSummary,
 };
 use crate::markdown::{NoteMetadata, parse_note};
 
@@ -121,6 +123,73 @@ pub fn file_entry() -> FileEntry {
     }
 }
 
+/// A resolved link, a property link and an unresolved link.
+#[must_use]
+pub fn link_refs() -> Vec<LinkRef> {
+    let target = |path: &str| LinkTarget {
+        path: path.to_owned(),
+        heading: Some("Section".to_owned()),
+        block: None,
+    };
+    let link = LinkRef {
+        from: other_file_id(),
+        from_path: path("Notes/Café 日本.md"),
+        origin: LinkOrigin::Link,
+        syntax: LinkKind::Wiki,
+        target: target("Target"),
+        alias: Some("shown".to_owned()),
+        property: None,
+        to: Some(file_id()),
+        to_path: Some(path("Target.md")),
+        span: Some(Span {
+            start: 12,
+            end: 36,
+            line: 3,
+        }),
+    };
+    vec![
+        link.clone(),
+        LinkRef {
+            origin: LinkOrigin::Property,
+            property: Some("related".to_owned()),
+            span: None,
+            ..link.clone()
+        },
+        LinkRef {
+            origin: LinkOrigin::Embed,
+            syntax: LinkKind::Markdown,
+            to: None,
+            to_path: None,
+            ..link
+        },
+    ]
+}
+
+/// A snippet with one mark.
+#[must_use]
+pub fn snippet() -> Snippet {
+    Snippet {
+        text: "…a plan inside".to_owned(),
+        marks: vec![SnippetMark { start: 3, end: 7 }],
+    }
+}
+
+/// A mention.
+#[must_use]
+pub fn mention() -> Mention {
+    Mention {
+        id: file_id(),
+        path: path("Daily/2026-12-01.md"),
+        name: "Plan".to_owned(),
+        span: Span {
+            start: 10,
+            end: 14,
+            line: 2,
+        },
+        context: snippet(),
+    }
+}
+
 /// A document snapshot.
 #[must_use]
 pub fn doc_snapshot() -> DocSnapshot {
@@ -160,6 +229,7 @@ pub fn core_error() -> CoreError {
 
 /// One request of every variant, in [`Request::CATALOGUE`] order.
 #[must_use]
+#[allow(clippy::too_many_lines, reason = "one entry per request")]
 pub fn requests() -> Vec<Request> {
     let rename = RenameOptions { update_links: true };
     vec![
@@ -244,6 +314,36 @@ pub fn requests() -> Vec<Request> {
         Request::ParseMarkdown {
             text: NOTE.to_owned(),
         },
+        Request::Backlinks { id: file_id() },
+        Request::OutgoingLinks { id: file_id() },
+        Request::UnresolvedLinks { id: None },
+        Request::UnlinkedMentions { id: file_id() },
+        Request::Tags,
+        Request::FilesWithTag {
+            tag: "#project/alpha".to_owned(),
+        },
+        Request::Aliases {
+            id: Some(file_id()),
+        },
+        Request::Outline { id: file_id() },
+        Request::Tasks { id: None },
+        Request::Search {
+            query: "\"to do\" 会議".to_owned(),
+            limit: 50,
+        },
+        Request::ResolveLinks {
+            from: file_id(),
+            targets: vec![LinkTarget {
+                path: "Target".to_owned(),
+                heading: Some("Section".to_owned()),
+                block: None,
+            }],
+        },
+        Request::SuggestLinks {
+            from: file_id(),
+            query: "Caf#intro".to_owned(),
+            limit: 20,
+        },
         Request::OpenDoc { id: file_id() },
         Request::ApplyUpdate {
             session: SessionId(7),
@@ -262,6 +362,7 @@ pub fn requests() -> Vec<Request> {
 
 /// One reply of every variant.
 #[must_use]
+#[allow(clippy::too_many_lines, reason = "one entry per reply")]
 pub fn replies() -> Vec<Reply> {
     vec![
         Reply::Unit,
@@ -321,6 +422,83 @@ pub fn replies() -> Vec<Reply> {
         Reply::Upload { value: UploadId(1) },
         Reply::NoteMetadata {
             value: Box::new(note_metadata()),
+        },
+        Reply::LinkRefs { value: link_refs() },
+        Reply::Mentions {
+            value: vec![mention()],
+        },
+        Reply::TagCounts {
+            value: vec![TagCount {
+                name: "project/alpha".to_owned(),
+                count: 3,
+                notes: 2,
+            }],
+        },
+        Reply::FileRefs {
+            value: vec![FileRef {
+                id: file_id(),
+                path: path("Notes/a.md"),
+            }],
+        },
+        Reply::AliasRefs {
+            value: vec![AliasRef {
+                alias: "Ada".to_owned(),
+                id: file_id(),
+                path: path("People/Ada Lovelace.md"),
+            }],
+        },
+        Reply::Headings {
+            value: note_metadata().headings,
+        },
+        Reply::TaskRefs {
+            value: note_metadata()
+                .tasks
+                .into_iter()
+                .map(|task| TaskRef {
+                    id: file_id(),
+                    path: path("Notes/a.md"),
+                    task,
+                })
+                .collect(),
+        },
+        Reply::SearchHits {
+            value: vec![SearchHit {
+                id: file_id(),
+                path: path("Notes/Café 日本.md"),
+                title: "Café 日本".to_owned(),
+                snippet: snippet(),
+            }],
+        },
+        Reply::ResolvedTargets {
+            value: vec![
+                ResolvedTarget {
+                    resolution: Resolution::Resolved {
+                        id: file_id(),
+                        path: path("Target.md"),
+                        fragment: Fragment::Heading,
+                    },
+                    range: Some(Span {
+                        start: 4,
+                        end: 40,
+                        line: 2,
+                    }),
+                },
+                ResolvedTarget {
+                    resolution: Resolution::Unresolved,
+                    range: None,
+                },
+            ],
+        },
+        Reply::LinkSuggestions {
+            value: vec![LinkSuggestion {
+                kind: SuggestionKind::Heading,
+                id: file_id(),
+                path: path("Notes/Café 日本.md"),
+                label: "Intro".to_owned(),
+                insert: "Café 日本#Intro".to_owned(),
+                level: Some(2),
+                detail: None,
+            }],
         },
         Reply::DocSnapshot {
             value: doc_snapshot(),

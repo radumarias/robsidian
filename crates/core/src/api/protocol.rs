@@ -13,9 +13,11 @@
 use serde::{Deserialize, Serialize};
 
 use super::{
-    ClientId, CoreError, DeleteMode, DirListing, DocEvent, DocSnapshot, Epoch, Event, FileEntry,
-    FileId, LineageId, NoteMetadata, RenameOptions, RequestId, SessionId, StorageSpec,
-    SubscriptionId, Timestamp, UploadId, VaultId, VaultInfo, VaultOptions, VaultPath,
+    AliasRef, ClientId, CoreError, DeleteMode, DirListing, DocEvent, DocSnapshot, Epoch, Event,
+    FileEntry, FileId, FileRef, Heading, LineageId, LinkRef, LinkSuggestion, LinkTarget, Mention,
+    NoteMetadata, RenameOptions, RequestId, ResolvedTarget, SearchHit, SessionId, StorageSpec,
+    SubscriptionId, TagCount, TaskRef, Timestamp, UploadId, VaultId, VaultInfo, VaultOptions,
+    VaultPath,
 };
 use crate::storage::EntryKind;
 
@@ -389,6 +391,80 @@ pub enum Request {
         text: String,
     },
 
+    // Index queries (P1-04b). They wait for the vault's first index build.
+    /// The links to a file from other notes. Reply `linkRefs`.
+    Backlinks {
+        /// The file.
+        id: FileId,
+    },
+    /// The links, embeds and property links of a note. Reply `linkRefs`.
+    OutgoingLinks {
+        /// The note.
+        id: FileId,
+    },
+    /// The links that resolve to no file, of one note or of the whole vault. Reply
+    /// `linkRefs`.
+    UnresolvedLinks {
+        /// The note; `null` for the whole vault.
+        id: Option<FileId>,
+    },
+    /// Where other notes write this note's name or an alias outside links. Reply
+    /// `mentions`.
+    UnlinkedMentions {
+        /// The note.
+        id: FileId,
+    },
+    /// Every tag with its count; a nested tag counts under its parents. Reply `tagCounts`.
+    Tags,
+    /// The notes that use a tag or a tag nested under it. Reply `fileRefs`.
+    FilesWithTag {
+        /// The tag, with or without `#`.
+        tag: String,
+    },
+    /// The aliases of one note or of every note. Reply `aliasRefs`.
+    Aliases {
+        /// The note; `null` for every note.
+        id: Option<FileId>,
+    },
+    /// A note's headings in order. Reply `headings`.
+    Outline {
+        /// The note.
+        id: FileId,
+    },
+    /// The tasks of one note or of every note. Reply `taskRefs`.
+    Tasks {
+        /// The note; `null` for every note.
+        id: Option<FileId>,
+    },
+    /// Full-text search over the notes' names and texts: words that must all match as the
+    /// start of a word, and `"quoted phrases"`. Reply `searchHits`, best first.
+    Search {
+        /// The query.
+        query: String,
+        /// Most hits to return (500 at most).
+        limit: u32,
+    },
+
+    // The editor's link queries (P1-06c).
+    /// Where link targets written in a note point, and which part of the target note a
+    /// heading or block link names. Reply `resolvedTargets`, one per target, in order.
+    ResolveLinks {
+        /// The note the links are written in; the rules prefer its own folder.
+        from: FileId,
+        /// The targets, as parsed from the text.
+        targets: Vec<LinkTarget>,
+    },
+    /// What to offer after `[[`: notes, aliases, headings or block ids. Reply
+    /// `linkSuggestions`, best first.
+    SuggestLinks {
+        /// The note being written.
+        from: FileId,
+        /// The text typed since `[[`: a name, `name#heading`, `name#^block` or `#heading`.
+        query: String,
+        /// Most entries to return (200 at most).
+        limit: u32,
+    },
+
     // Documents.
     /// Opens a document session. Reply `docSnapshot`; `doc` messages for the session
     /// follow it.
@@ -488,6 +564,18 @@ impl Request {
         RequestSpec::new("deleteFolder", "unit", Write, false),
         RequestSpec::new("metadata", "noteMetadata", Read, true),
         RequestSpec::new("parseMarkdown", "noteMetadata", Local, false),
+        RequestSpec::new("backlinks", "linkRefs", Read, false),
+        RequestSpec::new("outgoingLinks", "linkRefs", Read, false),
+        RequestSpec::new("unresolvedLinks", "linkRefs", Read, false),
+        RequestSpec::new("unlinkedMentions", "mentions", Read, false),
+        RequestSpec::new("tags", "tagCounts", Read, false),
+        RequestSpec::new("filesWithTag", "fileRefs", Read, false),
+        RequestSpec::new("aliases", "aliasRefs", Read, false),
+        RequestSpec::new("outline", "headings", Read, false),
+        RequestSpec::new("tasks", "taskRefs", Read, false),
+        RequestSpec::new("search", "searchHits", Read, false),
+        RequestSpec::new("resolveLinks", "resolvedTargets", Read, true),
+        RequestSpec::new("suggestLinks", "linkSuggestions", Read, true),
         RequestSpec::new("openDoc", "docSnapshot", Session, true),
         RequestSpec::new("applyUpdate", "unit", Session, true),
         RequestSpec::new("closeDoc", "unit", Session, true),
@@ -533,6 +621,28 @@ impl Request {
             Self::Metadata { .. } => RequestSpec::new("metadata", "noteMetadata", Read, true),
             Self::ParseMarkdown { .. } => {
                 RequestSpec::new("parseMarkdown", "noteMetadata", Local, false)
+            }
+            Self::Backlinks { .. } => RequestSpec::new("backlinks", "linkRefs", Read, false),
+            Self::OutgoingLinks { .. } => {
+                RequestSpec::new("outgoingLinks", "linkRefs", Read, false)
+            }
+            Self::UnresolvedLinks { .. } => {
+                RequestSpec::new("unresolvedLinks", "linkRefs", Read, false)
+            }
+            Self::UnlinkedMentions { .. } => {
+                RequestSpec::new("unlinkedMentions", "mentions", Read, false)
+            }
+            Self::Tags => RequestSpec::new("tags", "tagCounts", Read, false),
+            Self::FilesWithTag { .. } => RequestSpec::new("filesWithTag", "fileRefs", Read, false),
+            Self::Aliases { .. } => RequestSpec::new("aliases", "aliasRefs", Read, false),
+            Self::Outline { .. } => RequestSpec::new("outline", "headings", Read, false),
+            Self::Tasks { .. } => RequestSpec::new("tasks", "taskRefs", Read, false),
+            Self::Search { .. } => RequestSpec::new("search", "searchHits", Read, false),
+            Self::ResolveLinks { .. } => {
+                RequestSpec::new("resolveLinks", "resolvedTargets", Read, true)
+            }
+            Self::SuggestLinks { .. } => {
+                RequestSpec::new("suggestLinks", "linkSuggestions", Read, true)
             }
             Self::OpenDoc { .. } => RequestSpec::new("openDoc", "docSnapshot", Session, true),
             Self::ApplyUpdate { .. } => RequestSpec::new("applyUpdate", "unit", Session, true),
@@ -644,6 +754,56 @@ pub enum Reply {
         /// The metadata, boxed because it is far larger than every other reply.
         value: Box<NoteMetadata>,
     },
+    /// Links, with what each resolves to.
+    LinkRefs {
+        /// The links.
+        value: Vec<LinkRef>,
+    },
+    /// Mentions of a note's name or alias in other notes.
+    Mentions {
+        /// The mentions.
+        value: Vec<Mention>,
+    },
+    /// Tags with their counts.
+    TagCounts {
+        /// The tags.
+        value: Vec<TagCount>,
+    },
+    /// Files.
+    FileRefs {
+        /// The files.
+        value: Vec<FileRef>,
+    },
+    /// Aliases and the notes that have them.
+    AliasRefs {
+        /// The aliases.
+        value: Vec<AliasRef>,
+    },
+    /// A note's headings.
+    Headings {
+        /// The headings.
+        value: Vec<Heading>,
+    },
+    /// Tasks and the notes they are in.
+    TaskRefs {
+        /// The tasks.
+        value: Vec<TaskRef>,
+    },
+    /// Search hits, best first.
+    SearchHits {
+        /// The hits.
+        value: Vec<SearchHit>,
+    },
+    /// Where link targets point.
+    ResolvedTargets {
+        /// One per target asked about, in order.
+        value: Vec<ResolvedTarget>,
+    },
+    /// Entries for the list after `[[`.
+    LinkSuggestions {
+        /// The entries.
+        value: Vec<LinkSuggestion>,
+    },
     /// An opened document session.
     DocSnapshot {
         /// The whole state.
@@ -673,6 +833,16 @@ impl Reply {
             Self::Bytes { .. } => "bytes",
             Self::Upload { .. } => "upload",
             Self::NoteMetadata { .. } => "noteMetadata",
+            Self::LinkRefs { .. } => "linkRefs",
+            Self::Mentions { .. } => "mentions",
+            Self::TagCounts { .. } => "tagCounts",
+            Self::FileRefs { .. } => "fileRefs",
+            Self::AliasRefs { .. } => "aliasRefs",
+            Self::Headings { .. } => "headings",
+            Self::TaskRefs { .. } => "taskRefs",
+            Self::SearchHits { .. } => "searchHits",
+            Self::ResolvedTargets { .. } => "resolvedTargets",
+            Self::LinkSuggestions { .. } => "linkSuggestions",
             Self::DocSnapshot { .. } => "docSnapshot",
             Self::Subscribed { .. } => "subscribed",
         }

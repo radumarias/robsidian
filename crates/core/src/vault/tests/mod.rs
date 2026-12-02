@@ -12,6 +12,9 @@ mod index;
 mod outside;
 mod path_map;
 mod random;
+mod relink;
+#[cfg(not(target_family = "wasm"))]
+mod relink_prop;
 mod review;
 mod sessions;
 

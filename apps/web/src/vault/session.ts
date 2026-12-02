@@ -2,6 +2,8 @@ import { create } from "zustand";
 import { CoreRequestError, type CoreClient } from "../core/client.ts";
 import type { SubscriptionId, VaultInfo, VaultSummary } from "../core/protocol.gen.ts";
 import { getDocumentSourceFactory, setDocumentSourceFactory, type DocumentSourceFactory } from "../editor/source.ts";
+import { coreLinkHost } from "../editor/links/coreHost.ts";
+import { setLinkHost } from "../editor/links/host.ts";
 import { coreDocumentSource, type NoteSession } from "../editor/yjs/coreSource.ts";
 import { CoreTreeSource } from "../filetree/core.ts";
 import type { TreeEntry } from "../filetree/model.ts";
@@ -23,7 +25,7 @@ export type VaultPhase =
   | { phase: "open"; info: VaultInfo }
   /** Another tab has the vault open. Followers (forwarding to that tab) are a later row. */
   | { phase: "elsewhere"; vaultId: string; name: string }
-  | { phase: "failed"; vaultId: string | null; message: string };
+  | { phase: "failed"; vaultId: string | null; message: string; storageUnsupported?: boolean };
 
 export interface VaultSessionState {
   phase: VaultPhase;
@@ -38,7 +40,7 @@ export interface VaultSessionDeps {
   client: () => Pick<CoreClient, "request" | "onEvent" | "onDoc" | "onEpoch">;
   storage: KeyValueStorage;
   /** The tree's switchable source. */
-  tree: { setTarget(next: VaultTreeSource): Promise<TreeEntry[]> };
+  tree: { setTarget(next: VaultTreeSource): Promise<TreeEntry[]>; createNote?(path: string): Promise<void> };
   /** The sample vault the tree goes back to when the vault closes. */
   sample: VaultTreeSource;
   shell: { getState(): { layout: LayoutState; dispatch(action: LayoutAction): void } };
@@ -47,6 +49,15 @@ export interface VaultSessionDeps {
 }
 
 const message = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+
+/**
+ * What the picker says when the core cannot store a vault in this browser: `openVault` or
+ * `createVault` failed with `unsupported`/`capability` because the worker has no OPFS sync
+ * access handles (some private windows, older browsers). Nothing falls back to a vault kept in
+ * memory: notes typed there would be lost at the next reload without warning.
+ */
+export const STORAGE_UNSUPPORTED =
+  "This browser cannot keep a vault here. Robsidian stores vaults in the browser's private file storage and needs fast access to it from a background worker, which this browser or window does not allow (private windows often do not). Open Robsidian in a normal window of a current browser.";
 const isCode = (e: unknown, code: string) => e instanceof CoreRequestError && e.code === code;
 
 /**
@@ -100,6 +111,16 @@ export function createVaultSession(deps: VaultSessionDeps) {
     });
   };
 
+  /** Links in the editors resolve, autocomplete and open through the open vault's core. */
+  const installLinkHost = () =>
+    setLinkHost(
+      coreLinkHost({
+        client: client(),
+        openNote: (path, title) => shell.getState().dispatch({ type: "openTab", path, title }),
+        createNote: (path) => (tree.createNote ? tree.createNote(path) : Promise.reject(new Error("the tree cannot create notes"))),
+      }),
+    );
+
   const api = {
     use,
 
@@ -132,7 +153,7 @@ export function createVaultSession(deps: VaultSessionDeps) {
         set((s) => ({ vaults: [created, ...s.vaults.filter((v) => v.vaultId !== created.vaultId)], notice: null }));
         await api.open(created.vaultId);
       } catch (e) {
-        set({ notice: `Could not create the vault: ${message(e)}` });
+        set({ notice: isCode(e, "capability") ? STORAGE_UNSUPPORTED : `Could not create the vault: ${message(e)}` });
       }
     },
 
@@ -152,6 +173,8 @@ export function createVaultSession(deps: VaultSessionDeps) {
           storage.removeItem(LAST_VAULT_KEY);
           set({ phase: { phase: "picking" }, notice: "That vault no longer exists." });
           await api.refresh();
+        } else if (isCode(e, "capability")) {
+          set({ phase: { phase: "failed", vaultId, message: STORAGE_UNSUPPORTED, storageUnsupported: true } });
         } else {
           set({ phase: { phase: "failed", vaultId, message: message(e) } });
         }
@@ -160,6 +183,7 @@ export function createVaultSession(deps: VaultSessionDeps) {
       storage.setItem(LAST_VAULT_KEY, vaultId);
       sub = (await client().request<"subscribe">({ type: "subscribe" })).value;
       installVaultDocuments();
+      installLinkHost();
       const entries = await tree.setTarget(new CoreTreeSource(client()));
       closeMissingTabs(entries);
       set({ phase: { phase: "open", info } });
@@ -170,6 +194,7 @@ export function createVaultSession(deps: VaultSessionDeps) {
       // Edits still on their way reach the vault before it closes.
       await Promise.all([...notes].map((n) => n.close()));
       notes.clear();
+      setLinkHost(null);
       if (previousFactory) {
         setDocumentSourceFactory(previousFactory);
         previousFactory = null;

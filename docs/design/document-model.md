@@ -951,6 +951,12 @@ covers. P1-08a writes the plan of the rename to private state before the first w
 commits each note's rewrite with its progress mark (decision 16), so that a restart
 finishes the plan without rewriting a note twice.
 
+As built (P1-08a): every note's rewrite and the rename itself are committed in one
+private-state transaction, which gives the same guarantee without a plan row: a crash
+leaves the rename with all its rewrites or none. L1, L2, L4, `rw` and the E7a rule are
+built; the journal and L3 (E37, E38) are not, and are proposed as their own row before
+sync is switched on (link-resolution.md, "Rewriting links", "Not done here").
+
 Obsidian running on the same folder (desktop) rewrites links for renames made in
 Obsidian. The core sees those as outside changes: a move matched by identity, and edits to
 the linking notes. Nothing is rewritten twice.
@@ -1631,7 +1637,7 @@ change reached T1 from the core with the `CORE` origin. Undo deletes `x`. Both t
 | P1-01a, P1-01b, P2-04 | `WriteCondition::Unchanged`; case-only renames on storage that ignores case; `StorageCaps::case_insensitive`; `FileStat` version token and file identity; watch coalescing; streamed SHA-256 for large attachments; cloud placeholders reported as present; the `Write` op-log rules above; on the web, files and private state in one SQLite transaction; device-local substitute names for names the OS cannot hold |
 | P1-04a | Link resolution through the view, case-insensitive as in Obsidian; unresolved links reported, including links left by L4 and by three-way renames |
 | P1-05a | Apply core updates with the `CORE` symbol origin, never `null`; leave CodeMirror's `history()` out; handle `Reset` by lineage; keep the `Y.Text` free of `\r` |
-| P1-08a | L1 to L4: segment-only rewrites replaced whole, `rw` ranges in the register, trashed and deleted notes skipped, the journal with the produced path, the L3 trigger on a changed path, each note's rewrite committed with its progress mark |
+| P1-08a | L1 to L4: segment-only rewrites replaced whole, `rw` ranges in the register, trashed and deleted notes skipped, the journal with the produced path, the L3 trigger on a changed path, each note's rewrite committed with its progress mark. Built: L1, L2, L4, `rw`, E7a, one commit for the rename and its rewrites; the journal and L3 (E37, E38) are left for a row of their own |
 | P1-02d | The join as a function and its application with progress marks, local aliases, attachment conflict copies and merges (E17's alias half, E27 to E35) |
 | P1-02c | Random edits, renames, moves, folder operations, deletes, outside changes, imports and (once P1-02d is merged) joins across several replicas, checking I1 to I7. Outside changes are events of one device; a folder-sync tool between devices is not modelled, since E26a (d) is a known limit. Each random insert carries a unique marker token, and I2 is checked as "every marker appears at most once" |
 | P4-02 | Ids, names, genesis ids, client ids and state vectors stay inside the AEAD envelope; the creator uploads its state as it is and joiners never upload a provisional vault document; every attached device holds every live note's document; a fetch of one note's pending updates with a bounded wait (step 4); tombstoned notes' histories kept until purged; compaction merges updates and never restarts a history; a way to know that every device has seen an update (tombstone purge, journal expiry); blob addresses that do not reveal a plain content hash |
@@ -1657,8 +1663,9 @@ Considered and not used: `imara-diff` 0.2.0 (faster, lines only), `dissimilar` 1
 
 1. **State vector growth.** A fresh client id per load, and per editor session that types,
    adds about 10 bytes to each note's state vector, forever. Storing client ids is ruled
-   out ([Client ids](#client-ids), rule 3). P1-16b measures the growth before anything
-   else is tried.
+   out ([Client ids](#client-ids), rule 3). P1-16b measured it: about 9 bytes a client;
+   after 2,000 sessions a note's state vector is 19.7 KB and `open_doc` takes 2.4 ms
+   ([performance.md](performance.md)). Nothing is changed before sync adds clients.
 2. **Conflict copy names** (`(conflict YYYY-MM-DD)`) and clash suffixes (` 1`) are not
    localized and may clash with real names; the suffix search handles the clash, not the
    meaning.

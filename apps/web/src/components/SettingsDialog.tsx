@@ -1,4 +1,6 @@
 import { useEffect, useRef } from "react";
+import { useVaultSession } from "../vault/instance.ts";
+import { DailyNotesSettings } from "./DailyNotesSettings.tsx";
 import { useShell } from "../state/index.ts";
 import type { ThemeSetting } from "../state/shell.ts";
 
@@ -6,6 +8,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
   const settings = useShell((s) => s.settings);
   const update = useShell((s) => s.updateSettings);
   const ref = useRef<HTMLDialogElement>(null);
+  const vaultOpen = useVaultSession((s) => s.phase.phase === "open");
 
   useEffect(() => {
     const d = ref.current;
@@ -27,6 +30,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
         <span>Font size ({settings.fontSize}px)</span>
         <input type="range" min={11} max={24} value={settings.fontSize} onChange={(e) => update({ fontSize: Number(e.target.value) })} />
       </label>
+      {vaultOpen && <DailyNotesSettings />}
       <div className="dialog-actions">
         <button type="button" onClick={() => ref.current?.close()}>
           Close

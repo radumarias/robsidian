@@ -64,3 +64,16 @@ impl NoteMetadata {
         self.tasks.iter_mut().for_each(|t| each(&mut t.span));
     }
 }
+
+/// Converts byte offsets into `source` to UTF-16 code unit offsets, in place. For a range an
+/// answer computes itself, such as the part of a note a link names; the parsed spans use
+/// [`NoteMetadata::to_utf16`].
+pub(crate) fn offsets_to_utf16(source: &str, offsets: &mut [&mut usize]) {
+    if source.is_ascii() {
+        return;
+    }
+    let shrink = Shrink::new(source);
+    for offset in offsets {
+        **offset = shrink.utf16(**offset);
+    }
+}

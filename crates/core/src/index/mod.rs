@@ -7,10 +7,12 @@
 //! writes only the rows of the note that changed, and links are re-resolved only under
 //! the name keys whose files appeared, moved or went.
 //!
-//! Queries are P1-04b's. They run on the connection through `Index::read`.
+//! The queries (P1-04b) are in [`query`]; `Vault`'s public methods run them on the
+//! connection through `Vault::query_index`.
 
 mod cjk;
 mod keys;
+pub(crate) mod query;
 mod resolve;
 mod rows;
 mod schema;

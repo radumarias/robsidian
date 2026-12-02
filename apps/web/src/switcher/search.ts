@@ -31,18 +31,22 @@ function best(note: NoteEntry, query: string): NoteResult | null {
   return top;
 }
 
+const collator = new Intl.Collator();
+const byTitle = (a: NoteEntry, b: NoteEntry) => collator.compare(a.title, b.title);
+
 /**
- * Notes matching `query` on title, path, aliases and headings, best first. With no query:
- * `recent` paths first (most recent first), then the rest by title.
+ * Notes matching `query` on title, path, aliases and headings, best first, at most `limit` of
+ * them. With no query: `recent` paths first (most recent first), then the rest by title.
  */
-export function searchNotes(notes: readonly NoteEntry[], query: string, recent: readonly string[] = []): NoteResult[] {
+export function searchNotes(notes: readonly NoteEntry[], query: string, recent: readonly string[] = [], limit = Infinity): NoteResult[] {
   if (query.trim() === "") {
     const rank = (p: string) => {
       const i = recent.indexOf(p);
       return i < 0 ? Infinity : i;
     };
     return [...notes]
-      .sort((a, b) => rank(a.path) - rank(b.path) || a.title.localeCompare(b.title))
+      .sort((a, b) => rank(a.path) - rank(b.path) || byTitle(a, b))
+      .slice(0, limit)
       .map((note) => ({ note, matchedOn: "title" as const, text: note.title, positions: [], score: 0 }));
   }
   const out: NoteResult[] = [];
@@ -53,7 +57,7 @@ export function searchNotes(notes: readonly NoteEntry[], query: string, recent: 
     if (i >= 0) r.score += 2 * (1 - i / (recent.length + 1));
     out.push(r);
   }
-  return out.sort((a, b) => b.score - a.score || a.note.title.localeCompare(b.note.title));
+  return out.sort((a, b) => b.score - a.score || byTitle(a.note, b.note)).slice(0, limit);
 }
 
 /** True when some note's title or path is exactly what was typed, so there is nothing to create. */
