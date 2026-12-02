@@ -335,6 +335,9 @@ pub(crate) async fn flush_all(cx: &Arc<VaultInner>, m: &mut Model) -> Result<()>
     }
     if imported {
         super::after::after_change(cx, m, Origin::Disk).await?;
+    } else if let Err(error) = super::indexing::sync(cx, m).await {
+        // An outside change merged while writing changed a note's text.
+        cx.warn(&error);
     }
     first_error.map_or(Ok(()), Err)
 }

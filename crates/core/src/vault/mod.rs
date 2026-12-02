@@ -15,6 +15,7 @@ mod doc;
 mod events;
 mod files;
 mod flush;
+mod indexing;
 pub(crate) mod model;
 mod open;
 mod oplog;
@@ -147,6 +148,9 @@ pub(crate) struct VaultInner {
     ready: async_channel::Receiver<()>,
     ready_tx: Mutex<Option<async_channel::Sender<()>>>,
     fetch: Mutex<Option<Arc<dyn RemoteFetch>>>,
+    /// The index (P1-04a): in memory, built after the scan, kept in step by the
+    /// after-change step.
+    pub(crate) index: crate::index::Index,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -362,7 +366,7 @@ impl Vault {
         self.inner.state()
     }
 
-    /// Resolves when the first scan is done.
+    /// Resolves when the first scan and the index build are done.
     ///
     /// # Errors
     ///
@@ -677,6 +681,29 @@ impl Vault {
                 ops::restore(&cx, &mut m, id).await
             })
             .await
+    }
+
+    /// The vault's index. Its rows are complete once [`Vault::ready`] has resolved.
+    pub(crate) fn index(&self) -> &crate::index::Index {
+        &self.inner.index
+    }
+
+    /// Runs an index query the way P1-04b's queries run: waits for `Ready` (the first
+    /// build), then runs `f` on the index's connection through `Env::spawn_blocking`.
+    pub(crate) async fn query_index<T: MaybeSend + 'static>(
+        &self,
+        f: impl FnOnce(&rusqlite::Connection) -> rusqlite::Result<T> + MaybeSend + 'static,
+    ) -> Result<T> {
+        self.ready().await?;
+        let index = self.inner.index.clone();
+        crate::env::blocking(self.inner.env(), move || index.read(f)).await?
+    }
+
+    /// The vault's index, for tests outside the crate (feature `test-util`).
+    #[cfg(feature = "test-util")]
+    #[must_use]
+    pub fn test_index(&self) -> crate::index::Index {
+        self.inner.index.clone()
     }
 
     pub(crate) fn inner(&self) -> &Arc<VaultInner> {

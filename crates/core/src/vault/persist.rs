@@ -66,7 +66,8 @@ CREATE TABLE dm_join (
 ";
 
 /// The vault's migrations, passed to `StateStore::migrate`: `MIGRATIONS[i]` takes the
-/// schema from version `i + 1` to `i + 2`. P1-04a appends version 3.
+/// schema from version `i + 1` to `i + 2`. (The index is not in state: P1-04a keeps it
+/// in memory, docs/design/index.md.)
 pub(crate) const MIGRATIONS: &[&str] = &[V2];
 
 const FLAG_SUSPENDED: i64 = 1;
@@ -718,6 +719,54 @@ pub(crate) fn load(conn: &Connection) -> Result<Loaded> {
         folders,
         ops,
     })
+}
+
+/// The stored updates (base, then the tail in order) of each of `ids` that has a
+/// document, read in one transaction with one query per table: the index build reads a
+/// whole batch of notes at once (on OPFS a statement per note costs about a millisecond).
+pub(crate) fn load_note_updates(
+    conn: &Connection,
+    ids: &[FileId],
+) -> Result<std::collections::HashMap<FileId, Vec<Vec<u8>>>> {
+    let mut out: std::collections::HashMap<FileId, Vec<Vec<u8>>> =
+        std::collections::HashMap::with_capacity(ids.len());
+    if ids.is_empty() {
+        return Ok(out);
+    }
+    let tx = conn.unchecked_transaction()?;
+    // Well below SQLite's limit on bound parameters.
+    for chunk in ids.chunks(500) {
+        let keys: Vec<String> = chunk.iter().map(ToString::to_string).collect();
+        let marks = vec!["?"; keys.len()].join(", ");
+        let mut stmt = tx.prepare(&format!(
+            "SELECT doc, base FROM dm_doc WHERE doc IN ({marks})"
+        ))?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(&keys), |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?))
+        })?;
+        for row in rows {
+            let (doc, base) = row?;
+            if let Ok(id) = FileId::parse(&doc) {
+                out.insert(id, vec![base]);
+            }
+        }
+        let mut stmt = tx.prepare(&format!(
+            "SELECT doc, data FROM dm_tail WHERE doc IN ({marks}) ORDER BY seq"
+        ))?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(&keys), |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?))
+        })?;
+        for row in rows {
+            let (doc, data) = row?;
+            if let Ok(id) = FileId::parse(&doc)
+                && let Some(updates) = out.get_mut(&id)
+            {
+                updates.push(data);
+            }
+        }
+    }
+    tx.commit()?;
+    Ok(out)
 }
 
 /// The op-log rows left (the tests' check that nothing is left).

@@ -60,8 +60,24 @@ pub(crate) fn has_doc(m: &Model, id: FileId) -> bool {
             .is_none_or(|rec| rec.kind == FileKind::Note)
 }
 
-/// Runs the steps for the file of `id`, as it is now on storage.
+/// Runs the steps for the file of `id`, as it is now on storage, then brings the index up
+/// to date with what they merged (a merge that needs no after-change step still changes
+/// the note's text).
 pub(crate) async fn merge_file(
+    cx: &Arc<VaultInner>,
+    m: &mut Model,
+    id: FileId,
+    source: Source,
+    fetched: bool,
+) -> Result<Outcome> {
+    let outcome = merge_steps(cx, m, id, source, fetched).await?;
+    if let Err(error) = super::indexing::sync(cx, m).await {
+        cx.warn(&error);
+    }
+    Ok(outcome)
+}
+
+async fn merge_steps(
     cx: &Arc<VaultInner>,
     m: &mut Model,
     id: FileId,

@@ -8,6 +8,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "tests")]
 
 mod extra;
+mod index;
 mod outside;
 mod path_map;
 

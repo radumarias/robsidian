@@ -90,6 +90,11 @@ pub(crate) struct Model {
     pub(crate) reported: BTreeSet<FileId>,
     /// Resurrections already reported with a `resurrected` warning.
     pub(crate) revived: BTreeSet<FileId>,
+    /// Files whose index rows may be stale: a note-document commit or a view change
+    /// touched them (`vault::indexing`).
+    pub(crate) index_pending: BTreeSet<FileId>,
+    /// The first index build is done: pending files are applied at once from now on.
+    pub(crate) index_built: bool,
 }
 
 fn not_found(id: FileId) -> Error {
@@ -301,6 +306,11 @@ impl Model {
             })
             .collect();
         let mirror: Vec<Mirror> = rows.iter().map(Mirror::of).collect();
+        for doc in &touched {
+            if let DocKey::Note(id) = doc {
+                self.index_pending.insert(*id);
+            }
+        }
         let signals: Vec<(FileId, Vec<u8>, Origin)> = rows
             .iter()
             .filter_map(|r| match r {

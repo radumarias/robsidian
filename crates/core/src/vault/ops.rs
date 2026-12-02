@@ -831,6 +831,8 @@ pub(crate) async fn apply_local_update(
         .is_some_and(|r| matches!(r.state, FileState::Trashed(_) | FileState::Deleted(_)));
     if gone || m.vault.view.merged_into.contains_key(&id) {
         after::after_change(cx, m, Origin::Local).await?;
+    } else if let Err(error) = super::indexing::sync(cx, m).await {
+        cx.warn(&error);
     }
     cx.arm_flush();
     Ok(())

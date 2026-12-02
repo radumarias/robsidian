@@ -1,5 +1,5 @@
 //! `Vault::open`: migrate, load, recover what a crash left, the whole after-change step
-//! once, then the scan in the background.
+//! once, then the scan and the index build in the background.
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::atomic::AtomicBool;
@@ -10,6 +10,7 @@ use super::persist::{self, Loaded};
 use super::{Tasks, Vault, VaultConfig, VaultInner};
 use crate::api::{ErrorCode, Origin, VaultState};
 use crate::error::{Error, Result, Target};
+use crate::index::{BasenameResolver, Index};
 use crate::model::view::CaseMode;
 
 #[cfg_attr(
@@ -46,7 +47,10 @@ pub(crate) async fn open(config: VaultConfig) -> Result<Vault> {
         listeners: HashMap::new(),
         reported: BTreeSet::new(),
         revived: BTreeSet::new(),
+        index_pending: BTreeSet::new(),
+        index_built: false,
     };
+    let index = Index::memory(Arc::new(BasenameResolver))?;
     let (ready_tx, ready) = async_channel::bounded(1);
     let inner = Arc::new(VaultInner {
         config,
@@ -59,6 +63,7 @@ pub(crate) async fn open(config: VaultConfig) -> Result<Vault> {
         ready,
         ready_tx: Mutex::new(Some(ready_tx)),
         fetch: Mutex::new(None),
+        index,
     });
     let ops = loaded.ops;
     inner
@@ -74,6 +79,9 @@ pub(crate) async fn open(config: VaultConfig) -> Result<Vault> {
     let cx = Arc::clone(&inner);
     inner.spawn(async move {
         if let Err(error) = super::scan::scan(&cx).await {
+            cx.warn(&error);
+        }
+        if let Err(error) = super::indexing::build(&cx).await {
             cx.warn(&error);
         }
         if cx.state() == VaultState::Scanning {

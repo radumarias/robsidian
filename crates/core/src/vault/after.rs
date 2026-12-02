@@ -1,6 +1,7 @@
 //! What follows every vault-document change, local or remote (the plan's "After every
 //! vault-document change"): the view to its fixed point, note twins merged, the files
-//! following the view, the events, and the repairs scheduled.
+//! following the view, the events, the index brought up to date, and the repairs
+//! scheduled.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -79,6 +80,11 @@ pub(crate) async fn after_change(
         cx.emit(&event);
     }
     report(cx, m, &old, &repairs);
+    super::indexing::view_changed(m, &old);
+    if let Err(error) = super::indexing::sync(cx, m).await {
+        // The index is derived: a failed update is reported, and its files stay pending.
+        cx.warn(&error);
+    }
     let mut pending = false;
     for repair in &repairs {
         if writable(m, repair).await? {
