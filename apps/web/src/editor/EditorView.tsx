@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 import type { EditorViewProps } from "../panels/registry.tsx";
+import { clearActiveEditor, setActiveEditor } from "../commands/activeEditor.ts";
 import { createEditor } from "./create.ts";
 import { openDocumentSource } from "./source.ts";
 
@@ -21,7 +22,13 @@ export function EditorView({ path, title }: EditorViewProps) {
       ariaLabel: `Editing ${path}`,
       placeholder: "Start writing",
     });
+    const { view } = editor;
+    setActiveEditor(view);
+    const onFocus = () => setActiveEditor(view);
+    view.dom.addEventListener("focusin", onFocus);
     return () => {
+      view.dom.removeEventListener("focusin", onFocus);
+      clearActiveEditor(view);
       editor.destroy();
       source.dispose();
     };

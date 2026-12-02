@@ -812,3 +812,83 @@ input {
 .btn-danger {
   color: #d1453b;
 }
+
+/* Command palette and quick switcher */
+.picker-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  padding: 12vh 16px 0;
+  background: rgba(0, 0, 0, 0.35);
+}
+.picker {
+  display: flex;
+  flex-direction: column;
+  width: min(640px, 100%);
+  max-height: 60vh;
+  background: var(--bg-primary);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.3);
+  overflow: hidden;
+}
+.picker-input {
+  padding: 12px 14px;
+  background: none;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  outline: none;
+}
+.picker-list {
+  list-style: none;
+  margin: 0;
+  padding: 4px;
+  overflow: auto;
+}
+.picker-item {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.picker-item-on {
+  background: var(--accent-soft);
+}
+.picker-name mark {
+  background: none;
+  color: var(--accent);
+  font-weight: 600;
+}
+.picker-via,
+.picker-path {
+  font-size: 0.85em;
+  color: var(--text-muted);
+}
+.picker-path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.picker-key {
+  flex: none;
+  padding: 1px 6px;
+  font: 0.8em var(--font-ui);
+  color: var(--text-muted);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+}
+.picker-empty {
+  margin: 0;
+  padding: 14px;
+}
+.picker-footer {
+  padding: 6px 12px;
+  font-size: 0.8em;
+  border-top: 1px solid var(--border);
+}
