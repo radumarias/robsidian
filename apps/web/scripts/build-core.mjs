@@ -60,7 +60,9 @@ const cargoArgs = ["build", "-p", "robsidian-core-wasm", "--target", "wasm32-unk
 if (profile === "release") cargoArgs.push("--release");
 run("cargo", cargoArgs);
 
-const wasm = join(root, "target/wasm32-unknown-unknown", profile, "robsidian_core_wasm.wasm");
+// Cargo puts its output in CARGO_TARGET_DIR when that is set (relative to the workspace root).
+const targetDir = resolve(root, process.env.CARGO_TARGET_DIR || "target");
+const wasm = join(targetDir, "wasm32-unknown-unknown", profile, "robsidian_core_wasm.wasm");
 run("wasm-bindgen", [wasm, "--target", "web", "--out-dir", outDir, "--out-name", "core", "--typescript"]);
 
 const bg = join(outDir, "core_bg.wasm");

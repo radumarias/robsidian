@@ -86,6 +86,29 @@ try {
   await left.getByRole("textbox", { name: "Rename Thoughts" }).fill("zzz");
   await page.keyboard.press("Escape");
   await row(page, "Thoughts.md").waitFor();
+  // A rename confirmed and the next one opened before the next frame: the first rename's
+  // focus return (one frame later) must not take focus from the second rename's input,
+  // which would then commit itself unchanged and vanish. On a busy machine that frame came
+  // late enough to do so, once on CI.
+  await row(page, "Thoughts.md").focus();
+  await page.keyboard.press("F2");
+  await left.getByRole("textbox", { name: "Rename Thoughts" }).fill("Thoughts 2");
+  await page.evaluate(async () => {
+    const key = (el, k) => el.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true }));
+    key(document.querySelector('input[aria-label="Rename Thoughts"]'), "Enter");
+    await new Promise((done) => queueMicrotask(done)); // React renders in a microtask, before any frame
+    const renamed = document.querySelector('[role="treeitem"][data-path="Thoughts 2.md"]');
+    renamed.focus();
+    key(renamed, "F2");
+  });
+  await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+  const second = left.getByRole("textbox", { name: "Rename Thoughts 2" });
+  assert.equal(await second.count(), 1, "the second rename is still open after the first one's frame");
+  assert.ok(await second.evaluate((el) => el === document.activeElement), "the second rename keeps its focus");
+  await second.fill("Thoughts");
+  await second.press("Enter");
+  await row(page, "Thoughts.md").waitFor();
+  assert.deepEqual(await tabs(), ["My Note", "Thoughts"]);
 
   // Drag a note into a folder: its tab keeps working at the new path.
   await row(page, "My Note.md").dragTo(row(page, "Archive"));

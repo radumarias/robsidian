@@ -166,8 +166,8 @@ second, where given, is before them on the same machine.
   of a write.
 - The commit path itself is P1-15a's crash-safe code, and this row did not change it.
 
-**Owner:** P1-17, which sets the budget. The table change goes with the database-size row
-below.
+**Owner:** P1-17, which set the budget to 50 ms p95 in storage.md. The table change goes
+with the database-size row below (P1-15c).
 
 ### Peak memory while streaming an attachment (4 MB)
 
@@ -195,7 +195,8 @@ still held after the commit. Read back in 4 MB ranges: +4.7 MB.
 
 **Owner:**
 - P1-15b, for the read ranges.
-- P1-17, for the budget wording and a storage row for the cache size and `FLUSH_BYTES`.
+- P1-17, for the budget wording (done: storage.md measures above a warm page cache), and
+  P1-15c for the cache size and `FLUSH_BYTES`.
 
 ### Database size against file bytes (1.3 times)
 
@@ -229,7 +230,7 @@ still held after the commit. Read back in 4 MB ranges: +4.7 MB.
 - Document state (the 3.29 figure) is not file bytes. It is about 5 KB per note on
   average and is not budgeted.
 
-**Owner:** a new storage row, which P1-17 opens. It touches the schema P1-15a persists.
+**Owner:** P1-15c, opened by P1-17. It touches the schema P1-15a persists.
 
 ### Live preview: dropped frames, long tasks, plugin rebuilds
 
@@ -255,8 +256,8 @@ max rebuild stays above 6 ms there, lower the parse budget, which is 5 ms now.
 |---|---|---|
 | Native storage budgets (open, list, read, write, import, rename) | Native storage is in memory until the real-folder backend exists | P2-04 |
 | Outside edit to `StorageEvent` | Needs the file watcher | P2-04 |
-| Export throughput | Export is not built | P1-15b |
-| Leader takeover | Followers and forwarding are not built in the app | P1-17, to place it in a row |
+| Export throughput | Export is not built (P1-15b built it after this row was planned) | P1-15c |
+| Leader takeover | Followers and forwarding are not built in the app | P1-01d, opened by P1-17 |
 
 ## The document model's questions
 
@@ -274,7 +275,7 @@ max rebuild stays above 6 ms there, lower the parse budget, which is 5 ms now.
   - `open_doc` takes p50 0.1 ms and p95 0.6 ms on the web, and each opened document stays
     in memory, 7.3 KB on average (500 opened).
   - Nothing evicts them, so opening all 5,000 notes would hold about 37 MB. That is not a
-    budget today; noted for P1-17.
+    budget today. The P1-17 gate left it to P5-09b, when phones are measured.
 - **`create_note` costs grow with the vault.**
   - Measured: 3.4 ms at 1,000 notes and 40 ms at 5,000 natively; 69 to 83 ms on the web.
   - Cause: every change recomputes the vault's whole view. A Callgrind profile split the
@@ -283,8 +284,8 @@ max rebuild stays above 6 ms there, lower the parse budget, which is 5 ms now.
   - Consequence: filling a 5,000-note vault through the app took 310 s.
   - No budget covers it. It is the document model's code, which this row was told not to
     change.
-  - Proposed: update the view incrementally from the change's own paths. Owner: P1-17, to
-    open a row.
+  - Proposed: update the view incrementally from the change's own paths. Owner: P1-02f,
+    opened by P1-17.
 - **The model lock during a rename with link rewriting.** Renaming `Hub.md` with 200 links
   rewritten takes 316 to 442 ms. That is under a second, but other requests wait for that
   long.
