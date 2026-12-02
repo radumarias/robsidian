@@ -1,7 +1,7 @@
 // @vitest-environment node
 // WebCrypto from Node: the same HKDF and AES-GCM the browser runs.
 import { describe, expect, it } from "vitest";
-import { parseRecord, serializeRecord, toBase64Url, type LockRecord } from "./format.ts";
+import { fromBase64Url, parseRecord, serializeRecord, toBase64Url, type LockRecord } from "./format.ts";
 import {
   create,
   createLockStore,
@@ -152,18 +152,25 @@ describe("the temporary lock", () => {
     ];
     for (const v of variants) expect(() => parseRecord(JSON.stringify(v)), JSON.stringify(v)).toThrow(LockDataError);
     expect(() => parseRecord("{")).toThrow(LockDataError);
+    // base64url of a length no bytes give (1 mod 4) is damaged too, not an atob crash.
+    expect(() => fromBase64Url("abcde")).toThrow(LockDataError);
+    expect(() => parseRecord(JSON.stringify({ ...good, prfSalt: "A" }))).toThrow(LockDataError);
+    expect(fromBase64Url(toBase64Url(seq(31, 1)))).toEqual(seq(31, 1));
+    expect(fromBase64Url(toBase64Url(seq(32, 1)))).toEqual(seq(32, 1));
     expect(() => parseRecord("null")).toThrow(LockDataError);
   });
 
   it("keeps the record in a store that reports read and write failures", async () => {
     const { record } = await katCreate();
     const map = new Map<string, string>();
-    const raw = { getItem: (k: string) => map.get(k) ?? null, setItem: (k: string, v: string) => void map.set(k, v), removeItem: (k: string) => void map.delete(k) };
+    const raw = { getItem: (k: string) => map.get(k) ?? null, setItem: (k: string, v: string) => void map.set(k, v), removeItem: (k: string) => void map.delete(k), keys: () => [...map.keys()] };
     const store = createLockStore(() => raw);
     expect(store.read("v1")).toBeNull();
     store.write("v1", record);
     expect(map.has("robsidian.lock.v1")).toBe(true);
     expect(serializeRecord(store.read("v1") as LockRecord)).toBe(serializeRecord(record));
+    map.set("robsidian.shell.v1", "{}");
+    expect(store.ids()).toEqual(["v1"]);
     map.set("robsidian.lock.v1", "{damaged");
     expect(() => store.read("v1")).toThrow(LockDataError);
     store.remove("v1");
@@ -179,7 +186,11 @@ describe("the temporary lock", () => {
       removeItem: () => {
         throw new Error("SecurityError");
       },
+      keys: () => {
+        throw new Error("SecurityError");
+      },
     }));
+    expect(() => throwing.ids()).toThrow();
     expect(() => throwing.read("v1")).toThrow(LockDataError);
     expect(() => throwing.write("v1", record)).toThrow(LockWriteError);
     expect(() => throwing.remove("v1")).not.toThrow();

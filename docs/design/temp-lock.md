@@ -47,9 +47,21 @@ What the page shows or keeps in plaintext while a vault is locked:
 - Older `localStorage` keys that are not per vault and hold note paths and titles:
   `robsidian.switcher.recent.v1` (recent notes of the quick switcher), `robsidian.shell.v1`
   (layout: open tabs and expanded folders), `robsidian.vault.bookmarks.json` (bookmarks) and
-  `robsidian.projects.v1` (projects). They are not rendered while locked. "Lock vault" closes
-  the vault's tabs, so they leave `robsidian.shell.v1` too; the rest stays until Phase 4
-  moves this state into the encrypted vault.
+  `robsidian.projects.v1` (projects). They stay in storage until Phase 4 moves this state into
+  the encrypted vault. What the UI does with them:
+  - Tabs: whenever a vault opens to the lock screen, "Lock vault" runs, or the sample vault
+    starts while some vault is locked, every vault note tab is closed (single files from disk
+    stay). So a tab restored from an earlier unlocked session is never mounted in the sample
+    or another vault, and it leaves `robsidian.shell.v1`.
+  - Bookmarks and projects: one list each for the whole browser, so they can hold a locked
+    vault's paths. While any vault in this browser has a lock that this tab has not unlocked
+    (or the lock data cannot be listed), the Bookmarks and Projects panels show "Hidden while a
+    locked vault is not unlocked in this tab" instead of their contents, in every vault and in
+    the sample. The star on a note of the vault on screen still shows whether that path is
+    bookmarked, and an active project still filters the tree; neither shows another vault's
+    paths.
+  - Recent notes of the quick switcher only rank notes of the vault on screen; they are never
+    listed by themselves. Expanded folders only apply to folders of the vault on screen.
 
 ## What is stored
 
@@ -59,12 +71,17 @@ read and written through its own accessor (`src/lock/store.ts`), not through the
 
 - A read that throws, a record that does not parse, an unknown `version`, or any field of the
   wrong type or length keeps the vault **locked** with "The lock data of this vault cannot be
-  read", never "no lock". This fail-closed rule covers damaged and unreadable records only.
+  read", never "no lock". For the record, failing closed covers damaged and unreadable records only.
 - A **missing** record means the vault has no lock, and it opens. That is by design (vaults
   without a lock keep working unchanged), and it is why deleting the record removes the lock.
 - Setup writes the record, reads it back and compares the text before it reports success. A
   failed or different write is shown, and the vault does not open as locked.
 - Deleting a vault removes its record.
+- **Known limit, a regression for some browsers:** where `localStorage` itself cannot be read
+  (site data blocked by the user or a policy, some embedded contexts), every vault is now shown
+  as locked with "cannot be read", and none can be unlocked, because the lock state cannot be
+  told from "no lock". Before this row such vaults opened. The fix, once Phase 4 keeps lock data
+  inside the vault, is to read it from there.
 
 ```json
 {
@@ -267,6 +284,12 @@ tree goes back to the sample, the editors' note source and the link host are res
 the vault's note tabs, clears the search panel's state and any open overlay, wipes the key,
 and shows the lock screen. "Switch vault" on such a vault does the same clearing.
 
+It fails closed: every step of closing runs even when an earlier one throws, and closing the
+tabs, clearing the page state, wiping the key and showing the lock screen happen in `finally`
+blocks; a failure is shown as a notice on the lock screen. An unlock that does not end with the
+vault open (another tab has it, the core fails) drops the key again, and a second unlock with
+the same key (a double submit) never wipes the key in use.
+
 Not in this row: adding a lock to an existing vault, removing a lock, changing the passkey or
 the phrase. Each is a small follow-up if wanted before Phase 4.
 
@@ -283,6 +306,10 @@ module interface, and replace `crypto.ts`, `store.ts` and the record:
   hashing, and must use the same rp id, to get the same secret. A device-bound passkey (a
   security key or a platform authenticator without sync) does not roam: on another device only
   the recovery phrase works.
+- **Transports.** `allowCredentials` here carries only the credential id. P4-05a should store
+  the credential's `transports` (from `getTransports()` at registration) and pass them, so the
+  browser can offer the right authenticator (hybrid, USB, internal) at once. Deferred: version 1
+  records do not have them, and Chrome's virtual authenticator does not need them.
 - **A new derivation label.** P4-05a must derive its keys from the PRF output with a new HKDF
   `info` label of its own, never use the raw output, and never reuse the version 1 labels.
 - **The phrase.** Whether the 24-word phrase carries over is for P4-01 to decide. Its 256 bits
@@ -310,8 +337,9 @@ Unit tests (vitest; `src/lock/lock.test.ts` runs in Node for its WebCrypto):
   phrase and a valid 12-word phrase fail with `InvalidPhraseError`.
 - A phrase in capitals, with extra spaces, tabs and newlines, unlocks.
 - A passkey whose second output differs fails with `PasskeyCheckError`.
-- Records of another version, with a wrong length of any field, bad base64url or a missing
-  field do not parse.
+- Records of another version, with a wrong length of any field, bad base64url (including a
+  length of 1 mod 4, which `atob` would otherwise reject with its own error) or a missing field
+  do not parse.
 - The store: read of a missing, a good and a damaged record; a throwing read gives
   `LockDataError`; a throwing write and a write that does not read back give `LockWriteError`.
 - `PASSKEY_HOSTS`, the passkey label, fingerprints and `wipe`.
@@ -321,7 +349,11 @@ Session tests (`src/vault/session.test.ts`): a vault with a record opens to `loc
 it opens; "Lock vault" closes it, closes its note tabs (a single file from disk stays), calls
 `onLock`, wipes the key and goes back to `locked`, and a reopen is locked again; closing wipes
 the key and deleting removes the record; a protected create goes to `protecting`; a vault
-without a record opens as before and "Lock vault" does nothing there. The palette test runs
+without a record opens as before and "Lock vault" does nothing there. Also: opening to the lock
+screen closes restored note tabs, and `masked` follows locks and unlocks; the sample vault
+closes restored tabs only while some vault is locked; lock data that cannot be listed masks;
+"Lock vault" still locks, wipes and closes tabs when the tree and `onLock` throw; a repeated
+unlock with the same key keeps it; an unlock that lands on "open elsewhere" forgets the key. The palette test runs
 "Vault: Lock vault" with the other commands.
 
 End-to-end (`apps/web/e2e/passkey-lock.mjs`, in the `pnpm e2e` chain before `perf-5000`):
@@ -336,12 +368,16 @@ script fails if the host does not offer passkeys).
 2. "Vault: Lock vault" from the palette, no reload: the lock screen, no tree or editor, the
    fingerprint is `null`, the note's title and body are not in the page text, and Ctrl+O and
    Ctrl+P open no switcher or palette.
-3. Reload: still locked. "Unlock with passkey": the note is back, same fingerprint.
+3. Reload: still locked. "Unlock with passkey": the note is back, same fingerprint. Bookmark
+   it, then go to `?vault=sample` while unlocked: the restored tab's title is not in the page,
+   and the Bookmarks and Projects panels show the hidden notice, not the note.
 4. Reload: a valid phrase of another vault and a misspelt phrase are refused with their
    messages, and the vault stays locked.
 5. The captured phrase in capitals over two lines unlocks: same fingerprint.
 6. Reload with the authenticator's user verification off (a cancelled prompt): refused, locked.
-7. A fresh virtual authenticator without the vault's credential: refused, locked.
+7. A fresh virtual authenticator without the vault's credential: refused, locked. Then the
+   record is damaged in `localStorage`: after a reload the lock screen says it cannot be read
+   and offers neither unlock button; restored, the buttons are back.
 8. A second protected vault: a different fingerprint. The picker shows the first as "Locked".
 
 `vault.mjs`, `journey.mjs` and the rest of the chain run unchanged: the checkbox is off by

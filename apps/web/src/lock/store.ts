@@ -8,6 +8,8 @@ export interface RawStorage {
   getItem(key: string): string | null;
   setItem(key: string, value: string): void;
   removeItem(key: string): void;
+  /** Every key in the storage. */
+  keys(): string[];
 }
 
 /** The record did not land in storage (quota, blocked site data, or it read back different). */
@@ -15,12 +17,17 @@ export class LockWriteError extends Error {
   override name = "LockWriteError";
 }
 
-export const lockStorageKey = (vaultId: string): string => `robsidian.lock.${vaultId}`;
+const PREFIX = "robsidian.lock.";
+export const lockStorageKey = (vaultId: string): string => `${PREFIX}${vaultId}`;
 
 const browserStorage: RawStorage = {
   getItem: (k) => globalThis.localStorage.getItem(k),
   setItem: (k, v) => globalThis.localStorage.setItem(k, v),
   removeItem: (k) => globalThis.localStorage.removeItem(k),
+  keys: () => {
+    const ls = globalThis.localStorage;
+    return Array.from({ length: ls.length }, (_, i) => ls.key(i)).filter((k): k is string => k !== null);
+  },
 };
 
 export interface LockStore {
@@ -30,6 +37,8 @@ export interface LockStore {
   write(vaultId: string, record: LockRecord): void;
   /** Best effort, for a deleted vault. */
   remove(vaultId: string): void;
+  /** The ids of every vault with a lock record (damaged ones too). Throws when storage cannot be read. */
+  ids(): string[];
 }
 
 export function createLockStore(storage: () => RawStorage = () => browserStorage): LockStore {
@@ -66,6 +75,12 @@ export function createLockStore(storage: () => RawStorage = () => browserStorage
         }
         throw new LockWriteError("The lock could not be saved in this browser: it did not read back the same.");
       }
+    },
+    ids() {
+      return storage()
+        .keys()
+        .filter((k) => k.startsWith(PREFIX))
+        .map((k) => k.slice(PREFIX.length));
     },
     remove(vaultId) {
       try {

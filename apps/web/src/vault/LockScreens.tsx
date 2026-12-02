@@ -1,7 +1,7 @@
 // The screens of the temporary lock (P1-18, docs/design/temp-lock.md): the lock screen, and the
 // passkey and recovery-phrase setup after a protected vault is created. They render instead of
 // the shell, so no tree, note, palette or switcher is mounted while a vault is locked.
-import { useState, type FormEvent, type ReactNode } from "react";
+import { useRef, useState, type FormEvent, type ReactNode } from "react";
 import {
   create,
   normalisePhrase,
@@ -147,6 +147,8 @@ export function ProtectVault({ phase }: { phase: Extract<VaultPhase, { phase: "p
   const [answers, setAnswers] = useState<string[]>(["", "", ""]);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  /** Set synchronously, so a double submit cannot save twice or hand the key over twice. */
+  const finishing = useRef(false);
 
   const skip = () => {
     created?.vaultKey.wipe();
@@ -175,12 +177,13 @@ export function ProtectVault({ phase }: { phase: Extract<VaultPhase, { phase: "p
 
   const finish = async (e: FormEvent) => {
     e.preventDefault();
-    if (!created) return;
+    if (!created || finishing.current) return;
     const wrong = positions.filter((p, i) => normalisePhrase(answers[i] ?? "") !== created.phrase[p]);
     if (wrong.length) {
       setError(`${wrong.map((p) => `Word ${p + 1}`).join(", ")} ${wrong.length === 1 ? "is" : "are"} not right.`);
       return;
     }
+    finishing.current = true;
     setBusy(true);
     setError(null);
     try {
@@ -190,6 +193,7 @@ export function ProtectVault({ phase }: { phase: Extract<VaultPhase, { phase: "p
     } catch (err) {
       setError(message(err));
       setBusy(false);
+      finishing.current = false;
     }
   };
 

@@ -142,6 +142,27 @@ try {
   await page.locator(".cm-editor[data-doc-sync='synced']").waitFor();
   assert.ok((await bodyText()).includes(SECRET), "the note's text is back after unlocking");
 
+  // 3b. Bookmark the note, so its title sits in the browser-wide localStorage keys, then leave
+  // for the sample vault while unlocked: neither the restored tab nor the bookmark shows there.
+  await page.getByRole("tablist").getByRole("button", { name: `Bookmark ${NOTE}` }).click();
+  await page.waitForTimeout(1000); // the shell's layout write debounce
+  const stored = await page.evaluate(() => [localStorage.getItem("robsidian.shell.v1"), localStorage.getItem("robsidian.vault.bookmarks.json")]);
+  assert.ok(stored[0]?.includes(NOTE), "the note's tab is in the persisted layout");
+  assert.ok(stored[1]?.includes(NOTE), "the note is bookmarked");
+  const sampleUrl = new URL(url.href);
+  sampleUrl.searchParams.set("vault", "sample");
+  await page.goto(sampleUrl.href);
+  await page.getByTestId("sample-vault").waitFor();
+  assert.ok(!(await bodyText()).includes(NOTE), "the sample vault does not show the locked vault's restored tab");
+  for (const panel of ["Bookmarks", "Projects"]) {
+    await page.getByRole("button", { name: panel, exact: true }).click();
+    await page.getByTestId("panel-masked").waitFor();
+    assert.ok(!(await bodyText()).includes(NOTE), `the ${panel} panel does not show the locked vault's note`);
+  }
+  await page.getByRole("button", { name: "Files", exact: true }).click(); // the left panel choice persists
+  await page.waitForTimeout(1000);
+  await page.goto(url.href);
+
   // 4. Reload: a valid phrase of another vault and a misspelt one are refused.
   await page.reload();
   await assertLocked("after a second reload");
@@ -182,6 +203,20 @@ try {
   await page.getByRole("button", { name: "Unlock with passkey" }).click();
   await lockError.waitFor();
   await assertLocked("after unlocking with another authenticator");
+
+  // 7b. Damaged lock data keeps the vault locked with no way to unlock; restored, it works again.
+  const lockKey = await page.evaluate(() => Object.keys(localStorage).find((k) => k.startsWith("robsidian.lock.")));
+  assert.ok(lockKey, "the lock record is in localStorage");
+  const original = await page.evaluate((k) => localStorage.getItem(k), lockKey);
+  await page.evaluate((k) => localStorage.setItem(k, '{"version":1,"rpId":"localhost","prfSalt":"A"}'), lockKey);
+  await page.reload();
+  await assertLocked("with damaged lock data");
+  assert.match(await lockScreen.textContent(), /cannot be read/);
+  assert.equal(await page.getByRole("button", { name: "Unlock with passkey" }).count(), 0, "no passkey button on damaged lock data");
+  assert.equal(await page.getByRole("button", { name: "Use recovery phrase" }).count(), 0, "no phrase button on damaged lock data");
+  await page.evaluate(([k, v]) => localStorage.setItem(k, v), [lockKey, original]);
+  await page.reload();
+  await lockScreen.getByRole("button", { name: "Unlock with passkey" }).waitFor();
 
   // 8. A second protected vault has a different key.
   await page.getByRole("button", { name: "Choose another vault" }).click();
