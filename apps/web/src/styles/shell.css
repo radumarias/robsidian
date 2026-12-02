@@ -1065,4 +1065,131 @@ input {
   color: inherit;
   border-radius: 2px;
   font-weight: 600;
+
+/* Index panels: backlinks, outgoing links, tags, aliases, outline (P1-10). */
+.ix-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 4px;
+}
+.ix-note {
+  margin: 0;
+  padding: 2px 4px;
+}
+.ix-error {
+  background: var(--accent-soft);
+  border-radius: 5px;
+  padding: 6px 8px;
+}
+.ix-section {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.ix-heading {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 4px 0 2px;
+  padding: 0 4px;
+  font-size: 0.8em;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+.ix-count {
+  margin-left: auto;
+  padding: 0 6px;
+  font-size: 0.8em;
+  color: var(--text-muted);
+  background: var(--bg-tertiary);
+  border-radius: 8px;
+}
+.ix-plain,
+.ix-groups,
+.ix-items,
+.ix-tags {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.ix-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 0;
+}
+.ix-group > .ix-items {
+  flex-basis: 100%;
+  padding-left: 12px;
+}
+.ix-link,
+.ix-context,
+.ix-toggle {
+  display: block;
+  max-width: 100%;
+  padding: 2px 4px;
+  text-align: left;
+  background: none;
+  border: 0;
+  border-radius: 5px;
+  cursor: pointer;
+  color: inherit;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ix-link {
+  white-space: nowrap;
+}
+.ix-context {
+  width: 100%;
+  font-size: 0.9em;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+.ix-link:hover,
+.ix-context:hover,
+.ix-toggle:hover {
+  background: var(--bg-hover);
+}
+.ix-unresolved {
+  color: var(--text-muted);
+  font-style: italic;
+}
+.ix-badge {
+  margin-left: 6px;
+  font-size: 0.75em;
+  color: var(--text-muted);
+}
+.ix-context mark {
+  background: var(--accent-soft);
+  color: var(--text);
+  border-radius: 2px;
+}
+.ix-tag {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  border-radius: 5px;
+}
+.ix-tag-on {
+  background: var(--accent-soft);
+}
+.ix-tag-name {
+  flex: 1;
+  min-width: 0;
+}
+.ix-tag-gap {
+  display: inline-block;
+  width: 24px;
+  flex: none;
+}
+.ix-alias {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.ix-where {
+  font-size: 0.85em;
 }

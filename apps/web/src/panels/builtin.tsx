@@ -1,6 +1,7 @@
 import { BookmarksPanel } from "./BookmarksPanel.tsx";
 import { ProjectsPanel } from "./ProjectsPanel.tsx";
-import { FilesPanel, Placeholder } from "./PanelViews.tsx";
+import { AliasesPanel, BacklinksPanel, OutgoingLinksPanel, OutlinePanel, TagsPanel } from "./IndexPanels.tsx";
+import { FilesPanel } from "./PanelViews.tsx";
 import { PASTE_NOTE_PATH } from "../views/paths.ts";
 import { SearchPanel } from "./SearchPanel.tsx";
 import { PastePanel } from "./PastePanel.tsx";
@@ -21,25 +22,10 @@ export function registerBuiltinPanels(): void {
     side: "left",
     render: () => <SearchPanel />,
   });
-  registerPanel({
-    id: "tags",
-    title: "Tags",
-    icon: "#",
-    side: "left",
-    render: () => <Placeholder owner="P1-10" what="Tags and aliases appear here." />,
-  });
-  registerPanel({
-    id: "outline",
-    title: "Outline",
-    icon: "O",
-    side: "right",
-    render: () => <Placeholder owner="P1-10" what="The note outline appears here." />,
-  });
-  registerPanel({
-    id: "backlinks",
-    title: "Backlinks",
-    icon: "B",
-    side: "right",
-    render: () => <Placeholder owner="P1-10" what="Backlinks appear here." />,
-  });
+  // The index panels (P1-10) live in the right sidebar, beside the note they describe.
+  registerPanel({ id: "outline", title: "Outline", icon: "O", side: "right", render: () => <OutlinePanel /> });
+  registerPanel({ id: "backlinks", title: "Backlinks", icon: "B", side: "right", render: () => <BacklinksPanel /> });
+  registerPanel({ id: "outgoing", title: "Outgoing links", icon: "→", side: "right", render: () => <OutgoingLinksPanel /> });
+  registerPanel({ id: "tags", title: "Tags", icon: "#", side: "right", render: () => <TagsPanel /> });
+  registerPanel({ id: "aliases", title: "Aliases", icon: "@", side: "right", render: () => <AliasesPanel /> });
 }
