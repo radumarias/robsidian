@@ -1,7 +1,7 @@
 import { BookmarksPanel } from "./BookmarksPanel.tsx";
 import { ProjectsPanel } from "./ProjectsPanel.tsx";
 import { AliasesPanel, BacklinksPanel, OutgoingLinksPanel, OutlinePanel, TagsPanel } from "./IndexPanels.tsx";
-import { FilesPanel, Placeholder } from "./PanelViews.tsx";
+import { FilesPanel } from "./PanelViews.tsx";
 import { PASTE_NOTE_PATH } from "../views/paths.ts";
 import { SearchPanel } from "./SearchPanel.tsx";
 import { PastePanel } from "./PastePanel.tsx";
