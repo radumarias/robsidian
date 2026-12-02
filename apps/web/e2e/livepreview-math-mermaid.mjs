@@ -89,7 +89,7 @@ try {
   page.on("console", (m) => m.type() === "error" && problems.push(`console: ${m.text()}`));
   await page.goto(url);
   await page.getByRole("button", { name: "Files", exact: true }).click();
-  await page.locator(".file-item", { hasText: "Welcome.md" }).click();
+  await page.locator('[role="treeitem"][data-path="Welcome.md"]').click();
   await page.locator(".cm-content").waitFor();
 
   const load = (text) =>

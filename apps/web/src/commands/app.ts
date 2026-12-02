@@ -1,6 +1,8 @@
 // The app's own commands: everything a button, menu or global hotkey does. A new action in the
 // shell gets a command here, so it shows in the command palette with its hotkey.
 import { isBookmarked } from "../bookmarks/model.ts";
+import { fileTree } from "../filetree/instance.ts";
+import { parentOf } from "../filetree/model.ts";
 import { findPane } from "../layout/model.ts";
 import { panelsFor } from "../panels/registry.tsx";
 import { saveSingleFile, isSingleFilePath, openFileDialog } from "../singlefile/index.ts";
@@ -104,6 +106,65 @@ function registerBookmarkCommands(): void {
     run: () => {
       const name = askName("Name of the new bookmark group");
       if (name) useBookmarks.getState().addGroup(name);
+    },
+  });
+}
+
+/** The entry the file tree commands act on: the row with focus, else the open note. */
+function treeTarget(): string | undefined {
+  const focus = fileTree.use.getState().focusPath;
+  if (focus !== null && fileTree.typeOf(focus)) return focus;
+  return activeNotePath();
+}
+
+/** The folder a new note or folder goes in, next to the target. */
+function treeDirForNew(): string {
+  const t = treeTarget();
+  if (t === undefined) return "";
+  return fileTree.typeOf(t) === "folder" ? t : parentOf(t);
+}
+
+/** Bring the Files panel into view, so inline rename and the delete confirmation can be seen. */
+function showFilesPanel(): void {
+  const shell = useShell.getState();
+  shell.setActivePanel("left", "files");
+  if (shell.sidebars.left.collapsed) shell.toggleSidebar("left");
+}
+
+function registerFileTreeCommands(): void {
+  registerCommand({ id: "files:new-note", name: "Files: New note", run: () => { showFilesPanel(); return fileTree.createNote(treeDirForNew()); } });
+  registerCommand({ id: "files:new-folder", name: "Files: New folder", run: () => { showFilesPanel(); return fileTree.createFolder(treeDirForNew()); } });
+  registerCommand({
+    id: "files:rename",
+    name: "Files: Rename",
+    when: () => treeTarget() !== undefined,
+    run: () => {
+      const t = treeTarget();
+      if (t === undefined) return;
+      showFilesPanel();
+      fileTree.startRename(t);
+    },
+  });
+  registerCommand({
+    id: "files:delete",
+    name: "Files: Delete",
+    when: () => treeTarget() !== undefined,
+    run: () => {
+      const t = treeTarget();
+      if (t === undefined) return;
+      showFilesPanel();
+      fileTree.requestDelete(t);
+    },
+  });
+  registerCommand({
+    id: "files:reveal",
+    name: "Files: Reveal open note in file tree",
+    when: () => activeNotePath() !== undefined,
+    run: () => {
+      const p = activeNotePath();
+      if (!p) return;
+      showFilesPanel();
+      fileTree.reveal(p);
     },
   });
 }
@@ -227,6 +288,7 @@ export function registerAppCommands(): void {
   registerTabAndPaneCommands();
   registerBookmarkCommands();
   registerProjectCommands();
+  registerFileTreeCommands();
   registerEditorCommands();
   registerPanelCommands();
 }

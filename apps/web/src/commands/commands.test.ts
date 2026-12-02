@@ -155,7 +155,7 @@ describe("every command is reachable from the palette", () => {
       "app:command-palette", "app:quick-switcher", "app:open-file", "app:save-file", "app:toggle-left-sidebar", "app:toggle-right-sidebar",
       "app:open-settings", "app:cycle-theme", "app:split-right", "app:split-down", "app:close-pane", "app:close-tab", "app:open-paste-note",
       "app:bookmark-note", "app:unbookmark-note", "app:new-bookmark-group", "app:new-project", "app:project-show-all", "app:project-add-note",
-      "editor:toggle-bold", "editor:toggle-live-preview", "table:add-row-below", "app:show-panel:files",
+      "editor:toggle-bold", "editor:toggle-live-preview", "table:add-row-below", "app:show-panel:files", "files:new-note", "files:new-folder", "files:rename", "files:delete", "files:reveal",
     ]) {
       expect(ids, id).toContain(id);
     }

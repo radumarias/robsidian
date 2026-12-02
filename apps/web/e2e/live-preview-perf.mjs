@@ -119,7 +119,7 @@ try {
   });
   await page.goto(url);
   await page.getByRole("button", { name: "Files", exact: true }).click();
-  await page.locator(".file-item", { hasText: "Welcome.md" }).click();
+  await page.locator('[role="treeitem"][data-path="Welcome.md"]').click();
   await page.locator(".cm-content").waitFor();
 
   // Load the note through the editor's own view (see e2e/editor.mjs for `cmTile`).
