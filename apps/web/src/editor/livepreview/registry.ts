@@ -1,4 +1,4 @@
-import { Facet, type EditorState, type Extension } from "@codemirror/state";
+import { Facet, type EditorState, type Extension, type Text } from "@codemirror/state";
 import type { Decoration, WidgetType } from "@codemirror/view";
 import type { SyntaxNodeRef } from "@lezer/common";
 import type { RevealRule } from "./reveal.ts";
@@ -59,6 +59,13 @@ export interface SyntaxRenderer {
    * on its line. It makes the document walk deeper, so leave it off otherwise.
    */
   readonly scanInline?: boolean;
+  /**
+   * Block renderers only: look at a node of `nodes` before it is kept, and return `false` to
+   * leave it out of the block list. It makes a renderer for a common node (a paragraph) cost
+   * nothing for the nodes that have nothing to render. It runs on every document change, for
+   * every such node, so keep it to a test on the node's text.
+   */
+  select?(node: SyntaxNodeRef, doc: Text): boolean;
   /**
    * Add decorations for one node. The node reference is only valid during the call; take
    * `node.node` to keep it or to walk its children. Return `false` to skip the node's

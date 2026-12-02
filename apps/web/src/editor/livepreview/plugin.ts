@@ -9,6 +9,14 @@ import { syntaxRenderers } from "./registry.ts";
 /** Switch Live Preview on (`true`) or to source mode (`false`). */
 export const setLivePreview = StateEffect.define<boolean>();
 
+/**
+ * Rebuild the decorations although nothing the framework watches changed: data a renderer
+ * reads from the state (link resolutions) arrived.
+ */
+export const refreshLivePreview = StateEffect.define<null>();
+
+const refreshes = (tr: { effects: readonly StateEffect<unknown>[] }): boolean => tr.effects.some((e) => e.is(refreshLivePreview));
+
 /** Whether this editor is in Live Preview (`true`) or source mode. */
 export const livePreviewMode = StateField.define<boolean>({
   create: () => true,
@@ -43,7 +51,7 @@ function computeBlocks(state: EditorState): BlockState {
   if (!isLivePreview(state)) return noBlocks;
   const registry = state.facet(syntaxRenderers);
   if (registry.block.size === 0) return noBlocks;
-  const items = collectBlocks(syntaxTree(state), registry);
+  const items = collectBlocks(syntaxTree(state), registry, state.doc);
   return { items, reveals: blockReveals(state, items), decorations: buildBlocks(state, items) };
 }
 
@@ -66,6 +74,7 @@ export const blockDecorations = StateField.define<BlockState>({
     const p = tr.startState;
     if (
       tr.docChanged ||
+      refreshes(tr) ||
       syntaxTree(s) !== syntaxTree(p) ||
       isLivePreview(s) !== isLivePreview(p) ||
       s.facet(syntaxRenderers) !== p.facet(syntaxRenderers)
@@ -107,6 +116,7 @@ class InlinePlugin {
     const p = u.startState;
     if (
       u.docChanged ||
+      u.transactions.some(refreshes) ||
       u.viewportChanged ||
       u.selectionSet ||
       syntaxTree(s) !== syntaxTree(p) ||

@@ -154,6 +154,8 @@ change fail with `interrupted`/`leaderChanged` (see [Leader change](#leader-chan
 | `outline` | `id` | `headings` | read | | `Vault::outline` |
 | `tasks` | `id` (or `null`) | `taskRefs` | read | | `Vault::tasks` |
 | `search` | `query`, `limit` | `searchHits` | read | | `Vault::search` |
+| `resolveLinks` | `from`, `targets` | `resolvedTargets` | read | yes | `Vault::resolve_targets` (P1-06c) |
+| `suggestLinks` | `from`, `query`, `limit` | `linkSuggestions` | read | yes | `Vault::suggest_links` (P1-06c) |
 | `openDoc` | `id` | `docSnapshot` | session | yes | `Vault::open_doc` |
 | `applyUpdate` | `session`, `lineage`, `update` | `unit` | session | yes | `DocSession::apply_update` |
 | `closeDoc` | `session` | `unit` | session | yes | `DocSession::close` |
@@ -414,7 +416,7 @@ messages, as JSON:
 
 No vault events, no writes other than `applyUpdate`, and no `local` requests travel on B.
 The editor reaches the vault list and settings through the native UI, not through the web
-view. `ResolveLink` and `SuggestLinks` join the subset when P1-06c adds them; the index queries of P1-04b are not on B (the panels that use them are in the web UI, and the editor autocomplete is P1-06c's).
+view. `ResolveLinks` and `SuggestLinks` (P1-06c) are on B: they are what the editor asks while it draws links and offers the list after `[[`. The index queries of P1-04b are not on B (the panels that use them are in the web UI). `ReadBytes`, which the editor uses for image embeds, is not on B yet; the native bridges serve images through the attachment URL scheme (A-04).
 
 `Request::on_editor_host` (and `editorHost` in `REQUESTS`) is the list the bridge checks.
 Bytes on B are base64 strings, written by the bridge codec, not by a `serde` impl on the

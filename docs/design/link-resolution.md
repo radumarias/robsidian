@@ -88,6 +88,29 @@ is a small change.
 - **Property links.** Obsidian resolves a wikilink inside a property value as a link. The
   parser (P0-04) decides which strings count; the resolver treats them like body links.
 
+## For the editor (P1-06c)
+
+Two queries serve the editor, so that it keeps no link index of its own. Both take the id of
+the note the text is written in (`from`), because a link resolves from there.
+
+- `Vault::resolve_targets(from, targets)` answers a batch of link targets with one
+  `Resolution` each (the same as `resolve_link`), and for a link that resolves to a heading
+  or a block, the UTF-16 range of that heading's section or of that block's paragraph or
+  list item. An empty path is the note itself (`[[#Heading]]`). The editor draws a link
+  dashed when the answer is `unresolved`, and shows the heading's text in an embed from the
+  range.
+- `Vault::suggest_links(from, query, limit)` is what the list after `[[` shows, ranked in
+  the core: exact name, prefix, word start, contains, in the path, and letters in order.
+  An alias is matched on its own text only, and is offered as `[[target|alias]]`. After `#`
+  it lists the headings of the target (the note itself when the target is empty); a
+  heading that occurs twice is named through its parents (`A#B`). After `#^` it lists the
+  block ids with an excerpt. A query with `|` or a line break gets nothing. Hidden files
+  are never offered.
+- The text inserted is the shortest suffix of the path that resolves back to the same file
+  when written from `from`. `.md` is left off for notes and kept for attachments.
+
+Both are read requests and on the editor-host subset (B).
+
 ## Importing a vault unchanged
 
 An import is: the files are on storage, the core scans them. The scan tracks every visible
