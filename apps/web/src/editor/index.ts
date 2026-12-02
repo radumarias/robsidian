@@ -18,6 +18,7 @@ export { continueMarkup, markdownKeymap } from "./keymap.ts";
 export { htmlToMarkdown, pasteExtension, pasteFilesHandler, pasteSpec, type ClipboardContent } from "./paste.ts";
 export {
   clearMemoryDocuments,
+  getDocumentSourceFactory,
   memoryDocumentSource,
   openDocumentSource,
   setDocumentSourceFactory,

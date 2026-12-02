@@ -498,3 +498,10 @@ input {
 .meta-error {
   color: #d1453b;
 }
+.tab-dirty {
+  color: var(--accent);
+}
+.drop-active .main {
+  outline: 2px dashed var(--accent);
+  outline-offset: -4px;
+}
