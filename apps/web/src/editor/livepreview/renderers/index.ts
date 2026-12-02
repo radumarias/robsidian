@@ -4,6 +4,7 @@ import { calloutRenderer, calloutTheme } from "./callouts.ts";
 import { codeBlockRenderer, codeBlockTheme } from "./codeblocks.ts";
 import { emphasisRenderer } from "./emphasis.ts";
 import { headingRenderer, setextHeadingRenderer } from "./headings.ts";
+import { tableRenderer } from "./tables.ts";
 import { blockMathRenderer, inlineMathRenderer } from "./math.ts";
 import { mermaidRenderer } from "./mermaid.ts";
 import { highlightRenderer, inlineCodeRenderer, strikethroughRenderer } from "./inline.ts";
@@ -13,6 +14,7 @@ import { blockquoteRenderer, quoteMarkRenderer } from "./quotes.ts";
 import { horizontalRuleRenderer } from "./rules.ts";
 
 export {
+  tableRenderer,
   blockMathRenderer,
   inlineMathRenderer,
   mermaidRenderer,
@@ -60,6 +62,8 @@ export const defaultRenderers: readonly SyntaxRenderer[] = [
   inlineMathRenderer,
   blockMathRenderer,
   mermaidRenderer,
+  // P1-06f: tables
+  tableRenderer,
 ];
 
 /** Styles and highlight rules the block renderers need. */
