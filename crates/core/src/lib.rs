@@ -1,9 +1,32 @@
 //! Shared Rust core for every Robsidian client.
 //!
-//! Builds natively and for `wasm32-unknown-unknown`. This is a placeholder; the real API
-//! is designed in later plan rows.
+//! Builds natively and for `wasm32-unknown-unknown`. The shape is fixed by
+//! `docs/design/core-api.md`; this crate is its skeleton (row P0-03b). Methods whose logic
+//! belongs to later rows return [`Error::Unsupported`] with
+//! [`ErrorCode::Capability`](api::ErrorCode::Capability); none of them panics.
+//!
+//! | Module | Holds |
+//! |---|---|
+//! | [`api`] | Every type that crosses a boundary: ids, paths, records, events, [`api::CoreError`] |
+//! | [`vault`] | [`Vault`], [`VaultConfig`], [`DocSession`](vault::DocSession), [`Subscription`](vault::Subscription) |
+//! | [`storage`] | The [`Storage`](storage::Storage) trait (sketch) and the opaque [`StateStore`](storage::StateStore) |
+//! | [`env`] | The host [`Env`](env::Env) trait, [`MaybeSend`](env::MaybeSend), [`BoxFuture`](env::BoxFuture) |
+//! | [`error`] | [`Error`], [`Result`] and the mapping to [`api::CoreError`] |
+//!
+//! The `markdown` module is added by row P0-04.
 
-/// Placeholder that returns the crate name. Replaced when the core API is designed.
+#![deny(clippy::await_holding_lock, clippy::await_holding_refcell_ref)]
+
+pub mod api;
+pub mod env;
+pub mod error;
+pub mod storage;
+pub mod vault;
+
+pub use error::{Error, Result};
+pub use vault::{Vault, VaultConfig};
+
+/// Returns the crate name. Used by the facades until they expose the real API.
 #[must_use]
 pub fn crate_name() -> &'static str {
     "robsidian-core"

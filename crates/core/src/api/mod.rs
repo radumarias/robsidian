@@ -1,0 +1,96 @@
+//! Every type that crosses a boundary (W, T, B or U in `docs/design/core-api.md`).
+//!
+//! The tables in the note's "What crosses a boundary" are the full list, and
+//! `docs/design/core-api-types.txt` holds the names exported to TypeScript today. With
+//! feature `ts` every type here derives `ts_rs::TS`, and the test
+//! `tests/ts_export.rs` fails when the exported set differs from that list.
+//!
+//! These are also the domain types where possible, so there is no second set of transfer
+//! types to keep in step. Rows P0-04 (Markdown metadata) and P0-05a (the worker protocol
+//! envelopes) add their types here.
+
+mod doc;
+mod error;
+mod event;
+mod ids;
+mod path;
+mod records;
+
+pub use doc::{Bytes, DocEvent, DocSnapshot, Origin};
+pub use error::{CoreError, CoreErrorFields, ErrorCode, ErrorKind};
+pub use event::{Event, INDEX_UPDATED_MAX_IDS};
+pub use ids::{
+    ClientId, Epoch, FileId, LineageId, RequestId, SessionId, SubscriptionId, Timestamp, VaultId,
+};
+pub use path::{PathKey, PathWarning, VaultPath};
+pub use records::{
+    DeleteMode, DirListing, FileEntry, FileKind, RenameOptions, StorageCaps, StorageSpec,
+    VaultInfo, VaultOptions, VaultState,
+};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tagged_shapes_match_the_note() {
+        let origin = serde_json::to_value(Origin::Agent).unwrap();
+        assert_eq!(origin, serde_json::json!({ "type": "agent" }));
+
+        let spec = serde_json::to_value(StorageSpec::Memory).unwrap();
+        assert_eq!(spec, serde_json::json!({ "type": "memory" }));
+
+        let event = Event::ScanProgress { done: 1, total: 2 };
+        assert_eq!(
+            serde_json::to_value(&event).unwrap(),
+            serde_json::json!({ "type": "scanProgress", "done": 1, "total": 2 })
+        );
+
+        let options = serde_json::to_value(VaultOptions::default()).unwrap();
+        assert_eq!(
+            options,
+            serde_json::json!({ "readOnly": false, "writeDebounceMs": 500 })
+        );
+        assert_eq!(
+            serde_json::to_value(VaultState::Ready).unwrap(),
+            serde_json::json!("ready")
+        );
+    }
+
+    #[test]
+    fn doc_events_round_trip() {
+        let file_id = FileId::parse("0b9f6a2e-6f1c-4d0e-9a51-2c7f3e8b1d44").unwrap();
+        let event = DocEvent::Update {
+            file_id,
+            update: vec![1, 2, 3],
+            origin: Origin::Sync,
+        };
+        let json = serde_json::to_value(&event).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "type": "update",
+                "fileId": "0b9f6a2e-6f1c-4d0e-9a51-2c7f3e8b1d44",
+                "update": [1, 2, 3],
+                "origin": { "type": "sync" },
+            })
+        );
+        assert_eq!(serde_json::from_value::<DocEvent>(json).unwrap(), event);
+    }
+
+    #[test]
+    fn unknown_codes_and_kinds_fall_back() {
+        assert_eq!(
+            serde_json::from_str::<ErrorCode>("\"fromTheFuture\"").unwrap(),
+            ErrorCode::Other
+        );
+        assert_eq!(
+            serde_json::from_str::<ErrorKind>("\"fromTheFuture\"").unwrap(),
+            ErrorKind::Internal
+        );
+        assert_eq!(
+            serde_json::to_value(ErrorCode::ChangedInStorage).unwrap(),
+            serde_json::json!(ErrorCode::ChangedInStorage.as_str())
+        );
+    }
+}
