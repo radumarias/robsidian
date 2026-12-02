@@ -24,7 +24,8 @@
 //! everything until their states stop changing. Then: the same vault document, view and
 //! text on every device (I1); every marker at most once among the visible notes and in
 //! each document (I2); every marker that was inserted and never deleted present in its
-//! note, or in its tombstone's document (I3); a file the outside writer left and the core
+//! note, or in its tombstone's document, or in a conflict copy where Known limit 7 sent it
+//! (I3); a file the outside writer left and the core
 //! had no reason to edit keeps its bytes (I4); no two visible siblings share a key (I5);
 //! every id the core returned is still in the vault document (I6); no `\r` in any document
 //! (I7); and each device's files are its visible entries, each note's file decoding to the
@@ -39,7 +40,9 @@
 //! makes changes whose diff is unambiguous.
 //!
 //! `ROBSIDIAN_PROP_RUNS` sets the number of runs (default 48), `ROBSIDIAN_PROP_START` the
-//! first run index, and `ROBSIDIAN_PROP_SEED` replays one seed with its trace.
+//! first run index, and `ROBSIDIAN_PROP_SEED` replays one seed with its trace. With
+//! `ROBSIDIAN_PROP_STRICT=1`, deleted text that comes back, and an outside delete the
+//! merge did not apply, fail the run instead of being counted.
 
 #![allow(
     clippy::cast_possible_truncation,
@@ -2386,6 +2389,90 @@ fn crash_sweep_move_of_a_file_changed_outside() {
         }
     }
     panic!("the sweep never finished");
+}
+
+/// I2, seed runs 11677 (0x887f655178f0a8d5) and 16775 (0xbd1006d3ac0d9004): three notes
+/// created at one path on three devices. B merges C's into its own, writes the mark and
+/// renames its note; A, which has not seen B's mark, merges C's note into its own and
+/// writes another mark. Each device chose the keeper among the twins it knew, so C's text
+/// went into two notes, and B's rename keeps them apart: C's marker is in both. A keeper
+/// chosen without knowing every twin cannot be made consistent here; see Known limit 8.
+#[test]
+#[ignore = "design: twins decided on devices that know different twins (Known limit 8)"]
+fn three_twins_decided_apart_double() {
+    let mut doubled = 0;
+    for seed in 0..8 {
+        let env = env(0x02D1_0000 + seed);
+        let a = Device::new(&env, Backend::Memory);
+        let b = Device::new(&env, Backend::Memory);
+        let c = Device::new(&env, Backend::Memory);
+        for d in [&a, &b, &c] {
+            d.run(d.vault.attach_as_creator()).unwrap();
+        }
+        a.create("a.md", "#\n");
+        b.create("a.md", "#\n");
+        let mine = c.create("a.md", "#\n");
+        crate::vault::testkit::try_send(&c, &b, false).unwrap();
+        c.insert(mine, 0, "J1t");
+        b.settle();
+        let keeper = b.id("a.md");
+        b.run(
+            b.vault
+                .rename(keeper, Device::path("c.md"), RenameOptions::default()),
+        )
+        .unwrap();
+        for _ in 0..2 {
+            for (p, q) in [(&c, &a), (&b, &a), (&b, &c)] {
+                crate::vault::testkit::exchange(p, q);
+            }
+        }
+        let texts: Vec<String> = a.view().keys().map(|id| a.text(*id)).collect();
+        let total: usize = texts.iter().map(|t| t.matches("J1t").count()).sum();
+        if total > 1 {
+            doubled += 1;
+        }
+    }
+    assert_eq!(doubled, 0, "J1t doubled in {doubled} of 8 seeds");
+}
+
+/// I2, seed runs 10651 (0xc830cef34133a1a) and 11384 (0x6448157efcbd755f): B merges A's
+/// twin into its own note (the mark and the text in one commit) while A, which has not
+/// seen it, trashes its note and restores it (or deletes it and a concurrent edit brings
+/// it back). The `state` register keeps one value: when A's `live` wins over the
+/// `merged` mark, A's note is visible again while its text is in B's note too, and a
+/// rename keeps the two apart. The mark would have to survive a concurrent state write;
+/// see Known limit 9.
+#[test]
+#[ignore = "design: a merged mark overwritten by a concurrent restore (Known limit 9)"]
+fn twin_mark_overwritten_by_a_restore_doubles() {
+    let mut doubled = 0;
+    for seed in 0..8 {
+        let env = env(0x02D2_0000 + seed);
+        let (a, b) = pair(&env, Backend::Memory);
+        let x = a.create("b.md", "#\n");
+        a.insert(x, 1, "Q1s");
+        b.create("b.md", "#\n");
+        a.settle();
+        b.settle();
+        crate::vault::testkit::try_send(&a, &b, false).unwrap();
+        b.settle();
+        a.run(a.vault.delete(x, DeleteMode::Trash)).unwrap();
+        a.run(a.vault.restore(x)).unwrap();
+        let keeper = b.id("b.md");
+        b.run(
+            b.vault
+                .rename(keeper, Device::path("c.md"), RenameOptions::default()),
+        )
+        .unwrap();
+        crate::vault::testkit::exchange(&a, &b);
+        crate::vault::testkit::exchange(&a, &b);
+        let texts: Vec<String> = a.view().keys().map(|id| a.text(*id)).collect();
+        let total: usize = texts.iter().map(|t| t.matches("Q1s").count()).sum();
+        if total > 1 {
+            doubled += 1;
+        }
+    }
+    assert_eq!(doubled, 0, "Q1s doubled in {doubled} of 8 seeds");
 }
 
 /// I3 (deleted text back), seed run 1257 (0x4a4d1685ad114474) in strict mode: a twin

@@ -261,7 +261,7 @@ instead: that would be a different repair from the one other devices make (E5).
 | Clash between | Merged when | What the merge does |
 |---|---|---|
 | Two folders | always | The loser gets `state ["merged", keeper]`. Its children are not rewritten: the view resolves them through `into`, so a concurrent move of one of them is not undone |
-| Two notes | both have the same non-null `genesis`, and both `name` and `parent` registers of both have `base` 0 (neither was ever renamed or moved, so both were created at this path) | A device holding both note documents applies the loser's state to the keeper's document (`encode_diff_v1` of the loser against the keeper's state vector) and writes `state ["merged", keeper]` on the loser. Applying it twice changes nothing, so any number of devices may do it |
+| Two notes | both have the same non-null `genesis`, and both `name` and `parent` registers of both have `base` 0 (neither was ever renamed or moved, so both were created at this path) | A device holding both note documents, and able to write, applies the loser's state to the keeper's document (`encode_diff_v1` of the loser against the keeper's state vector) and writes `state ["merged", keeper]` on the loser, in one commit, as soon as both documents are here (not with the repairs, after their jitter). Applying it twice changes nothing, so any number of devices may do it. Text only ever follows a written mark: a rename of either twin before the mark ends the clash and nothing is merged; a rename after it does not bring the loser back |
 | Two attachments | same `hash`, and all four registers have `base` 0 | The loser gets `state ["merged", keeper]` |
 | Anything else | never | The loser is renamed `stem N.ext` |
 
@@ -269,8 +269,15 @@ The `base` 0 condition keeps two different notes made from one template, renamed
 one path, from being merged into one text. Notes merged this way share a genesis, so
 merging their histories is ordinary concurrent editing of one document: nothing is
 doubled. Edits that reach the loser's document after the merge (a device that had not
-seen it yet) are applied to the keeper too, by any device that sees the loser's state
-vector go past the keeper's.
+seen it yet) are applied to the keeper too, by any device that holds both documents: the
+loser's diff against the keeper's state vector is applied every time, since a delete adds
+nothing to a state vector and is carried only that way (an empty diff is no commit).
+When a delete of the loser, concurrent with the merge, overwrites the mark (the `state`
+register keeps one value), the keeper still holds the loser's text from before; a device
+that saw the mark carries the loser's edits once more when the mark gives way. A loser
+waiting for the keeper's document keeps standing for it on disk: when the keeper is
+renamed, the loser's file moves to the keeper's new path. Known limits 8 and 9 are the
+merges this cannot keep single.
 
 ### Operations
 
@@ -582,7 +589,14 @@ Every outside change becomes an edit in the note document, whether or not the no
 open, because sync carries only the documents.
 
 `write_file` onto the path of a note goes through the same steps with its bytes as the
-new file and origin `"local"` or `"agent"` (E23).
+new file and origin `"local"` or `"agent"` (E23). A caller builds the bytes from the file
+as it is, so a change made to it outside the app and not merged yet is merged first (with
+step 4), without writing the result, and the lock is held through the write. The bytes
+are then merged by hunks against the file's text, not the base: the base is behind the
+file while a merge by hunks waits for its write, and against the base the outside change
+would come in a second time; a flush in between would make the in-app edits look like
+text the caller removed. When the base is behind and the merge conflicts, the bytes go to
+a conflict copy (Known limit 7) rather than to a scratch merge from that base.
 
 ### The diff
 
@@ -615,13 +629,21 @@ and when attaching (R2: `onto` is the shared text, `other` the joiner's).
 2. Diff `onto` to `other` with the note's diff. A **hunk** is a maximal run of removals
    and insertions between two equal runs: a range X of `onto` and the range Y of `other`
    that stands in its place. Either may be empty.
-3. Diff `base` to `onto` and `base` to `other`. A range of one side is **unchanged** on
-   that side when it lies inside one equal run of that side's diff; an empty range (a
-   point) is unchanged when no base text was removed at that point and the point is not
-   strictly inside an insertion.
-4. For each hunk: X unchanged and Y changed: take Y. Y unchanged and X changed: keep X.
-   Changed on both sides, or on neither: the merge **conflicts**, and the caller falls
-   back.
+3. Diff `base` to `onto` and `base` to `other`. Each run of these diffs stands for a
+   range of the base. A range of one side is **unchanged** on that side when it lies
+   inside one equal run of that side's diff; an empty range (a point) is unchanged when
+   no base text was removed at that point and the point is not strictly inside an
+   insertion. Either way it holds one base range unchanged. A point of a side **can
+   stand for** a base point: the one it maps to, or, where base text was removed at it,
+   any point from before to after the removal.
+4. For each hunk: X unchanged, Y changed, and both ends of Y can stand for the ends of
+   X's base range: take Y. Y unchanged, X changed, and both ends of X can stand for the
+   ends of Y's base range: keep X. Anything else: the merge **conflicts**, and the caller
+   falls back. A hunk with text on one side only is judged at each place it can be
+   shifted to over the equal text around it (an insertion of `ab` before `a` is one of
+   `ba` after it; at most 256 characters each way, never past its neighbours), since
+   the two diffs from the base may place one insertion on either side of that text
+   (E28b); one place decides, and two places that decide differently conflict.
 5. The hunks taken are applied to the `onto` document in one transaction, at their UTF-16
    positions in `onto`, in ascending order with a running offset.
 
@@ -629,6 +651,10 @@ Text that both sides hold is equal in the diff of step 2 and never forms a hunk,
 change both sides made identically (one outside change, diffed in on two devices) is kept
 once, however the two diffs from the base happened to align it (E28b). The merge never
 puts both sides' versions of one place next to each other; at such a place it conflicts.
+Judged from the hunk's ranges alone, as first built, a change one side made right at a
+hunk's edge let the hunk's two sides stand for different places of the base: the merge
+dropped a delete, undid one, or put a hunk in whole although part of it was there already
+(P1-02c's random runs). The base ranges of step 4 make those hunks conflict.
 A conflict is always safe: the outside change falls back to the scratch merge, the join
 to a conflict copy.
 
@@ -644,8 +670,13 @@ The file write follows storage.md's op log, with P1-02a's records:
    document's state (`encode_state_as_update_v1(&StateVector::default())`) and the number
    of tail updates it covers. The old base is kept.
 4. **Op log step 2**: `Storage::write(path, bytes, WriteCondition::Unchanged(disk_record
-   .stat))`. On `StorageError::Changed`, nothing was written: drop the entry and the
-   candidate, merge the outside change first, then start again.
+   .stat))`. On any storage error nothing was written (storage replaces a file
+   atomically): drop the entry and the candidate, so that no later recovery judges the
+   file by this write's hashes and candidate. On `StorageError::Changed`, merge the
+   outside change first, then start again. A new file (`old_hash` none) whose path a file
+   the core does not track holds gets no entry: the flush finds that file first and
+   imports it, since a crash after a refused write would leave an entry whose recovery
+   took that file for the note's own write changed outside.
 5. **Op log step 3**, in memory as soon as step 2 returns, committed with the next
    private-state transaction: the new disk record (the returned `FileStat`, `new_hash`,
    the envelope), the candidate as the new base, the tail updates it covers dropped, the
@@ -1536,7 +1567,19 @@ change reached T1 from the core with the `CORE` origin. Undo deletes `x`. Both t
    attached: up to the size of the edited notes once more.
 7. After a merge by hunks that leaves in-app edits pending, a second outside change that
    arrives before the core's own write, and whose merge conflicts, becomes a conflict
-   copy rather than a scratch merge.
+   copy rather than a scratch merge. So do `write_file`'s bytes in that window.
+8. Twins are merged into the keeper among the twins a device knows. Three or more notes
+   created at one path on devices that do not all know each other can be merged into two
+   different keepers, one mark per device; when one of the keepers is renamed before
+   they meet, the loser's text is in both. A keeper chosen without knowing every twin
+   cannot be made consistent; avoiding it needs a merge that waits for the others, or a
+   way to take a merge back.
+9. A twin's `merged` mark is a value of its `state` register. A restore, or a delete and
+   then an edit past it, made concurrently on a device that had not seen the mark, can
+   win over it: the loser is visible again while its text is in the keeper too, and a
+   rename keeps the two apart. Keeping the mark needs it apart from `state` (a register
+   only a merge writes, which the view reads first): a change to the vault document's
+   shape.
 
 ## Changes this note asks of core-api.md
 
@@ -1649,6 +1692,23 @@ settled these points. The rest of the note is as built.
 | 6 | A repair of a file's parent | None: only folders form cycles, and a deleted folder with a new child shows again (E12), so a file's parent is never repaired | No case produced one |
 | 7 | The test harness | Crate-internal and `cfg(test)` (`vault/testkit.rs`); the replica seam (`apply_remote`, `replica_state`, `export_since`) is crate-internal and provisional until P4-08 | It drives seams other rows will shape |
 | 8 | A folder rename's and a folder delete's events | One `Folder*` event; no `Entry*` event for entries it covers | A folder of more than 1,024 files would overflow every subscription's queue (core-api.md, change 11; proposed) |
+
+## Changes made by P1-02c
+
+P1-02c's random runs ([the plan](document-model-impl-plan.md#fixes-from-p1-02cs-random-runs))
+found these. The sections above are updated.
+
+| # | Was | Now | Why |
+|---|---|---|---|
+| 1 | A twin merge put the loser's text into the keeper at once and wrote the mark with the repairs, after a 0 to 2 s jitter | The text and the mark are one commit, at once; text follows only a written mark | A rename in between ended the clash with the text already merged: doubled |
+| 2 | A loser's later edits were carried when its state vector passed the keeper's | Its diff is applied every time; a mark a delete overwrote carries once more | Deletes add nothing to a state vector |
+| 3 | A waiting loser's file stayed where it was | It follows the keeper's path; the flush rests while another entry's file holds a new note's path | A renamed keeper left the loser's file behind, and the flush retried for ever |
+| 4 | A folder that must move under its own path (a cycle broken differently on two devices) was refused by storage | It steps aside to a `.robsidian-move-` name in its parent first, through the op log | The folder stayed where the view no longer had it |
+| 5 | A failed write (a storage error, not a crash) left its op-log row and candidate | The row and the candidate end, as for every other file operation | Recovered later against a changed file, the candidate became the base and lost in-app text |
+| 6 | `write_file` took its bytes over a document without the file's unmerged outside change | The file is merged first, the bytes against the file's text | The change came in twice |
+| 7 | The merge by hunks judged a hunk from its ranges | Both sides must stand for one base range | Deletes dropped or undone, text doubled |
+| 8 | A new file's write began its row before it met an untracked file at its path | The path is looked at first | Recovery merged that file into the note and lost its text |
+| 9 | Recovery of a `Rename` whose file changed outside left the record at the old path | The file found only at the new path is the note's, recorded there with its old stat | The scan imported it as a second note |
 
 ## Advisor review
 
