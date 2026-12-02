@@ -17,6 +17,7 @@ import { allCommands, isAvailable, recentCommandIds, registerCommand, runCommand
 import { searchCommands } from "./search.ts";
 import { createMemoryStorage } from "../storage/storage.ts";
 import type { VaultInfo } from "../core/protocol.gen.ts";
+import { search } from "../search/instance.ts";
 import { vaultSession } from "../vault/instance.ts";
 
 const key = (init: KeyboardEventInit & { key: string }) => new KeyboardEvent("keydown", init);
@@ -143,6 +144,11 @@ describe("every command is reachable from the palette", () => {
     "daily:open-yesterday": vaultOpen,
     "daily:open-tomorrow": vaultOpen,
     "templates:insert": vaultOpen,
+    "search:selection": () => {
+      const { view } = editor;
+      if (view.state.doc.length === 0) view.dispatch({ changes: { from: 0, insert: "grace" } });
+      view.dispatch({ selection: { anchor: 0, head: view.state.doc.length } });
+    },
     "app:next-tab": moreTabs,
     "app:previous-tab": moreTabs,
     "app:unbookmark-note": () => {
@@ -165,6 +171,7 @@ describe("every command is reachable from the palette", () => {
       "app:open-settings", "app:cycle-theme", "app:split-right", "app:split-down", "app:close-pane", "app:close-tab", "app:open-paste-note",
       "app:bookmark-note", "app:unbookmark-note", "app:new-bookmark-group", "app:new-project", "app:project-show-all", "app:project-add-note",
       "editor:toggle-bold", "editor:toggle-live-preview", "table:add-row-below", "app:show-panel:files", "files:new-note", "files:new-folder", "files:rename", "files:delete", "files:reveal",
+      "search:focus", "search:selection",
     ]) {
       expect(ids, id).toContain(id);
     }
@@ -188,6 +195,20 @@ describe("every command is reachable from the palette", () => {
       await expect(runCommand(id), `${id} runs`).resolves.toBe(true);
       if (!command.noRecent) expect(recentCommandIds()[0]).toBe(id);
     }
+  });
+
+  it("shows the search panel with a hotkey, and searches for the selection", async () => {
+    reset();
+    expect(allCommands().find((c) => c.id === "search:focus")?.hotkey).toBe("Mod-Shift-f");
+    await runCommand("search:focus");
+    expect(useShell.getState().sidebars.left.activePanelId).toBe("search");
+    expect(useShell.getState().sidebars.left.collapsed).toBe(false);
+    expect(search.use.getState().focusPending).toBe(true);
+    prepare["search:selection"]?.();
+    const selected = editor.view.state.sliceDoc(0, Math.min(200, editor.view.state.doc.length)).replace(/\s+/g, " ").trim();
+    await runCommand("search:selection");
+    expect(search.use.getState().query).toBe(selected);
+    search.reset();
   });
 
   it("runs commands with their effect", async () => {
