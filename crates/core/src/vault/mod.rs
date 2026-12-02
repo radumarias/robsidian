@@ -32,7 +32,7 @@ mod tests;
 use core::future::Future;
 use core::pin::Pin;
 use core::task::{Context, Poll};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::api::{
@@ -147,6 +147,8 @@ pub(crate) struct VaultInner {
     ready: async_channel::Receiver<()>,
     ready_tx: Mutex<Option<async_channel::Sender<()>>>,
     fetch: Mutex<Option<Arc<dyn RemoteFetch>>>,
+    /// The next document session's id: a counter from 1.
+    pub(crate) next_session: AtomicU32,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -386,7 +388,14 @@ impl Vault {
             .inner
             .run(|cx| async move {
                 let mut m = cx.model.lock().await;
-                flush::flush_all(&cx, &mut m).await
+                let flushed = flush::flush_all(&cx, &mut m).await;
+                // Ends every document session: its forwarder stops and its events end.
+                for (_, list) in m.listeners.drain() {
+                    for tx in list {
+                        tx.close();
+                    }
+                }
+                flushed
             })
             .await;
         self.inner.set_state(VaultState::Closed);
@@ -592,18 +601,16 @@ impl Vault {
             .await
     }
 
-    /// Opens a document session on a note.
+    /// Opens a document session on a note: the note's whole state, and a session whose
+    /// [`DocSession::events`] carry every later change the session's own editor did not
+    /// make. With outside writers, a change to the file is merged first.
     ///
     /// # Errors
     ///
-    /// [`Error::Closed`]; [`Error::Unsupported`] until P1-05a.
-    #[allow(
-        clippy::unused_async,
-        clippy::unused_async_trait_impl,
-        reason = "the signature is the API; P1-05a fills it in"
-    )]
-    pub async fn open_doc(&self, _id: FileId) -> Result<(DocSession, DocSnapshot)> {
-        self.not_yet()
+    /// [`Error::Closed`]; [`Error::NotFound`]; [`Error::Invalid`] (`notANote`) for an
+    /// attachment; [`Error::Denied`] (`notEditable`) for a note held as bytes.
+    pub async fn open_doc(&self, id: FileId) -> Result<(DocSession, DocSnapshot)> {
+        doc::open(self, id).await
     }
 
     /// A new stream of vault events. Ends (`None`) once the vault closes.
@@ -616,9 +623,14 @@ impl Vault {
         Subscription::new(rx)
     }
 
-    fn not_yet<T>(&self) -> Result<T> {
+    /// The vault's file storage, for requests that see untracked files too (`listFiles`).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Closed`].
+    pub(crate) fn files(&self) -> Result<&dyn Storage> {
         self.inner.check_open()?;
-        Err(Error::not_yet())
+        Ok(self.inner.files())
     }
 }
 
@@ -632,7 +644,7 @@ impl Vault {
         self.inner
             .run(move |cx| async move {
                 let mut m = cx.model.lock().await;
-                ops::apply_local_update(&cx, &mut m, id, &update).await
+                ops::apply_local_update(&cx, &mut m, id, &update, None).await
             })
             .await
     }
@@ -928,11 +940,11 @@ mod skeleton_tests {
         assert!(env.run_until(vault.ready(), 1000).unwrap().is_ok());
         let listing = env.run_until(vault.list(None), 10).unwrap().unwrap();
         assert_eq!(listing, DirListing::default());
-        let Some(Err(err)) = env.run_until(vault.open_doc(FileId::generate(&*env)), 1) else {
-            panic!("open_doc is not supported yet");
+        let Some(Err(err)) = env.run_until(vault.open_doc(FileId::generate(&*env)), 1000) else {
+            panic!("an unknown note cannot be opened");
         };
-        assert_eq!(err.kind(), ErrorKind::Unsupported);
-        assert_eq!(err.code(), ErrorCode::Capability);
+        assert_eq!(err.kind(), ErrorKind::NotFound);
+        assert_eq!(err.code(), ErrorCode::File);
 
         let sub = vault.subscribe();
         env.run_until(vault.close(), 1000).unwrap().unwrap();

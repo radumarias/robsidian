@@ -1271,6 +1271,7 @@ or was silent. Each change is applied above.
 Not done in P1-01b, and still open: Firefox and WebKit runs (open question 4), the list of
 browsers without sync access handles in private windows (open question 5), the web
 registry in IndexedDB, and the Web Lock and channels of the opening sequence (worker side).
+P1-01c built the registry and the Web Lock; the channels are still open.
 
 ## Changes made by P1-02b
 
@@ -1287,6 +1288,21 @@ asks of this note, and changed these points. Each is applied above.
 | 6 | `crash_after(n)` on `MemoryStorage` only | A `CrashPoint` shared with the `StateStore`; `StateStore::fail_writes` and `clear_faults` | A crash stops both stores; the crash sweeps count calls of both |
 | 7 | No temporary names but the backends' | `.robsidian-move-` is the core's; backends never touch it | A swap of two paths needs one; it must not collide with a backend's `.rbs-` files |
 | 8 | `RemoveDir` in `FileOp` | Not written by P1-02b: `delete_folder` deletes each entry as a single delete (each its own `Rename` to the trash or `Remove`), then removes each folder that is empty, so a file the core does not know about stays with its folder. The `files` column is created for a later row | The same guarantee with the operations already tested |
+
+## Changes made by P1-01c
+
+P1-01c wired the web registry and the opening sequence through the worker
+([worker-protocol.md](worker-protocol.md#what-p1-01c-wired)). Changes to this note:
+
+| # | Was | Now | Why |
+|---|---|---|---|
+| 1 | `CreateVault`: add the `creating` row, then take the vault lock; the creating tab is the leader | Take the lock, add the row, make the database, release, mark `ready`; the client then sends `OpenVault` | A listing between the row and the lock would take the row for a crash's leftover and delete it; one open path for every vault |
+| 2 | Step 1, ask for the Web Lock | `OpenVault` waits for it up to 2 s and then answers `busy`/`vaultInUse` | A reloaded tab's old worker may hold it for a moment; followers are not built yet |
+| 3 | The registry steps in the worker, unspecified between Rust and TypeScript | IndexedDB and the Web Locks in the worker glue (`apps/web/src/core/vaultHost.ts`); the steps in the core's dispatcher through `protocol::Host` | Browser APIs stay in the glue; the steps are tested natively |
+| 4 | "At start, a tab ... finishes the delete" | Done by every `ListVaults` | The picker lists vaults at start |
+
+Not done: the memory-vault fallback when sync access handles are missing (the UI shows the
+error), `navigator.storage.estimate()` in settings, and the background `quick_check`.
 
 ## Advisor review
 

@@ -10,6 +10,7 @@
 mod extra;
 mod outside;
 mod path_map;
+mod sessions;
 
 use std::sync::Arc;
 

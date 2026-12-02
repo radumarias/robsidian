@@ -191,10 +191,12 @@ fn e04_two_notes_at_one_path() {
 }
 
 const T: &str = "# 2026-12-02\n\n## Log\n\n## Tasks\n";
-const MERGED: &str = "# 2026-12-02\n\n## Log\n- call Ana\n\n## Tasks\n- [ ] buy milk\n";
+pub(super) const MERGED: &str = "# 2026-12-02\n\n## Log\n- call Ana\n\n## Tasks\n- [ ] buy milk\n";
 
 /// E5's start: `f:da` on A with a smaller `rev` than `f:db` on B, both edited.
-fn daily_twins(backend: Backend) -> (Device, Device, crate::api::FileId, crate::api::FileId) {
+pub(super) fn daily_twins(
+    backend: Backend,
+) -> (Device, Device, crate::api::FileId, crate::api::FileId) {
     let env = env(5);
     let (a, b) = pair(&env, backend);
     b.run(b.vault.create_folder(Device::path("Daily"))).unwrap();

@@ -27,7 +27,8 @@ const { PNG } = require("pngjs");
 const pixelmatch = (await import("pixelmatch")).default;
 
 const PORT = 4178;
-const url = process.env.E2E_URL ?? `http://127.0.0.1:${PORT}/`;
+// The in-memory sample vault (`?vault=sample`): these tests need no saved vault.
+const url = new URL("?vault=sample", process.env.E2E_URL ?? `http://127.0.0.1:${PORT}/`).href;
 const UPDATE = process.env.UPDATE_SNAPSHOTS === "1";
 const MAX_DIFF_RATIO = 0.002;
 const here = path.dirname(fileURLToPath(import.meta.url));

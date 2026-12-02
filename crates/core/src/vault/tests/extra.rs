@@ -557,7 +557,7 @@ fn out_of_order_note_updates_survive_a_restart() {
     let updates: Vec<Vec<u8>> = core::iter::from_fn(|| listener.try_recv().ok())
         .filter_map(|s| match s {
             NoteSignal::Update { update, .. } => Some(update),
-            NoteSignal::Reloaded { .. } => None,
+            NoteSignal::Reloaded { .. } | NoteSignal::Retarget => None,
         })
         .collect();
     assert_eq!(updates.len(), 3);

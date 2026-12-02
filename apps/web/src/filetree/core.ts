@@ -6,6 +6,9 @@ import { TreeSourceError, type VaultTreeSource } from "./source.ts";
 
 type Client = Pick<CoreClient, "request" | "onEvent">;
 
+/** `.trash/` and other dot-folders are kept out of the tree, as Obsidian does. */
+export const isHidden = (path: string): boolean => path.split("/").some((segment) => segment.startsWith("."));
+
 /**
  * The file tree over the core's worker protocol (docs/design/worker-protocol.md): `list` to
  * walk the vault, `createNote`, `createFolder`, `rename`, `renameFolder`, `delete` and
@@ -27,19 +30,24 @@ export class CoreTreeSource implements VaultTreeSource {
   async load(): Promise<TreeEntry[]> {
     this.listen();
     const out: TreeEntry[] = [];
-    this.ids.clear();
+    const ids = new Map<string, FileId>();
     const walk = async (dir: string | null) => {
       const { folders, files } = (await this.client.request<"list">({ type: "list", dir })).value;
       for (const f of files) {
-        this.ids.set(f.path, f.id);
+        if (isHidden(f.path)) continue;
+        ids.set(f.path, f.id);
         out.push({ path: f.path, type: "file" });
       }
       for (const folder of folders) {
+        if (isHidden(folder)) continue;
         out.push({ path: folder, type: "folder" });
         await walk(folder);
       }
     };
     await walk(null);
+    // Swapped in at the end, so a rename while the walk runs still finds its id.
+    this.ids.clear();
+    for (const [p, id] of ids) this.ids.set(p, id);
     return out;
   }
 
@@ -67,7 +75,8 @@ export class CoreTreeSource implements VaultTreeSource {
   }
 
   async rename(path: string, to: string, type: EntryType): Promise<void> {
-    const options = { updateLinks: true };
+    // Link rewriting on rename is P1-08a's; until it lands the core refuses `updateLinks: true`.
+    const options = { updateLinks: false };
     if (type === "folder") {
       await this.call(() => this.client.request<"renameFolder">({ type: "renameFolder", from: path, to, options }));
       this.moveIds(path, to);
@@ -121,6 +130,32 @@ export class CoreTreeSource implements VaultTreeSource {
 
   /** Map a core event to a tree change. Events of kinds the tree does not show are ignored. */
   private onEvent(event: CoreEvent): void {
+    switch (event.type) {
+      case "entryCreated":
+      case "entryRenamed":
+        if (isHidden(event.entry.path)) {
+          // Moved into `.trash/`, say: gone from the tree.
+          if (event.type === "entryRenamed" && !isHidden(event.from)) {
+            this.ids.delete(event.from);
+            return this.emit({ type: "deleted", path: event.from, entryType: "file" });
+          }
+          return;
+        }
+        break;
+      case "entryDeleted":
+      case "folderCreated":
+      case "folderDeleted":
+        if (isHidden(event.path)) return;
+        break;
+      case "folderRenamed":
+        if (isHidden(event.to)) {
+          if (!isHidden(event.from)) return this.emit({ type: "deleted", path: event.from, entryType: "folder" });
+          return;
+        }
+        break;
+      default:
+        break;
+    }
     switch (event.type) {
       case "entryCreated":
         this.fileSeen(event.entry);

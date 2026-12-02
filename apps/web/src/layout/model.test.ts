@@ -48,6 +48,16 @@ describe("layoutReducer", () => {
     expect(findPane(s.root, s.focusedPaneId)!.tabs.map((t) => t.path)).toEqual(["b.md"]);
   });
 
+  it("opens the active note in the new pane too, as a second tab on the same path", () => {
+    const s = run(initialLayout(), open("a.md"), { type: "splitPane", paneId: "pane-1", direction: "row", copyActiveTab: true });
+    const panes = listPanes(s.root);
+    expect(panes.map((p) => p.tabs.map((t) => t.path))).toEqual([["a.md"], ["a.md"]]);
+    expect(panes[0]!.tabs[0]!.id).not.toBe(panes[1]!.tabs[0]!.id);
+    expect(s.focusedPaneId).toBe(panes[1]!.id);
+    const ids = [...listPanes(s.root).flatMap((p) => [p.id, ...p.tabs.map((t) => t.id)]), s.root.id];
+    expect(new Set(ids).size).toBe(ids.length);
+  });
+
   it("resizes with a clamp and keeps the sizes summing to one", () => {
     let s = run(initialLayout(), { type: "splitPane", paneId: "pane-1", direction: "row" });
     const id = s.root.id;

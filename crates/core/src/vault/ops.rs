@@ -289,7 +289,7 @@ pub(crate) fn resolve_for_doc(m: &Model, id: FileId) -> FileId {
         .unwrap_or(keeper)
 }
 
-fn readable(m: &Model, id: FileId) -> Result<()> {
+pub(crate) fn readable(m: &Model, id: FileId) -> Result<()> {
     let Some(rec) = m.vault.snapshot.files.get(&id) else {
         return Err(not_found(id));
     };
@@ -803,6 +803,7 @@ pub(crate) async fn apply_local_update(
     m: &mut Model,
     id: FileId,
     update: &[u8],
+    session: Option<crate::api::SessionId>,
 ) -> Result<()> {
     cx.check_writable(m)?;
     let id = resolve_for_doc(m, id);
@@ -819,9 +820,10 @@ pub(crate) async fn apply_local_update(
             code: ErrorCode::UpdateMalformed,
             target: Target::File(id),
         })?;
-    let Some(commit) = commit else {
+    let Some(mut commit) = commit else {
         return Ok(());
     };
+    commit.session = session;
     m.commit(vec![Row::Commit(commit)]).await?;
     let gone = m
         .vault

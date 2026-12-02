@@ -138,6 +138,8 @@ pub(crate) struct Commit {
     /// In a provisional vault, the text a note held at its genesis, when this change is
     /// the one that leaves it.
     pub(crate) first_text: Option<Vec<u8>>,
+    /// The document session whose editor made the change, so it is not echoed back.
+    pub(crate) session: Option<crate::api::SessionId>,
 }
 
 /// Which tail rows a new base covers.
