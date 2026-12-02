@@ -35,10 +35,10 @@ Vault: `synthetic_vault(5_000, 42)` (index.md, [Budgets](index.md#budgets)). It 
   native half of the storage budgets, because what they measure is not built. Each is
   listed with its owner.
 - **Fixed in this row:**
-  - Ready after a reopen went from 50 s to 2.9 s. This is P1-15a's change, merged here.
+  - Ready after a reopen went from 50 s to about 3 s. This is P1-15a's change, merged here.
   - The file tree's first rows went from 21 to 27 s to 0.4 s.
-  - Collapsing a folder in a fully expanded tree went from 235 ms to under 10 ms.
-  - A quick switcher keystroke went from a p95 of 376 ms to 42 ms.
+  - Collapsing a folder in a fully expanded tree went from 235 ms to about 10 ms.
+  - A quick switcher keystroke went from a p95 of 376 ms to 33 to 54 ms.
   - The heap peak while reading an attachment went from 8.4 MB to 4.7 MB.
 
 ## Budgets from the design notes
@@ -50,7 +50,7 @@ the Linux build, on in-memory storage unless a row says otherwise.
 |---|---|---|---|---|
 | Build the index, 5,000 notes: web 3 s, native 1.5 s | [index.md L263](index.md#budgets) | 1.9 to 2.5 s | 1.29 to 1.38 s | met |
 | Index phase of a reopen: web 5 s | [index.md L264](index.md#budgets) | 2.6 to 2.9 s | | met |
-| Whole reopen to `Ready`: native 3 s (no web budget) | [index.md L265](index.md#budgets) | 3.4 s (`index_browser`); app 2.8 to 3.2 s | 2.06 to 2.10 s | met |
+| Whole reopen to `Ready`: native 3 s (no web budget) | [index.md L265](index.md#budgets) | 3.4 s (`index_browser`); app 2.8 to 3.6 s | 2.06 to 2.10 s | met |
 | One edit of a 20 KB note (parse, diff, write): web 8 ms, native 4 ms | [index.md L266](index.md#budgets) | 5.0 to 5.1 ms | 2.3 to 2.4 ms | met |
 | Open the stores: web 150 ms, native 50 ms | [storage.md L1131](storage.md#budgets) | first 45 to 74 ms; reopen p50 13 to 41, p95 36 to 50 ms | not built (P2-04) | met (web) |
 | Recursive `list`: web 30 ms, native 150 ms warm | [storage.md L1132](storage.md#budgets) | p50 10 to 11, p95 24 to 31 ms | not built (P2-04) | met (web; 31 ms in one run under load) |
@@ -85,23 +85,23 @@ second, where given, is before them on the same machine.
 | Measure | Now | Before this row |
 |---|---|---|
 | Reopen: first paint | 76 to 120 ms | 108 to 144 ms |
-| Reopen: the file tree's first rows | 383 to 555 ms | 21.4 to 27.5 s |
-| Reopen: the scan done | 0.98 to 1.1 s | 47 s |
-| Reopen: `Ready` (index built) | 2.8 to 3.2 s | 50 s |
+| Reopen: the file tree's first rows | 383 to 890 ms | 21.4 to 27.5 s |
+| Reopen: the scan done | 0.98 to 1.5 s | 47 s |
+| Reopen: `Ready` (index built) | 2.8 to 3.6 s | 50 s |
 | Memory after `Ready` | page JS heap 10 MB, Wasm memory 74 MB | the same |
 | Open a note (click to editor content) | first 387 to 454 ms (loads the editor's code), then 73 to 113 ms | |
 | Typing in the 20 KB note: key to the next frame | p50 13 to 16, p95 22 to 24 ms | |
 | Typing in the 20 KB note: key to `data-doc-sync=synced` | p50 17 to 19, p95 25 ms (one run p95 196 ms, a disk stall) | |
 | File tree: expand one folder | 56 to 83 ms | |
-| File tree: every folder expanded, after a reload | 59 rows in the DOM, first rows at 383 to 399 ms | 5,303 rows in the DOM |
-| File tree: scroll frame interval with every folder expanded | p95 18 to 19, max 28 to 31 ms | |
-| File tree: collapse a folder with every folder expanded | 4 to 9 ms | 235 ms |
+| File tree: every folder expanded, after a reload | 59 rows in the DOM, first rows at 345 to 399 ms | 5,303 rows in the DOM |
+| File tree: scroll frame interval with every folder expanded | p95 18 to 19, max 25 to 31 ms | |
+| File tree: collapse a folder with every folder expanded | 4 to 11 ms | 235 ms |
 | Quick switcher: open | 53 to 95 ms | 210 to 265 ms |
-| Quick switcher: a keystroke | p50 22 to 29, p95 33 to 42 ms | p50 145, p95 376 ms |
+| Quick switcher: a keystroke | p50 22 to 31, p95 33 to 54 ms | p50 145, p95 376 ms |
 | Search panel: Enter to results | 37 to 106 ms | |
-| Backlinks of `Hub.md` (200 links): click to shown | 87 to 113 ms | |
+| Backlinks of `Hub.md` (200 links): click to shown | 87 to 137 ms | |
 | Outline: a typed heading shown, from its first key | 120 to 252 ms | |
-| Rename `Hub.md` with 200 links rewritten | 316 to 422 ms | |
+| Rename `Hub.md` with 200 links rewritten | 316 to 442 ms | |
 | `createNote` at 5,000 notes | web p50 69 to 83, p95 77 to 134 ms; native 40 ms | |
 | Wasm module | 8.09 MB raw, 2.36 MB gzip, 1.54 MB brotli | |
 
@@ -126,13 +126,13 @@ second, where given, is before them on the same machine.
      scroller. Keyboard focus and "reveal" scroll to a row first, then focus it once it
      is rendered.
    - The tree is rebuilt only when the entries change, not on every expand.
-   - With every folder expanded, a collapse went from 235 ms to under 10 ms. The DOM went
+   - With every folder expanded, a collapse went from 235 ms to 4 to 11 ms. The DOM went
      from 5,303 rows to 59.
 4. **The quick switcher shows at most 100 rows, and the fuzzy matcher rejects early**
    (`apps/web/src/switcher/search.ts`, `QuickSwitcher.tsx`, `commands/fuzzy.ts`).
    - Before the dynamic-programming match, the matcher checks that the query's letters
      appear in order. Titles are sorted with one `Intl.Collator`.
-   - A keystroke went from a p95 of 376 ms to 42 ms.
+   - A keystroke went from a p95 of 376 ms to 33 to 54 ms.
 5. **`read_range` cuts its range in place and sizes its buffer once**
    (`crates/core/src/storage/sqlite/files.rs`).
    - Reading a 4 MB range used to hold two copies of the range, plus a buffer grown chunk
@@ -286,12 +286,12 @@ max rebuild stays above 6 ms there, lower the parse budget, which is 5 ms now.
   - Proposed: update the view incrementally from the change's own paths. Owner: P1-17, to
     open a row.
 - **The model lock during a rename with link rewriting.** Renaming `Hub.md` with 200 links
-  rewritten takes 316 to 422 ms. That is under a second, but other requests wait for that
+  rewritten takes 316 to 442 ms. That is under a second, but other requests wait for that
   long.
 
 ## Decisions this row was asked for
 
-- **Persist the index on the web?** (index.md) No, for now. `Ready` comes 2.8 to 3.2 s
+- **Persist the index on the web?** (index.md) No, for now. `Ready` comes 2.8 to 3.6 s
   after a reopen on this machine, with the index rebuilt. Look again when phones are
   measured (P5-09b).
 - **Path-to-id cache in `SqliteStorage`** (storage.md, decision 3). Not needed. The
