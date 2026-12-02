@@ -42,7 +42,7 @@ export function Sidebar({ side }: { side: SidebarSide }) {
 
   const body = !sb.collapsed && (
     <aside className="sidebar" aria-label={label} style={{ width: sb.width }}>
-      <h2 className={`sidebar-title${active?.id === "files" ? " sr-only" : ""}`}>{active?.title}</h2>
+      <h2 className={`sidebar-title${active?.id === "files" || active?.id === "projects" ? " sr-only" : ""}`}>{active?.title}</h2>
       <div className="sidebar-body">{active?.render()}</div>
     </aside>
   );
