@@ -3,7 +3,7 @@
 import type { Extension } from "@codemirror/state";
 import { livePreview, type LivePreviewOptions } from "./plugin.ts";
 import { registerRenderers } from "./registry.ts";
-import { defaultRenderers } from "./renderers/index.ts";
+import { defaultRenderers, rendererExtensions } from "./renderers/index.ts";
 import { inlineSyntaxExtensions } from "./renderers/extensions.ts";
 
 export { blockReveals, buildBlocks, buildInline, collectBlocks, type BlockItem } from "./build.ts";
@@ -37,5 +37,5 @@ export { LivePreviewWidget } from "./widget.ts";
 
 /** Live Preview with the renderers the editor ships. */
 export function livePreviewExtensions(options: LivePreviewOptions = {}): Extension {
-  return [livePreview(options), registerRenderers(...defaultRenderers), inlineSyntaxExtensions];
+  return [livePreview(options), registerRenderers(...defaultRenderers), inlineSyntaxExtensions, rendererExtensions];
 }
