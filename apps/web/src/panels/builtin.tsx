@@ -1,8 +1,13 @@
 import { FilesPanel, Placeholder } from "./PanelViews.tsx";
-import { registerPanel } from "./registry.tsx";
+import { PASTE_NOTE_PATH } from "../views/paths.ts";
+import { PastePanel } from "./PastePanel.tsx";
+import { PasteNoteView } from "../views/PasteNoteView.tsx";
+import { registerPanel, registerView } from "./registry.tsx";
 
 /** Register the placeholder panels. Later rows register their real panels the same way. */
 export function registerBuiltinPanels(): void {
+  registerView({ path: PASTE_NOTE_PATH, title: "Paste a note", render: () => <PasteNoteView /> });
+  registerPanel({ id: "paste", title: "Paste a note", icon: "P", side: "left", render: () => <PastePanel /> });
   registerPanel({ id: "files", title: "Files", icon: "F", side: "left", render: () => <FilesPanel /> });
   registerPanel({
     id: "search",

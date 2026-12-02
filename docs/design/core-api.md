@@ -1076,13 +1076,15 @@ No JS handle (`FileSystemHandle`, `File`, `Blob`, a stream) crosses W.
 ### Markdown metadata (P0-04)
 
 These are the types P0-04 built (`robsidian_core::markdown`, re-exported from `api`), as
-P0-05a exports them. The ranges are **UTF-8 byte offsets** into the parsed text with a
-1-based line, not the UTF-16 units this note planned; converting before the editor uses
-a range is open question 7 below.
+P0-05a exports them. The parser (`parse_note`) counts **UTF-8 byte offsets**, which is what
+a Rust slice needs. The ranges that cross are **UTF-16 code units** into the same text, as
+decision 10 says: the `parseMarkdown` and `metadata` replies are built with
+`NoteMetadata::to_utf16(source)`, which converts every `Span` in place once (P0-05b). The
+1-based `line` is the same in both.
 
 | Rust type | Serialized shape (TypeScript) | U | Crosses |
 |---|---|---|---|
-| `Span` | `{ start: number, end: number, line: number }` (UTF-8 bytes, end exclusive; 1-based line) | record | W T B U |
+| `Span` | `{ start: number, end: number, line: number }` (UTF-16 code units on the wire, UTF-8 bytes from `parse_note`; end exclusive; 1-based line) | record | W T B U |
 | `NoteMetadata` | `{ frontmatter: Frontmatter \| null, title: string \| null, aliases: string[], frontmatterTags: string[], tags: Tag[], links: Link[], embeds: Link[], propertyLinks: PropertyLink[], headings: Heading[], blockIds: BlockId[], callouts: Callout[], tasks: Task[] }` | record | W T B U |
 | `Frontmatter` | `{ span: Span, properties: { [key: string]: PropertyValue }, error: string \| null }`; `properties` in source order | record | W T B U |
 | `PropertyValue` | `null \| boolean \| number \| string \| PropertyValue[] \| { [key: string]: PropertyValue }` (untagged; dates stay strings) | enum | W T B U |
@@ -1282,7 +1284,7 @@ these points of this note. Each is applied above.
 | 4 | On a new epoch, `Subscribe` is resent | Failed with `leaderChanged` like the other per-epoch requests; the client says `Hello`, sends `OpenVault`, subscribes and reopens | A resent `Subscribe` would duplicate the client's own; the new core has no vault open |
 | 5 | The sketch's requests | Adds `ListVaults`, `CreateVault`, `DeleteVault` (were reserved), `ListFiles`, `ReadFileRange`, `WriteFileBegin`/`Chunk`/`Commit`/`Abort`, `modified` on `WriteFile` (storage.md); `UploadId`, `VaultSummary`, `FileList`, `ListedFile`, `EntryKind`; `notFound`/`upload` | storage.md asked for them |
 | 6 | `write_file(path, bytes, overwrite)` | Adds `modified: Option<Timestamp>` | `WriteFile` carries it |
-| 7 | The Markdown metadata table (UTF-16 `TextRange`, `Property`, `TaskItem`, tagged `PropertyValue`) | P0-04's types (`Span` in UTF-8 bytes, `Frontmatter`, untagged `PropertyValue`, `Task`, ...); `NoteMetadata` fields camelCase on the wire | P0-04 merged with them; the range unit is open question 7 |
+| 7 | The Markdown metadata table (UTF-16 `TextRange`, `Property`, `TaskItem`, tagged `PropertyValue`) | P0-04's types (`Span`, UTF-8 bytes from the parser and UTF-16 units on the wire since P0-05b, `Frontmatter`, untagged `PropertyValue`, `Task`, ...); `NoteMetadata` fields camelCase on the wire | P0-04 merged with them; the range unit is open question 7 |
 | 8 | TypeScript exported into `target/` | `apps/web/src/core/protocol.gen.ts`, checked for staleness | P0-05a picks the path |
 | 9 | Each request "maps to one `Vault` method" | Also: each request has a class (`local`, `read`, `write`, `session`) and a reply type in `Request::CATALOGUE` | The relay and the epoch rules need them; the TypeScript gets them as `REQUESTS` |
 | 10 | `Reply::NoteMetadata { value: NoteMetadata }` | `value: Box<NoteMetadata>` in Rust; the wire shape is unchanged | It is far larger than every other reply |
@@ -1303,10 +1305,10 @@ these points of this note. Each is applied above.
    leader. P4-05a decides.
 6. **Liveness of a follower.** The per-client Web Lock is an assumption that P0-05b must
    check in Chromium, Firefox and Safari (P0-S1 measured only Chromium).
-7. **Text ranges.** Decision 10 says UTF-16 code units; P0-04's `Span` is UTF-8 bytes.
-   Either `api` converts when it builds a `noteMetadata` reply, or the decision changes.
-   Settled before the editor uses a range (P1-05a, P1-06); see
-   [worker-protocol.md](worker-protocol.md#open-questions).
+7. **Text ranges.** Settled by P0-05b: decision 10 stands. `parse_note` counts UTF-8 bytes;
+   the dispatcher converts every `Span` to UTF-16 code units with
+   `NoteMetadata::to_utf16` when it builds a `noteMetadata` reply (and `Vault::metadata`
+   does the same when it lands). See [worker-protocol.md](worker-protocol.md#open-questions).
 8. **Maps on U.** Frontmatter properties cross as maps. A-02 decides whether `api`
    changes them to lists of key and value or `core-ffi` converts.
 

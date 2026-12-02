@@ -1,7 +1,9 @@
 # Worker protocol: messages between a UI and the core
 
 Row: P0-05a ([#6](https://github.com/radumarias/robsidian/issues/6)). Status: first
-version, built with its types, dispatcher skeleton and round-trip tests.
+version, built with its types, dispatcher skeleton and round-trip tests. P0-05b
+([#7](https://github.com/radumarias/robsidian/issues/7)) added `CoreWorker`, the web
+worker and client, and the UTF-16 ranges (see [Open questions](#open-questions)).
 
 This note specifies the typed messages a UI and `robsidian-core` exchange: the Web Worker
 uses them now, and the desktop and mobile editor bridge (boundary B) uses a subset later.
@@ -16,8 +18,11 @@ each change, and core-api.md lists them too under "Changes made by P0-05a".
 | Two-stage decoding and the dispatcher | `crates/core/src/protocol.rs` (`robsidian_core::protocol`) |
 | One sample of every message variant | `crates/core/src/protocol/samples.rs` (feature `test-util`) |
 | `JsValue` conversion with the fixed settings | `crates/core-wasm/src/codec.rs` |
+| `CoreWorker`, the `wasm-bindgen` class around the dispatcher (P0-05b) | `crates/core-wasm/src/worker.rs` |
+| The worker host, the module worker and the typed client (P0-05b) | `apps/web/src/core/host.ts`, `worker.ts`, `client.ts` |
+| Wasm build for the web | `apps/web/scripts/build-core.mjs` (`pnpm --filter web build:core`), output in `apps/web/src/core/pkg/` (gitignored) |
 | The generated TypeScript | `apps/web/src/core/protocol.gen.ts` |
-| Round-trip tests | `crates/core/src/protocol/tests.rs` (JSON), `crates/core-wasm/tests/round_trip.rs` (Wasm in Node) |
+| Round-trip tests | `crates/core/src/protocol/tests.rs` (JSON), `crates/core-wasm/tests/round_trip.rs` and `tests/worker.rs` (Wasm in Node) |
 
 ## Decisions in one list
 
@@ -208,7 +213,11 @@ type ControlMessage =
 ## Flows
 
 Names: the **UI** is a tab's page; its **worker** is that tab's dedicated worker, which
-runs the glue (P0-05b) and, on the leader, `CoreWorker` with the dispatcher.
+runs the glue (P0-05b) and, on the leader, `CoreWorker` with the dispatcher. P0-05b built
+the part every tab needs: one page, one dedicated worker that is its own leader, the
+handshake and the request flow (`apps/web/src/core/`). The locks, the tab channel, the
+follower relay and leader change below are not built yet; the client already says `hello`
+again on `epoch`.
 
 ### Start and handshake
 
@@ -450,8 +459,10 @@ The web app imports from `src/core/protocol.gen.ts`; nothing in it is written by
 
 `.cargo/config.toml` sets `wasm-bindgen-test-runner` as the runner for
 `wasm32-unknown-unknown`, so CI needs `wasm-bindgen-cli` at the pinned `wasm-bindgen`
-version. A test through real `postMessage` and `BroadcastChannel` between tabs belongs to
-P0-05b, which builds the glue they run in.
+version. P0-05b tests `CoreWorker` itself in Node (`crates/core-wasm/tests/worker.rs`), the worker
+host and the client with mocks (vitest), and the real Worker in Chromium
+(`apps/web/e2e/paste-note.mjs`). A test through `BroadcastChannel` between tabs belongs to
+the row that builds the lock and the relay.
 
 ## Changes to core-api.md
 
@@ -465,24 +476,28 @@ Applied in the same pull request.
 | 4 | On a new epoch, `Subscribe` is resent as it is | `subscribe` is class `session`: failed with `leaderChanged`, and the UI subscribes again as part of handling `epoch`, after `openVault` | A resent `subscribe` would make a second subscription next to the one the UI makes; the new core also has no vault open until `openVault` |
 | 5 | The request list of the sketch | Adds `listVaults`, `createVault`, `deleteVault` (reserved there), `listFiles`, `readFileRange`, `writeFileBegin`/`Chunk`/`Commit`/`Abort` and `modified` on `writeFile` (from storage.md); replies `vaultList`, `vaultSummary`, `fileList`, `upload`; types `UploadId`, `VaultSummary`, `FileList`, `ListedFile`, `EntryKind`; code `notFound`/`upload` | storage.md asked P0-05a to add them |
 | 6 | `Vault::write_file(path, bytes, overwrite)` | Adds `modified: Option<Timestamp>` | `writeFile` carries it |
-| 7 | The Markdown metadata table: `TextRange` in UTF-16, `Property`, `TaskItem`, a tagged `PropertyValue` | The types P0-04 built: `Span { start, end, line }` in UTF-8 bytes, `Frontmatter` with ordered `properties`, an untagged `PropertyValue`, `Task`, `LinkTarget`, `PropertyLink`, `Fold`; `NoteMetadata` fields now camelCase on the wire | P0-04 merged with this shape; this row only exports it. The UTF-16 rule is an open question below |
+| 7 | The Markdown metadata table: `TextRange` in UTF-16, `Property`, `TaskItem`, a tagged `PropertyValue` | The types P0-04 built: `Span { start, end, line }` in UTF-16 units on the wire (the parser counts UTF-8 bytes), `Frontmatter` with ordered `properties`, an untagged `PropertyValue`, `Task`, `LinkTarget`, `PropertyLink`, `Fold`; `NoteMetadata` fields now camelCase on the wire | P0-04 merged with this shape; this row only exports it. The UTF-16 rule was settled by P0-05b, below |
 | 8 | Generated TypeScript in `target/` | `apps/web/src/core/protocol.gen.ts`, checked for staleness | This row picks the path |
 | 9 | Each request "maps to one `Vault` method" | Also: a class and a reply type per request, in `Request::CATALOGUE` | The relay and the epoch rules need them; the TypeScript gets them as `REQUESTS` |
 | 10 | `Reply::NoteMetadata { value: NoteMetadata }` | `value: Box<NoteMetadata>` in Rust | It is far larger than every other reply; the wire shape is unchanged |
 
 ## Open questions
 
-1. **Text ranges.** core-api.md fixes UTF-16 code units for every range that crosses;
-   P0-04's `Span` is UTF-8 bytes plus a line number, and `parseMarkdown` and `metadata`
-   send it as it is. Before the editor uses a range (embeds and link decorations,
-   P1-05a/P1-06), either the api converts spans to UTF-16 when it builds the reply, as
-   core-api.md planned, or the note drops the rule. The owner or that row decides.
+1. **Text ranges. Settled by P0-05b: UTF-16 code units cross.** `parse_note` counts UTF-8
+   bytes (a Rust slice needs them, and the fixture snapshots pin them). `Dispatcher`
+   converts when it builds the `noteMetadata` reply: `NoteMetadata::to_utf16(source)`
+   rewrites every `Span` in place, once, and `line` is unchanged. A note with only ASCII
+   text is not touched. The `metadata` request does the same when `Vault::metadata`
+   lands. The editor can slice the text it holds with a range straight from the reply.
+   Tested natively (`markdown/tests.rs`, `protocol/tests.rs`), in Wasm
+   (`core-wasm/tests/worker.rs`) and in the browser (`apps/web/e2e/paste-note.mjs`).
 2. **Maps that cross.** core-api.md says no map crosses; frontmatter `properties` and the
    map form of `PropertyValue` do, as JS objects in source order. They work on W, T and B
    (JSON objects). UniFFI (A-02) needs them as lists of key and value; A-02 decides
    whether `api` changes the shape or `core-ffi` converts.
 3. **Wasm in followers.** Loading the core in a follower for `local` requests costs the
-   module's memory in that tab. P0-05b measures it; if it is too much, the follower can
+   module's memory in that tab. P0-05b built only the leader path (one UI, one core, no
+   locks or tab channel yet), so it has not measured it; if it is too much, the follower can
    forward `parseMarkdown` to the leader instead, with no change to the messages.
 4. **Copies on T.** Every follower receives every `deliver`. If many tabs and large reads
    make that costly, a later row can add a per-client channel; it would raise

@@ -4,13 +4,14 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
-    "dev": "vite",
-    "build": "tsc -b && vite build",
-    "typecheck": "tsc -b",
+    "build:core": "node scripts/build-core.mjs",
+    "dev": "node scripts/build-core.mjs && vite",
+    "build": "node scripts/build-core.mjs && tsc -b && vite build",
+    "typecheck": "node scripts/build-core.mjs --if-missing && tsc -b",
     "lint": "eslint .",
     "preview": "vite preview",
     "test": "vitest run",
-    "e2e": "node e2e/layout-persist.mjs"
+    "e2e": "pnpm build && node e2e/layout-persist.mjs && node e2e/paste-note.mjs"
   },
   "dependencies": {
     "react": "19.3.1",

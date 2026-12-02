@@ -228,9 +228,14 @@ impl Dispatcher {
     )]
     pub async fn dispatch(&self, request: Request) -> Result<Reply, CoreError> {
         match request {
-            Request::ParseMarkdown { text } => Ok(Reply::NoteMetadata {
-                value: Box::new(parse_note(&text)),
-            }),
+            Request::ParseMarkdown { text } => {
+                // Ranges cross as UTF-16 code units (core-api.md, decision 10).
+                let mut meta = parse_note(&text);
+                meta.to_utf16(&text);
+                Ok(Reply::NoteMetadata {
+                    value: Box::new(meta),
+                })
+            }
             _ => Err(Error::not_yet().into()),
         }
     }

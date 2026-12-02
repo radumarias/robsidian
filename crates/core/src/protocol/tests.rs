@@ -296,10 +296,12 @@ fn dispatch_parses_markdown_and_refuses_the_rest() {
         assert_eq!(got, id);
         match (request, outcome) {
             (Request::ParseMarkdown { text }, Outcome::Ok { value }) => {
+                let mut expected = parse_note(&text);
+                expected.to_utf16(&text);
                 assert_eq!(
                     value,
                     Reply::NoteMetadata {
-                        value: Box::new(parse_note(&text))
+                        value: Box::new(expected)
                     }
                 );
             }
@@ -333,4 +335,21 @@ fn the_sample_note_fills_every_part_of_the_metadata() {
     assert_ne!(meta.block_ids.len(), 0, "block_ids");
     assert_ne!(meta.callouts.len(), 0, "callouts");
     assert!(meta.tasks.len() >= 3);
+}
+
+#[test]
+fn parse_markdown_replies_with_utf16_ranges() {
+    let core = Dispatcher::new(samples::epoch());
+    let text = "😀 é #tag\n".to_owned();
+    let Ok(Reply::NoteMetadata { value }) =
+        block_on(core.dispatch(Request::ParseMarkdown { text: text.clone() }))
+    else {
+        panic!("expected metadata");
+    };
+    let units: Vec<u16> = text.encode_utf16().collect();
+    let span = value.tags[0].span;
+    assert_eq!(
+        String::from_utf16_lossy(&units[span.start..span.end]),
+        "#tag"
+    );
 }
