@@ -1,6 +1,6 @@
 # Temporary passkey lock for the web app (P1-18)
 
-Row: P1-18 ([#209](https://github.com/radumarias/robsidian/issues/209)). Status: design.
+Row: P1-18 ([#209](https://github.com/radumarias/robsidian/issues/209)). Status: built.
 
 A stopgap the owner asked for on 2026-12-02. A vault in the web app can be locked behind a
 passkey, with a 24-word recovery phrase as the second way in. It lives in the browser only.
@@ -8,65 +8,88 @@ P4-05a ([#76](https://github.com/radumarias/robsidian/issues/76)) and P4-05b
 ([#77](https://github.com/radumarias/robsidian/issues/77)) replace the inside of it with the
 key hierarchy of P4-01 (rencfs, X-Wing). The screens and the passkey stay.
 
-**Notes are not encrypted at rest by this lock.** They stay plaintext in the browser's
-private storage (OPFS) until Phase 4. The lock decides whether the app shows a vault. The
-lock screen, the setup screens and this note say so.
+**This lock is an access gate, not encryption.** The notes stay plaintext in the browser's
+private storage (OPFS) until Phase 4. The lock decides whether the app shows a vault, nothing
+more. The setup screens, the lock screen and the "Protect with a passkey" option say so.
 
 This is an owner-approved exception to the fixed decision that key wrapping is X-Wing: the
 vault key here is wrapped with AES-GCM from WebCrypto. No primitive is written by hand. Every
-operation is a WebCrypto call or `@scure/bip39`.
+operation is a WebCrypto call or `@scure/bip39` (2.4.0, pinned exactly).
 
 ## Threat model
 
 It protects against:
 
 - Someone who uses the same browser profile (a shared or unattended computer) and opens
-  Robsidian. The app shows no file tree, note, search result or export of a locked vault
-  until the passkey (with user verification) or the recovery phrase is given.
-- A copy of the lock record alone. The stored data holds only wrapped keys. Without the
-  authenticator's PRF secret or the phrase it unwraps nothing.
+  Robsidian through its UI. The app shows no file tree, note, search result, palette, quick
+  switcher or export of a locked vault until the passkey (with user verification) or the
+  recovery phrase is given.
+- A copy of the lock record alone. It holds only wrapped keys and public WebAuthn data.
+  Without the authenticator's PRF secret or the phrase it unwraps nothing.
 
 It does not protect against:
 
 - Anyone who can read the browser profile: DevTools on the origin, a browser extension with
   access to the site, malware, a copy of the disk. The notes are plaintext in OPFS.
-- Anyone who can write to the profile. Deleting the lock record from `localStorage` opens
+- Anyone who can write to the profile. One `localStorage.removeItem` of the lock record opens
   the vault without a lock, because nothing is encrypted yet. (The other side of this: a user
   who loses both the passkey and the phrase loses no notes today. From Phase 4 they would.)
 - Code served from the origin (a compromised deploy or a cross-site scripting bug) that reads
-  the phrase as it is typed or the vault key while unlocked.
+  the phrase as it is typed, or the vault key while unlocked.
+- The `?e2e` test hooks. `__robsidianCore` hands the core client to the page's console, and
+  with it `openVault` of a locked vault. That is inside the DevTools non-goal above.
 - Deleting a vault. The picker still deletes a locked vault after its confirmation; the lock
   is about reading.
 
+What the page shows or keeps in plaintext while a vault is locked:
+
+- The vault's name, on the lock screen and in the picker.
+- Older `localStorage` keys that are not per vault and hold note paths and titles:
+  `robsidian.switcher.recent.v1` (recent notes of the quick switcher), `robsidian.shell.v1`
+  (layout: open tabs and expanded folders), `robsidian.vault.bookmarks.json` (bookmarks) and
+  `robsidian.projects.v1` (projects). They are not rendered while locked. "Lock vault" closes
+  the vault's tabs, so they leave `robsidian.shell.v1` too; the rest stays until Phase 4
+  moves this state into the encrypted vault.
+
 ## What is stored
 
-One JSON record per locked vault, in `localStorage` under `robsidian.lock.<vaultId>`, through
-the app's `KeyValueStorage` (`src/storage/storage.ts`). The UI already keeps its per-vault
-state there, and the record must be readable before the vault is opened. Deleting a vault
-removes its record, as it does the other per-vault keys.
+One JSON record per locked vault, in `localStorage` under `robsidian.lock.<vaultId>`. It is
+read and written through its own accessor (`src/lock/store.ts`), not through the shell's
+`KeyValueStorage`, which swallows errors:
+
+- A read that throws, a record that does not parse, an unknown `version`, or any field of the
+  wrong type or length keeps the vault **locked** with "The lock data of this vault cannot be
+  read", never "no lock". This fail-closed rule covers damaged and unreadable records only.
+- A **missing** record means the vault has no lock, and it opens. That is by design (vaults
+  without a lock keep working unchanged), and it is why deleting the record removes the lock.
+- Setup writes the record, reads it back and compares the text before it reports success. A
+  failed or different write is shown, and the vault does not open as locked.
+- Deleting a vault removes its record.
 
 ```json
 {
   "version": 1,
-  "credentialId": "<base64url>",
+  "rpId": "robsidian-web.42dev.workers.dev",
+  "credentialId": "<base64url, 1 to 1023 bytes>",
   "prfSalt": "<base64url, 32 bytes>",
   "passkey": { "iv": "<base64url, 12 bytes>", "ct": "<base64url, 48 bytes>" },
   "phrase": { "iv": "<base64url, 12 bytes>", "ct": "<base64url, 48 bytes>" }
 }
 ```
 
-Never stored, anywhere: the vault key, the phrase, the PRF output, the derived wrapping keys.
-The unlocked vault key is held in memory by the tab, keyed by vault id, and dropped on "Lock
-vault", on closing the vault and on reload. A reload therefore locks the vault again. Nothing
-of it goes to `sessionStorage`.
+Parsing checks `version === 1`, a non-empty `rpId`, 12-byte IVs, 48-byte ciphertexts (32-byte
+key plus 16-byte tag) and a 32-byte salt. Anything else is damaged.
 
-A record with an unknown `version`, or one that does not parse, is not ignored: the vault
-stays locked and the lock screen says the lock data is damaged (fail closed in the app).
+Never stored, anywhere: the vault key, the phrase, the PRF output, the derived wrapping keys.
+The unlocked vault key is held in memory by the tab, keyed by vault id, and wiped (best effort)
+on "Lock vault", on closing the vault and on reload. A reload therefore locks the vault again.
+Nothing of it goes to `sessionStorage`.
 
 ## Keys and derivation
 
-All parameters below are fixed for version 1. Strings are UTF-8. `vaultId` is the core's id
-of the vault.
+All parameters below are fixed for version 1. Strings are UTF-8. `vaultId` is the core's id of
+the vault. **The vault id is immutable**: it is part of the AAD, so a vault whose id changed
+could no longer be unlocked by either path.
 
 | Item | Value |
 |---|---|
@@ -85,22 +108,33 @@ of the vault.
 The chain for each path:
 
 ```
-passkey:  PRF(credential, prfSalt) = 32 bytes  --HKDF(salt, info passkey)-->  KEK_p
-phrase:   mnemonicToEntropy(words, english) = 32 bytes  --HKDF(salt, info phrase)-->  KEK_r
+passkey:  PRF(credential, prfSalt) = exactly 32 bytes  --HKDF(salt, info passkey)-->  KEK_p
+phrase:   mnemonicToEntropy(normalised words, english) = 32 bytes  --HKDF(salt, info phrase)-->  KEK_r
 record.passkey = AES-GCM(KEK_p, iv_p, VK, aad passkey)
 record.phrase  = AES-GCM(KEK_r, iv_r, VK, aad phrase)
 ```
 
-The AAD binds each wrapped key to its vault and its path, so a record copied to another
-vault id does not unlock it. A failed AES-GCM tag check is the only signal of a wrong
-passkey or phrase; there is no separate check value.
+The AAD binds each wrapped key to its vault and its path, so a record copied to another vault
+id does not unlock it. A failed AES-GCM tag check is the only signal of a wrong passkey or
+phrase; there is no separate check value.
+
+A known-answer vector in `src/lock/lock.test.ts` (fixed PRF output, phrase entropy, vault key,
+IVs and vault id) pins the version 1 ciphertexts and the serialized record. Its expected values
+were computed independently with Node's `crypto` (`hkdfSync`, `aes-256-gcm`).
 
 **Entropy, not the BIP39 seed.** The phrase goes in as its 256 bits of entropy
 (`mnemonicToEntropy`), not as the PBKDF2-HMAC-SHA512 seed (`mnemonicToSeed`). The entropy is
 already 256 uniformly random bits, so 2048 rounds of PBKDF2 add no strength against guessing,
-only delay. `mnemonicToEntropy` checks the word list and the checksum, so a typo gets its
-own message ("these words are not a valid recovery phrase") before any key is tried. The
-seed is a wallet convention with an optional passphrase that this lock does not have.
+only delay. `mnemonicToEntropy` checks the word list and the checksum, so a typo gets its own
+message before any key is tried. The seed is a wallet convention with an optional passphrase
+that this lock does not have.
+
+**Normalising the phrase.** `@scure/bip39` applies NFKD and then splits on single spaces only:
+it does not trim, lower-case or collapse whitespace, and two spaces make an empty word (read
+from its source, 2.4.0). It also accepts 12 to 21 words. So the app normalises first (NFKD,
+lower case, any run of whitespace including newlines and tabs as one space, trimmed), requires
+exactly 24 words, and names the first word not on the list. An invalid phrase (count, spelling,
+checksum) and a valid phrase that does not unwrap get different messages.
 
 ### WebAuthn
 
@@ -109,8 +143,8 @@ Registration (`navigator.credentials.create`):
 | Field | Value |
 |---|---|
 | `rp` | `{ id: location.hostname, name: "Robsidian" }` |
-| `user.id` | 16 random bytes (a new user handle per vault, never stored by us) |
-| `user.name`, `user.displayName` | `Robsidian vault (created YYYY-MM-DD)` |
+| `user.id` | 16 random bytes (a new user handle per vault, not stored) |
+| `user.name`, `user.displayName` | `Robsidian vault (created YYYY-MM-DD HH:MM)` |
 | `challenge` | 32 random bytes |
 | `pubKeyCredParams` | Ed25519 (-8), ES256 (-7), RS256 (-257) |
 | `authenticatorSelection` | `residentKey: "preferred"`, `userVerification: "required"` |
@@ -119,99 +153,119 @@ Registration (`navigator.credentials.create`):
 
 The vault's name is not put in `user.name`: synced passkeys send it to the passkey provider
 (Google Password Manager, iCloud Keychain), and the name of a vault is the user's text. The
-date tells passkeys for several vaults apart.
+date and time tell passkeys for several vaults apart.
 
-If the extension results say `prf.enabled` is not `true`, the authenticator cannot give a PRF
-output and setup stops with that message. If `prf.results.first` came back with the
-registration (Chrome and authenticators with `hmac-secret-mc` do this), it is used.
-Otherwise setup asks the passkey once more with `navigator.credentials.get` to evaluate it
-(a second prompt on some platforms).
+If the registration's extension results say neither `prf.enabled === true` nor give a result,
+setup stops: "This browser or passkey does not support the PRF extension". After registration,
+setup **always** asks the passkey once more with `navigator.credentials.get` and requires an
+output of exactly 32 bytes. The vault key is wrapped with the registration's PRF output when
+there was one (Chrome and `hmac-secret-mc` authenticators give it), else with the `get` output,
+and the `get` output must unwrap `record.passkey` before anything is saved. A failed check
+stops setup with "The passkey gave a different secret when asked again"; the passkey just made
+is then left orphaned in the authenticator, where the user can delete it.
 
-Unlock (`navigator.credentials.get`): `rpId: location.hostname`, `allowCredentials` with the
-stored credential id, `userVerification: "required"`, a random challenge, and
+Unlock (`navigator.credentials.get`): `rpId` from the record, `allowCredentials` with the stored
+credential id, `userVerification: "required"`, a random challenge, and
 `extensions: { prf: { eval: { first: prfSalt } } }`.
 
-- User verification is required on both calls. CTAP2 `hmac-secret` gives a different secret
+- User verification is required on every call. CTAP2 `hmac-secret` gives a different secret
   with and without user verification, so the setting must not change between setup and unlock.
 - The assertion's signature is not checked: there is no server and no stored public key.
   What unlocks is the PRF output, which only the authenticator can compute. The challenge is
   random only because WebAuthn requires one.
-- The rp id is the page's hostname. A passkey made on the deployed site does not work on a
-  preview URL or on another domain; the recovery phrase does. P4-05a must keep the same rp id
-  to keep the passkey, so the production hostname should be settled before users lock vaults.
+- The rp id is stored in the record. If it is not the current hostname, the lock screen says
+  "This passkey belongs to <rpId>. Use the recovery phrase here." and offers only the phrase.
+
+**Where passkeys are offered.** A passkey works only at the hostname it was made for, and
+P4-05a can keep it only at the same one. So "Protect with a passkey" is shown only on the
+hostnames in `PASSKEY_HOSTS` (`src/lock/index.ts`, one constant): `localhost` and the
+production host `robsidian-web.42dev.workers.dev`. Preview hosts of pull requests
+(`pr-<n>-robsidian-web…`) and any other host get a one-line note instead ("offered on the main
+site only: a passkey works only on the web address it was made on"). `127.0.0.1` is not in the
+list because WebAuthn refuses an IP address as an rp id; local runs use `localhost`.
 
 ## The lock module
 
-Everything above lives in `apps/web/src/lock/`, behind a narrow interface that Phase 4 can
-swap:
+Everything above lives in `apps/web/src/lock/`, behind a narrow interface that Phase 4 can swap:
 
 ```ts
-// The secret a passkey gives: what `create` needs from registration.
-interface PasskeySecret { credentialId: Uint8Array; prfSalt: Uint8Array; prfOutput: Uint8Array }
-
-registerPasskey(vaultId: string, label: string): Promise<PasskeySecret>  // throws PrfUnsupportedError, CancelledError
+registerPasskey(label?: string): Promise<PasskeySecret>    // PrfUnsupportedError, PasskeyCancelledError
 create(vaultId: string, passkey: PasskeySecret): Promise<{ record: LockRecord; vaultKey: VaultKey; phrase: string[] }>
-unlockWithPasskey(vaultId: string, record: LockRecord): Promise<VaultKey>  // throws WrongSecretError, CancelledError, PrfUnsupportedError
-unlockWithPhrase(vaultId: string, record: LockRecord, words: string): Promise<VaultKey>  // throws InvalidPhraseError, WrongSecretError
+                                                           // PasskeyCheckError
+unlockWithPasskey(vaultId: string, record: LockRecord): Promise<VaultKey>
+                                                           // WrongSecretError, PasskeyCancelledError, RpMismatchError
+unlockWithPhrase(vaultId: string, record: LockRecord, words: string): Promise<VaultKey>
+                                                           // InvalidPhraseError, WrongSecretError
+createLockStore(): LockStore                               // read (LockDataError), write (LockWriteError), remove
 ```
 
-- `crypto.ts`: HKDF, wrap and unwrap, the phrase. It takes the PRF output as bytes, so unit
-  tests run it without WebAuthn.
-- `webauthn.ts`: the two `navigator.credentials` calls and the PRF checks above.
-- `store.ts`: read, write and remove the record through `KeyValueStorage`, and parse it.
-- `VaultKey` is an opaque wrapper around the 32 bytes. The session holds it in memory; nothing
-  in this row encrypts with it yet. It is zero-filled on lock (best effort in JavaScript).
+| File | Holds |
+|---|---|
+| `format.ts` | The record type, base64url, serialize, parse with every length check |
+| `crypto.ts` | HKDF, wrap, unwrap, `VaultKey` (in memory, `wipe()`, `fingerprint()`) |
+| `phrase.ts` | The phrase from entropy, normalising, `phraseEntropy` |
+| `webauthn.ts` | The two `navigator.credentials` calls, the PRF checks, the passkey label |
+| `store.ts` | The record in `localStorage`, errors not swallowed, write read back |
+| `index.ts` | The interface above, `PASSKEY_HOSTS`, the "not encryption" sentence |
 
-With `?e2e` in the URL (the existing test hook in `main.tsx`), the page also exposes
+Nothing in this row encrypts with `VaultKey`; it proves the unlock and is what Phase 4
+migrates from.
+
+**Test hook.** With `?e2e` in the URL (the existing hook in `main.tsx`), the page exposes
 `__robsidianLockFingerprint()`: the first 16 bytes of
-`SHA-256("robsidian/temp-lock/v1/fingerprint" || VK)` of the unlocked vault, in hex, so an
-end-to-end test can check that both paths unwrap the same key without the key leaving the
-page. Without the parameter nothing is exposed.
+`SHA-256("robsidian/temp-lock/v1/fingerprint" || VK)` of the open, unlocked vault, in hex, and
+`null` while no unlocked vault is open (locked, picker, unprotected vault). It never reads the
+lock record. It must be removed or reviewed again in P4-05a, once the key encrypts something.
 
 ## The flow in the UI
 
-The vault session (`src/vault/session.ts`) gains two phases:
+The vault session (`src/vault/session.ts`) has two more phases:
 
-- `locked { vaultId, name, problem? }`: shown instead of the shell. The core's `openVault` is
-  not called until the vault is unlocked, so no tree, note, search index or link data reaches
-  the page.
+- `locked { vaultId, name, record, problem? }`. The core's `openVault` is not called until the
+  vault is unlocked, so no tree, note, search index or link data reaches the page.
 - `protecting { vaultId, name }`: the setup screens after a protected vault is created.
 
-**Create.** The "Create your first vault" / "New vault" form gets a checkbox "Protect with a
-passkey", off by default (an unprotected vault is created exactly as today). With it on:
+In both, `App` renders the lock screens instead of the shell. The shell, the file tree, the
+editors, the command palette, the quick switcher and the window hotkey listener are not mounted,
+so their hotkeys do nothing.
+
+**Create.** The "Create your first vault" / "New vault" form has a checkbox "Protect with a
+passkey", off by default (an unprotected vault is created exactly as before), on the hosts
+above only. With it on:
 
 1. The core creates the vault. The phase becomes `protecting`; the vault is not opened yet.
-2. Screen "Protect with a passkey": a line that notes are not yet encrypted on this device,
-   and a button "Create passkey". It runs `registerPasskey`. If the browser or authenticator
-   has no PRF support, the screen says so ("This browser or passkey cannot protect a vault")
-   and offers "Try again" and "Continue without a lock". Cancelling the prompt offers the same.
-3. Screen "Your recovery phrase": the 24 words, numbered, shown once, with "Write these words
-   down. They are the only way in if the passkey is lost." and a checkbox "I saved it" that
-   enables "Continue".
-4. Screen "Check your recovery phrase": three random distinct positions ("Word 4", "Word 11",
-   "Word 19") to type in. Wrong words say which ones are wrong; "Show the phrase again" goes
-   back. Correct words store the record, keep the key in memory and open the vault.
+2. "Protect with a passkey": the not-encryption line, "Create passkey" and "Continue without
+   a lock". It runs `registerPasskey` and `create`. If the browser or the authenticator has no
+   PRF support, the prompt is cancelled, or the check fails, the screen says which and offers
+   "Try again" and "Continue without a lock".
+3. "Your recovery phrase": the 24 words, numbered, shown once. A checkbox "I saved it" enables
+   "Continue".
+4. "Check your recovery phrase": three random distinct positions ("Word 4", "Word 11", "Word
+   19"). Wrong words are named; "Show the phrase again" goes back. Correct words write the
+   record (read back and compared), keep the key in memory and open the vault.
 
 The record is stored only at step 4, so a vault never has a lock without a confirmed way back
-in. If the tab closes before that, the vault stays unprotected (an unused passkey is left in
-the authenticator; the user can delete it there).
+in. If the tab closes before that, the vault stays unprotected and the passkey is orphaned.
 
-**Open.** `open(vaultId)` (the picker, and the last vault at start) checks for a record. If
-there is one and the tab holds no key for the vault, the phase becomes `locked`. The picker
-shows "Locked" next to such a vault.
+**Open.** `open(vaultId)` (the picker, and the last vault at start) reads the record. With a
+record (or unreadable lock data) and no key in this tab, the phase becomes `locked`. The picker
+marks such vaults "Locked".
 
-**Lock screen.** "“<name>” is locked", the line that notes are not yet encrypted on this
-device, and:
+**Lock screen.** "“<name>” is locked", the not-encryption line, and:
 
-- "Unlock with passkey": `unlockWithPasskey`, then `open`.
-- "Use recovery phrase": a text area for the 24 words and "Unlock". Words are compared as
-  `@scure/bip39` normalises them (NFKD, lower case, single spaces); extra whitespace is
-  trimmed. An invalid phrase and a valid phrase for another vault get different messages.
+- "Unlock with passkey": `unlockWithPasskey`, then open. Disabled, with the message above, when
+  the record's rp id is another host.
+- "Use recovery phrase": a text area for the 24 words and "Unlock".
 - "Choose another vault": back to the picker.
 
-**Lock vault.** A command "Vault: Lock vault" in the command palette, shown while a locked-
-protected vault is open. It closes the vault as "Switch vault" does (open editors flush
-first), drops the key, and shows the lock screen.
+A failure (cancelled prompt, failed verification, no matching passkey, wrong or invalid phrase)
+is shown on the screen and the vault stays locked.
+
+**Lock vault.** "Vault: Lock vault" in the command palette, shown while a vault this tab
+unlocked is open. It closes the vault as "Switch vault" does (open editors flush first; the
+tree goes back to the sample, the editors' note source and the link host are reset), closes
+the vault's note tabs, clears the search panel's state and any open overlay, wipes the key,
+and shows the lock screen. "Switch vault" on such a vault does the same clearing.
 
 Not in this row: adding a lock to an existing vault, removing a lock, changing the passkey or
 the phrase. Each is a small follow-up if wanted before Phase 4.
@@ -219,56 +273,81 @@ the phrase. Each is a small follow-up if wanted before Phase 4.
 ## How Phase 4 replaces it
 
 P4-05a and P4-05b keep the screens, the session phases, the "Lock vault" command and the
-module interface, and replace `crypto.ts` and the record:
+module interface, and replace `crypto.ts`, `store.ts` and the record:
 
-- The passkey stays. The same credential id and the same `prfSalt` give the same PRF output,
-  which P4-05a feeds into the P4-01 key hierarchy (rencfs and X-Wing) instead of the HKDF and
-  AES-GCM above. The rp id must not change in between.
-- Whether the 24-word phrase carries over is for P4-01 to decide. Its 256 bits of entropy can
-  be the input of the new recovery path; otherwise the user is shown a new phrase once.
-- Migration: on the first unlock after the upgrade, the version 1 record is unwrapped as
+- **The passkey stays only under these conditions.** The same PRF output comes back only
+  through the WebAuthn PRF extension, at the same rp id, with the same credential and the same
+  `prfSalt`, with user verification. The client does not pass `prfSalt` to the authenticator
+  as is: it sends `SHA-256("WebAuthn PRF" || 0x00 || prfSalt)` to CTAP2 `hmac-secret`. A
+  native client (desktop or mobile) that talks to the authenticator itself must reproduce that
+  hashing, and must use the same rp id, to get the same secret. A device-bound passkey (a
+  security key or a platform authenticator without sync) does not roam: on another device only
+  the recovery phrase works.
+- **A new derivation label.** P4-05a must derive its keys from the PRF output with a new HKDF
+  `info` label of its own, never use the raw output, and never reuse the version 1 labels.
+- **The phrase.** Whether the 24-word phrase carries over is for P4-01 to decide. Its 256 bits
+  of entropy can be the input of the new recovery path. P4-01 should weigh that in version 1
+  the phrase was shown in, and typed into, a page whose notes were not encrypted and which had
+  no protection against the risks listed under "does not protect against"; showing a new
+  phrase once may be the better choice.
+- **Migration.** On the first unlock after the upgrade, the version 1 record is unwrapped as
   today, the new hierarchy is enrolled from the same secrets, the notes are encrypted at rest
-  for the first time, and the version 1 record is deleted. Nothing was encrypted under `VK`,
-  so `VK` itself is dropped. The record's `version` field is what tells the two apart.
-- The "not yet encrypted" lines come out of the UI and this note then.
+  for the first time, and the version 1 record is deleted. Nothing was encrypted under `VK`, so
+  `VK` itself is dropped. The record's `version` field is what tells the two apart.
+- The not-encryption lines, the fingerprint hook and the plaintext `localStorage` keys listed
+  in the threat model are dealt with then.
 
-## Test plan
+## Tests
 
-Unit tests (vitest, `src/lock/lock.test.ts`, WebCrypto from Node):
+Unit tests (vitest; `src/lock/lock.test.ts` runs in Node for its WebCrypto):
 
-- `create`, then `unlockWithPasskey` with the same PRF output and `unlockWithPhrase` with the
-  phrase, give the same vault key (WebAuthn replaced by a fake that returns fixed PRF bytes).
-- A wrong phrase that is a valid BIP39 phrase fails with `WrongSecretError`; a misspelt word
-  or a bad checksum fails with `InvalidPhraseError`; a different PRF output fails with
-  `WrongSecretError`.
-- A record does not unlock under another vault id (AAD).
-- The phrase has 24 words from the English list; the stored JSON contains neither the key
-  bytes nor any word of the phrase.
-- A record with another version or a damaged field does not parse.
+- `create`, then `unlockWithPrfOutput` (the passkey path without WebAuthn) and
+  `unlockWithPhrase`, return keys equal byte for byte to the `vaultKey` from `create`.
+- The known-answer vector above: ciphertexts, phrase, serialized record, and unlock from it.
+- The stored JSON has exactly the six fields and contains no key, PRF output or phrase entropy.
+- A wrong PRF output, a valid phrase of another vault, and the right phrase under another vault
+  id fail with `WrongSecretError`. Swapped words (checksum), a misspelt word, 23 words, an empty
+  phrase and a valid 12-word phrase fail with `InvalidPhraseError`.
+- A phrase in capitals, with extra spaces, tabs and newlines, unlocks.
+- A passkey whose second output differs fails with `PasskeyCheckError`.
+- Records of another version, with a wrong length of any field, bad base64url or a missing
+  field do not parse.
+- The store: read of a missing, a good and a damaged record; a throwing read gives
+  `LockDataError`; a throwing write and a write that does not read back give `LockWriteError`.
+- `PASSKEY_HOSTS`, the passkey label, fingerprints and `wipe`.
 
-Session tests (`src/vault/session.test.ts`): opening a vault with a record and no key goes to
-`locked` without calling `openVault`; after unlock it opens; "Lock vault" closes it and goes
-back to `locked`; deleting the vault removes its record; vaults without a record open as
-before.
+Session tests (`src/vault/session.test.ts`): a vault with a record opens to `locked` without
+`openVault`, and the fingerprint is `null`; unreadable lock data keeps it locked; after unlock
+it opens; "Lock vault" closes it, closes its note tabs (a single file from disk stays), calls
+`onLock`, wipes the key and goes back to `locked`, and a reopen is locked again; closing wipes
+the key and deleting removes the record; a protected create goes to `protecting`; a vault
+without a record opens as before and "Lock vault" does nothing there. The palette test runs
+"Vault: Lock vault" with the other commands.
 
-End-to-end (`apps/web/e2e/passkey-lock.mjs`, in the `pnpm e2e` chain before `perf-5000`),
+End-to-end (`apps/web/e2e/passkey-lock.mjs`, in the `pnpm e2e` chain before `perf-5000`):
 Chromium with a CDP virtual authenticator (`WebAuthn.enable`,
 `WebAuthn.addVirtualAuthenticator` with `ctap2`, `internal` transport, `hasResidentKey`,
-`hasUserVerification`, `isUserVerified`, `hasPrf: true`):
+`hasUserVerification`, `isUserVerified`, `hasPrf: true`). It runs against a local
+`vite preview` on `http://localhost:4460/`, or against `BASE_URL` (the deployed site; the
+script fails if the host does not offer passkeys).
 
-1. Create a vault with "Protect with a passkey", read the 24 words from the screen, pass the
-   three-word check, write a note.
-2. Reload: the lock screen shows, and no file tree or editor is in the page.
-3. "Unlock with passkey": the vault and the note show. Record the key fingerprint.
-4. Reload, "Use recovery phrase" with the captured words: the vault opens with the same
-   fingerprint.
-5. Reload, a valid but different phrase and a misspelt phrase are refused with their
+1. Create a protected vault: read the 24 words from the screen, a wrong word in the check is
+   refused, then the check passes. Record the key fingerprint before any reload. Write a note.
+2. "Vault: Lock vault" from the palette, no reload: the lock screen, no tree or editor, the
+   fingerprint is `null`, the note's title and body are not in the page text, and Ctrl+O and
+   Ctrl+P open no switcher or palette.
+3. Reload: still locked. "Unlock with passkey": the note is back, same fingerprint.
+4. Reload: a valid phrase of another vault and a misspelt phrase are refused with their
    messages, and the vault stays locked.
-6. "Vault: Lock vault" from the command palette shows the lock screen.
+5. The captured phrase in capitals over two lines unlocks: same fingerprint.
+6. Reload with the authenticator's user verification off (a cancelled prompt): refused, locked.
+7. A fresh virtual authenticator without the vault's credential: refused, locked.
+8. A second protected vault: a different fingerprint. The picker shows the first as "Locked".
 
-`vault.mjs` and `journey.mjs` (and the rest of the chain) run unchanged: the checkbox is off
-by default.
+`vault.mjs`, `journey.mjs` and the rest of the chain run unchanged: the checkbox is off by
+default.
 
-Not verified by these tests: Safari (PRF with iCloud Keychain passkeys from Safari 18),
-Firefox, Android, Windows Hello and hardware keys. Chrome's virtual authenticator is the
-only authenticator in CI. The row's "Done when" names Chrome.
+Not verified: Safari (PRF with iCloud Keychain passkeys from Safari 18), Firefox, Android,
+Windows Hello and hardware keys. Chrome's virtual authenticator is the only authenticator the
+tests use; the row's "Done when" names Chrome. Whether a run against the deployed site passes
+is known only once the row is deployed and the script is run with `BASE_URL` set to it.

@@ -1192,3 +1192,50 @@ input {
   font-size: 0.9em;
   color: var(--text-muted, inherit);
 }
+/* Temporary lock (P1-18) */
+.vault-check {
+  display: block;
+  margin: 8px 0;
+}
+.vault-locked {
+  color: var(--text-muted);
+  font-weight: 400;
+  font-size: 0.85em;
+}
+.lock-back {
+  margin-top: 14px;
+}
+.lock-phrase textarea {
+  box-sizing: border-box;
+  width: 100%;
+  margin-bottom: 8px;
+  padding: 6px 8px;
+  background: var(--bg-secondary);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font: inherit;
+}
+.recovery-phrase {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+  gap: 4px 12px;
+  margin: 8px 0 12px;
+  padding: 0;
+  list-style: none;
+  font-family: var(--font-mono, monospace);
+}
+.recovery-n {
+  display: inline-block;
+  min-width: 1.6em;
+  color: var(--text-muted);
+  text-align: right;
+}
+.recovery-check {
+  align-items: center;
+  margin-bottom: 6px;
+}
+.recovery-check label {
+  min-width: 5em;
+  margin: 0;
+}

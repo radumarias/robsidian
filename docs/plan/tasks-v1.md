@@ -76,6 +76,7 @@ with the CRDT under the editor from the first day.
 | [P1-16a](https://github.com/radumarias/robsidian/issues/45) | End-to-end tests with Playwright: create, edit, link, rename, search | Sonnet | medium | - | P1-12 | The suite runs in CI |
 | [P1-16b](https://github.com/radumarias/robsidian/issues/46) | Performance pass on a 5,000-note vault | Opus | high | - | P1-16a | Budgets in the design notes are met, or each miss is listed |
 | [P1-17](https://github.com/radumarias/robsidian/issues/47) | Gate: check every row's result, write the bug list, update the plan | Opus | high | - | all of P1 | The owner passes the gate |
+| [P1-18](https://github.com/radumarias/robsidian/issues/209) | Temporary passkey and recovery-phrase lock for the web app, browser only (WebAuthn PRF and a 24-word phrase wrap a random vault key with WebCrypto); notes stay unencrypted at rest until Phase 4, whose P4-05a and P4-05b replace its insides | Opus | high | advise | P0-06 | On the deployed site, a vault created in Chrome with a passkey opens only after the passkey or the recovery phrase, and both unwrap the same vault key (checked by an e2e test with a virtual authenticator) |
 
 ## Phase 2: desktop v0 (4 to 6 weeks)
 

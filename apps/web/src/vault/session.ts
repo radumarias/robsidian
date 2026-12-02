@@ -10,6 +10,7 @@ import type { TreeEntry } from "../filetree/model.ts";
 import type { VaultTreeSource } from "../filetree/source.ts";
 import { listPanes, type LayoutAction, type LayoutState } from "../layout/model.ts";
 import { isSingleFilePath } from "../singlefile/files.ts";
+import type { LockRecord } from "../lock/format.ts";
 import type { KeyValueStorage } from "../storage/storage.ts";
 
 /** The `localStorage` key of the vault to reopen on the next start. */
@@ -25,6 +26,14 @@ export type VaultPhase =
   | { phase: "open"; info: VaultInfo }
   /** Another tab has the vault open. Followers (forwarding to that tab) are a later row. */
   | { phase: "elsewhere"; vaultId: string; name: string }
+  /**
+   * The vault has a lock (P1-18) and this tab holds no key for it. The core's `openVault` has
+   * not been called, so nothing of the vault is in the page. `record` is `null` with a `problem`
+   * when the lock data cannot be read: the vault stays locked.
+   */
+  | { phase: "locked"; vaultId: string; name: string; record: LockRecord | null; problem?: string }
+  /** A vault just created with "Protect with a passkey": the setup screens, before it opens. */
+  | { phase: "protecting"; vaultId: string; name: string }
   | { phase: "failed"; vaultId: string | null; message: string; storageUnsupported?: boolean };
 
 export interface VaultSessionState {
@@ -33,6 +42,16 @@ export interface VaultSessionState {
   vaults: VaultSummary[];
   /** A problem with a picker action, for the picker to show. */
   notice: string | null;
+  /** Vaults with a lock record (or unreadable lock data), for the picker's "Locked" label. */
+  lockedIds: string[];
+  /** The open vault is a locked one this tab unlocked: "Lock vault" applies. */
+  unlocked: boolean;
+}
+
+/** An unlocked vault key, as the session keeps it: in memory, wiped when the vault locks. */
+export interface HeldKey {
+  wipe(): void;
+  fingerprint(): Promise<string>;
 }
 
 export interface VaultSessionDeps {
@@ -46,6 +65,10 @@ export interface VaultSessionDeps {
   shell: { getState(): { layout: LayoutState; dispatch(action: LayoutAction): void } };
   /** `navigator.storage.persist()`, asked when a vault is created. */
   persist?: () => void;
+  /** The lock records (P1-18). `read` throws when the lock data is unreadable or damaged. */
+  lock?: { read(vaultId: string): LockRecord | null; remove(vaultId: string): void };
+  /** Clears page state that came from the vault (search results, overlays) when it locks. */
+  onLock?: () => void;
 }
 
 const message = (e: unknown): string => (e instanceof Error ? e.message : String(e));
@@ -60,6 +83,8 @@ export const STORAGE_UNSUPPORTED =
   "This browser cannot keep a vault here. Robsidian stores vaults in the browser's private file storage and needs fast access to it from a background worker, which this browser or window does not allow (private windows often do not). Open Robsidian in a normal window of a current browser.";
 const isCode = (e: unknown, code: string) => e instanceof CoreRequestError && e.code === code;
 
+export const LOCK_UNREADABLE = "The lock data of this vault cannot be read, so it stays locked.";
+
 /**
  * Opens, closes, creates and deletes vaults through the core, and points the file tree and the
  * editor's document factory at the open one.
@@ -67,12 +92,31 @@ const isCode = (e: unknown, code: string) => e instanceof CoreRequestError && e.
 export function createVaultSession(deps: VaultSessionDeps) {
   const { storage, tree, sample, shell } = deps;
   const client = () => deps.client();
-  const use = create<VaultSessionState>()(() => ({ phase: { phase: "picking" }, vaults: [], notice: null }));
+  const use = create<VaultSessionState>()(() => ({ phase: { phase: "picking" }, vaults: [], notice: null, lockedIds: [], unlocked: false }));
   const set = use.setState;
   let sub: SubscriptionId | null = null;
   let previousFactory: DocumentSourceFactory | null = null;
   /** The note sessions of this vault's open editors, closed (and flushed) before the vault. */
   const notes = new Set<NoteSession>();
+  /** Keys of locked vaults this tab unlocked. Memory only: a reload locks them again. */
+  const keys = new Map<string, HeldKey>();
+
+  /** The vault's lock record: `null` for none, a problem when it cannot be read. */
+  const readLock = (vaultId: string): { record: LockRecord | null; problem?: string } => {
+    try {
+      return { record: deps.lock?.read(vaultId) ?? null };
+    } catch (e) {
+      return { record: null, problem: `${LOCK_UNREADABLE} (${message(e)})` };
+    }
+  };
+  const isLocked = (vaultId: string) => {
+    const l = readLock(vaultId);
+    return l.record !== null || l.problem !== undefined;
+  };
+  const forgetKey = (vaultId: string) => {
+    keys.get(vaultId)?.wipe();
+    keys.delete(vaultId);
+  };
 
   const vaultName = (vaultId: string) => use.getState().vaults.find((v) => v.vaultId === vaultId)?.name ?? "This vault";
 
@@ -121,6 +165,36 @@ export function createVaultSession(deps: VaultSessionDeps) {
       }),
     );
 
+  /**
+   * Closes the core's vault after open editors flush, and points the tree, the editors and the
+   * links back away from it. For a vault this tab unlocked, also closes its tabs, clears
+   * vault-derived page state and wipes the key, so nothing of it stays in the page.
+   */
+  const teardown = async (vaultId: string | null) => {
+    // Edits still on their way reach the vault before it closes.
+    await Promise.all([...notes].map((n) => n.close()));
+    notes.clear();
+    setLinkHost(null);
+    if (previousFactory) {
+      setDocumentSourceFactory(previousFactory);
+      previousFactory = null;
+    }
+    await tree.setTarget(sample);
+    try {
+      if (sub !== null) await client().request<"unsubscribe">({ type: "unsubscribe", sub });
+      await client().request<"closeVault">({ type: "closeVault" });
+    } catch (e) {
+      set({ notice: `The vault did not close cleanly: ${message(e)}` });
+    }
+    sub = null;
+    if (vaultId !== null && keys.has(vaultId)) {
+      const { layout, dispatch } = shell.getState();
+      for (const pane of listPanes(layout.root)) for (const t of pane.tabs) if (!isSingleFilePath(t.path)) dispatch({ type: "closePath", path: t.path });
+      deps.onLock?.();
+      forgetKey(vaultId);
+    }
+  };
+
   const api = {
     use,
 
@@ -140,24 +214,33 @@ export function createVaultSession(deps: VaultSessionDeps) {
     async refresh(): Promise<void> {
       try {
         const vaults = (await client().request<"listVaults">({ type: "listVaults" })).value;
-        set({ vaults });
+        set({ vaults, lockedIds: vaults.filter((v) => isLocked(v.vaultId)).map((v) => v.vaultId) });
       } catch (e) {
         set({ notice: `Could not read the vault list: ${message(e)}` });
       }
     },
 
-    async create(name: string): Promise<void> {
+    /** Creates a vault and opens it, or with `protect` shows the passkey setup first. */
+    async create(name: string, options: { protect?: boolean } = {}): Promise<void> {
       try {
         const created = (await client().request<"createVault">({ type: "createVault", name })).value;
         deps.persist?.();
         set((s) => ({ vaults: [created, ...s.vaults.filter((v) => v.vaultId !== created.vaultId)], notice: null }));
-        await api.open(created.vaultId);
+        if (options.protect) set({ phase: { phase: "protecting", vaultId: created.vaultId, name: created.name || name } });
+        else await api.open(created.vaultId);
       } catch (e) {
         set({ notice: isCode(e, "capability") ? STORAGE_UNSUPPORTED : `Could not create the vault: ${message(e)}` });
       }
     },
 
     async open(vaultId: string): Promise<void> {
+      if (!keys.has(vaultId)) {
+        const lock = readLock(vaultId);
+        if (lock.record || lock.problem) {
+          set({ phase: { phase: "locked", vaultId, name: vaultName(vaultId), ...lock }, notice: null });
+          return;
+        }
+      }
       set({ phase: { phase: "opening", vaultId }, notice: null });
       let info: VaultInfo;
       try {
@@ -186,29 +269,42 @@ export function createVaultSession(deps: VaultSessionDeps) {
       installLinkHost();
       const entries = await tree.setTarget(new CoreTreeSource(client()));
       closeMissingTabs(entries);
-      set({ phase: { phase: "open", info } });
+      set({ phase: { phase: "open", info }, unlocked: keys.has(vaultId) });
     },
 
-    /** Closes the open vault and goes back to the picker. */
+    /** The lock screen or the setup unwrapped the vault key: keep it in memory and open. */
+    async unlock(vaultId: string, key: HeldKey): Promise<void> {
+      forgetKey(vaultId);
+      keys.set(vaultId, key);
+      set((s) => ({ lockedIds: s.lockedIds.includes(vaultId) ? s.lockedIds : [...s.lockedIds, vaultId] }));
+      await api.open(vaultId);
+    },
+
+    /** The open vault's key fingerprint, or `null` when no unlocked vault is open (e2e hook). */
+    async fingerprint(): Promise<string | null> {
+      const p = use.getState().phase;
+      const key = p.phase === "open" ? keys.get(p.info.vaultId) : undefined;
+      return key ? key.fingerprint() : null;
+    },
+
+    /**
+     * "Lock vault": closes the vault as "Switch vault" does, clears what the page holds of it
+     * (tabs, tree, link host, search, overlays), drops the key and shows the lock screen.
+     */
+    async lock(): Promise<void> {
+      const p = use.getState().phase;
+      if (p.phase !== "open" || !keys.has(p.info.vaultId)) return;
+      const { vaultId, name } = p.info;
+      await teardown(vaultId);
+      set({ phase: { phase: "locked", vaultId, name: name || vaultName(vaultId), ...readLock(vaultId) }, unlocked: false });
+    },
+
+    /** Closes the open vault and goes back to the picker. A locked vault is locked again. */
     async close(): Promise<void> {
-      // Edits still on their way reach the vault before it closes.
-      await Promise.all([...notes].map((n) => n.close()));
-      notes.clear();
-      setLinkHost(null);
-      if (previousFactory) {
-        setDocumentSourceFactory(previousFactory);
-        previousFactory = null;
-      }
-      await tree.setTarget(sample);
-      try {
-        if (sub !== null) await client().request<"unsubscribe">({ type: "unsubscribe", sub });
-        await client().request<"closeVault">({ type: "closeVault" });
-      } catch (e) {
-        set({ notice: `The vault did not close cleanly: ${message(e)}` });
-      }
-      sub = null;
+      const p = use.getState().phase;
+      await teardown(p.phase === "open" ? p.info.vaultId : null);
       storage.removeItem(LAST_VAULT_KEY);
-      set({ phase: { phase: "picking" } });
+      set({ phase: { phase: "picking" }, unlocked: false });
       await api.refresh();
     },
 
@@ -217,6 +313,8 @@ export function createVaultSession(deps: VaultSessionDeps) {
       try {
         await client().request<"deleteVault">({ type: "deleteVault", vaultId });
         if (storage.getItem(LAST_VAULT_KEY) === vaultId) storage.removeItem(LAST_VAULT_KEY);
+        deps.lock?.remove(vaultId);
+        forgetKey(vaultId);
         set((s) => ({ vaults: s.vaults.filter((v) => v.vaultId !== vaultId), notice: null }));
       } catch (e) {
         set({ notice: isCode(e, "vaultInUse") ? "That vault is open in another tab. Close it there first." : `Could not delete the vault: ${message(e)}` });
