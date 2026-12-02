@@ -1,0 +1,109 @@
+---
+source: crates/core/tests/markdown_fixture.rs
+input_file: fixtures/vaults/sample/Projects/Website Redesign.md
+---
+{
+  "frontmatter": {
+    "span": {"start": 0, "end": 87, "line": 1},
+    "properties": {
+      "aliases": ["Redesign", "Site refresh"],
+      "tags": ["project", "design"],
+      "status": "planning"
+    },
+    "error": null
+  },
+  "title": null,
+  "aliases": ["Redesign", "Site refresh"],
+  "frontmatter_tags": ["project", "design"],
+  "tags": [
+    {
+      "name": "design/draft",
+      "span": {"start": 245, "end": 258, "line": 14}
+    }
+  ],
+  "links": [
+    {
+      "kind": "wiki",
+      "target": {"path": "Grace Hopper", "heading": null, "block": null},
+      "alias": null,
+      "span": {"start": 139, "end": 155, "line": 10}
+    },
+    {
+      "kind": "wiki",
+      "target": {"path": "Grace Hopper", "heading": null, "block": null},
+      "alias": "Grace",
+      "span": {"start": 219, "end": 242, "line": 14}
+    },
+    {
+      "kind": "wiki",
+      "target": {"path": "Ada Lovelace", "heading": null, "block": null},
+      "alias": null,
+      "span": {"start": 273, "end": 289, "line": 15}
+    },
+    {
+      "kind": "wiki",
+      "target": {"path": "Inbox", "heading": "Inbox", "block": null},
+      "alias": null,
+      "span": {"start": 314, "end": 329, "line": 16}
+    },
+    {
+      "kind": "wiki",
+      "target": {"path": "Robsidian Roadmap", "heading": null, "block": null},
+      "alias": null,
+      "span": {"start": 506, "end": 527, "line": 22}
+    },
+    {
+      "kind": "markdown",
+      "target": {"path": "Attachments/whitepaper.pdf", "heading": null, "block": null},
+      "alias": "moodboard",
+      "span": {"start": 540, "end": 579, "line": 24}
+    },
+    {
+      "kind": "markdown",
+      "target": {"path": "Reference/Markdown Syntax Tour.md", "heading": "Headings", "block": null},
+      "alias": "style guide",
+      "span": {"start": 588, "end": 649, "line": 24}
+    }
+  ],
+  "embeds": [
+    {
+      "kind": "wiki",
+      "target": {"path": "pixel.png", "heading": null, "block": null},
+      "alias": null,
+      "span": {"start": 360, "end": 374, "line": 18}
+    }
+  ],
+  "property_links": [],
+  "headings": [
+    {
+      "level": 1,
+      "text": "Website Redesign",
+      "span": {"start": 88, "end": 106, "line": 8}
+    }
+  ],
+  "block_ids": [],
+  "callouts": [],
+  "tasks": [
+    {
+      "status": " ",
+      "checked": false,
+      "text": "Collect brand assets ![[pixel.png]]",
+      "depth": 0,
+      "span": {"start": 333, "end": 374, "line": 18}
+    },
+    {
+      "status": " ",
+      "checked": false,
+      "text": "Draft the home page copy 🔁 every week on Monday 📅 2026-12-07",
+      "depth": 0,
+      "span": {"start": 375, "end": 447, "line": 19}
+    },
+    {
+      "status": "-",
+      "checked": true,
+      "text": "Rebuild the blog engine ❌ 2026-11-30",
+      "depth": 0,
+      "span": {"start": 448, "end": 492, "line": 20}
+    }
+  ]
+}

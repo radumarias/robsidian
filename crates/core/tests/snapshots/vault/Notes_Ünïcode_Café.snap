@@ -1,0 +1,63 @@
+---
+source: crates/core/tests/markdown_fixture.rs
+input_file: fixtures/vaults/sample/Notes/Ünïcode Café.md
+---
+{
+  "frontmatter": {
+    "span": {"start": 0, "end": 99, "line": 1},
+    "properties": {
+      "title": "Ünïcode Café",
+      "aliases": ["Café", "Crème brûlée"],
+      "tags": ["café", "food/dessert"]
+    },
+    "error": null
+  },
+  "title": "Ünïcode Café",
+  "aliases": ["Café", "Crème brûlée"],
+  "frontmatter_tags": ["café", "food/dessert"],
+  "tags": [
+    {
+      "name": "🚀",
+      "span": {"start": 193, "end": 198, "line": 10}
+    },
+    {
+      "name": "launch-🎉",
+      "span": {"start": 203, "end": 215, "line": 10}
+    }
+  ],
+  "links": [
+    {
+      "kind": "wiki",
+      "target": {"path": "日本語のノート", "heading": null, "block": null},
+      "alias": "日本語",
+      "span": {"start": 222, "end": 257, "line": 12}
+    }
+  ],
+  "embeds": [
+    {
+      "kind": "wiki",
+      "target": {"path": "pixel.png", "heading": null, "block": null},
+      "alias": "2x2",
+      "span": {"start": 262, "end": 280, "line": 12}
+    }
+  ],
+  "property_links": [],
+  "headings": [
+    {
+      "level": 1,
+      "text": "Ünïcode Café ☕",
+      "span": {"start": 100, "end": 121, "line": 8}
+    }
+  ],
+  "block_ids": [],
+  "callouts": [],
+  "tasks": [
+    {
+      "status": " ",
+      "checked": false,
+      "text": "Order a café au lait ⏳ 2026-12-05",
+      "depth": 0,
+      "span": {"start": 283, "end": 325, "line": 14}
+    }
+  ]
+}

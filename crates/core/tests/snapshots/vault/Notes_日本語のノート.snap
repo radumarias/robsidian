@@ -1,0 +1,69 @@
+---
+source: crates/core/tests/markdown_fixture.rs
+input_file: fixtures/vaults/sample/Notes/日本語のノート.md
+---
+{
+  "frontmatter": {
+    "span": {"start": 0, "end": 75, "line": 1},
+    "properties": {
+      "aliases": ["日本語", "ノート"],
+      "tags": ["日本語", "言語/日本語"]
+    },
+    "error": null
+  },
+  "title": null,
+  "aliases": ["日本語", "ノート"],
+  "frontmatter_tags": ["日本語", "言語/日本語"],
+  "tags": [
+    {
+      "name": "用事",
+      "span": {"start": 235, "end": 242, "line": 9}
+    }
+  ],
+  "links": [
+    {
+      "kind": "wiki",
+      "target": {"path": "Ünïcode Café", "heading": null, "block": null},
+      "alias": null,
+      "span": {"start": 137, "end": 156, "line": 7}
+    },
+    {
+      "kind": "wiki",
+      "target": {"path": "Заметки", "heading": null, "block": null},
+      "alias": null,
+      "span": {"start": 161, "end": 179, "line": 7}
+    }
+  ],
+  "embeds": [],
+  "property_links": [],
+  "headings": [
+    {
+      "level": 1,
+      "text": "日本語のノート",
+      "span": {"start": 76, "end": 99, "line": 5}
+    },
+    {
+      "level": 2,
+      "text": "見出し ^ブロック",
+      "span": {"start": 269, "end": 295, "line": 12}
+    }
+  ],
+  "block_ids": [],
+  "callouts": [],
+  "tasks": [
+    {
+      "status": " ",
+      "checked": false,
+      "text": "買い物に行く 📅 2026-12-03 #用事",
+      "depth": 0,
+      "span": {"start": 194, "end": 242, "line": 9}
+    },
+    {
+      "status": "x",
+      "checked": true,
+      "text": "ノートを書く",
+      "depth": 0,
+      "span": {"start": 243, "end": 267, "line": 10}
+    }
+  ]
+}

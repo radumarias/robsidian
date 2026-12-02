@@ -1,0 +1,191 @@
+---
+source: crates/core/tests/markdown_fixture.rs
+input_file: fixtures/vaults/sample/Reference/Links Showcase.md
+---
+{
+  "frontmatter": {
+    "span": {"start": 0, "end": 120, "line": 1},
+    "properties": {
+      "title": "Links Showcase",
+      "related": "[[Welcome]]",
+      "sources": ["[[Books/Deep Work|the book]]", "https://example.com"]
+    },
+    "error": null
+  },
+  "title": "Links Showcase",
+  "aliases": [],
+  "frontmatter_tags": [],
+  "tags": [],
+  "links": [
+    {
+      "kind": "wiki",
+      "target": {"path": "Welcome", "heading": null, "block": null},
+      "alias": null,
+      "span": {"start": 162, "end": 173, "line": 12}
+    },
+    {
+      "kind": "wiki",
+      "target": {"path": "Projects/Robsidian Roadmap", "heading": null, "block": null},
+      "alias": null,
+      "span": {"start": 187, "end": 217, "line": 13}
+    },
+    {
+      "kind": "wiki",
+      "target": {"path": "Welcome", "heading": null, "block": null},
+      "alias": "the front page",
+      "span": {"start": 232, "end": 258, "line": 14}
+    },
+    {
+      "kind": "wiki",
+      "target": {"path": "Markdown Syntax Tour", "heading": "Headings", "block": null},
+      "alias": null,
+      "span": {"start": 270, "end": 303, "line": 15}
+    },
+    {
+      "kind": "wiki",
+      "target": {"path": "Markdown Syntax Tour", "heading": "Headings#Third level", "block": null},
+      "alias": null,
+      "span": {"start": 322, "end": 367, "line": 16}
+    },
+    {
+      "kind": "wiki",
+      "target": {"path": "Block References", "heading": null, "block": "quote-1"},
+      "alias": null,
+      "span": {"start": 377, "end": 406, "line": 17}
+    },
+    {
+      "kind": "wiki",
+      "target": {"path": "Markdown Syntax Tour", "heading": "Tables", "block": null},
+      "alias": "see the tables",
+      "span": {"start": 428, "end": 474, "line": 18}
+    },
+    {
+      "kind": "wiki",
+      "target": {"path": "", "heading": "Wikilinks", "block": null},
+      "alias": null,
+      "span": {"start": 496, "end": 510, "line": 19}
+    },
+    {
+      "kind": "wiki",
+      "target": {"path": "", "heading": null, "block": "local-block"},
+      "alias": null,
+      "span": {"start": 530, "end": 547, "line": 20}
+    },
+    {
+      "kind": "wiki",
+      "target": {"path": "Welcome", "heading": null, "block": null},
+      "alias": null,
+      "span": {"start": 565, "end": 578, "line": 21}
+    },
+    {
+      "kind": "wiki",
+      "target": {"path": "Welcome.md", "heading": null, "block": null},
+      "alias": null,
+      "span": {"start": 592, "end": 606, "line": 22}
+    },
+    {
+      "kind": "wiki",
+      "target": {"path": "Does Not Exist", "heading": null, "block": null},
+      "alias": null,
+      "span": {"start": 621, "end": 639, "line": 23}
+    },
+    {
+      "kind": "wiki",
+      "target": {"path": "Welcome", "heading": null, "block": null},
+      "alias": "escaped pipe",
+      "span": {"start": 717, "end": 742, "line": 28}
+    },
+    {
+      "kind": "wiki",
+      "target": {"path": "Inbox", "heading": null, "block": null},
+      "alias": "another",
+      "span": {"start": 745, "end": 763, "line": 28}
+    },
+    {
+      "kind": "markdown",
+      "target": {"path": "Projects/Robsidian Roadmap.md", "heading": null, "block": null},
+      "alias": "Roadmap",
+      "span": {"start": 788, "end": 830, "line": 32}
+    },
+    {
+      "kind": "markdown",
+      "target": {"path": "Projects/Robsidian Roadmap.md", "heading": null, "block": null},
+      "alias": "Roadmap, angle brackets",
+      "span": {"start": 833, "end": 891, "line": 33}
+    },
+    {
+      "kind": "markdown",
+      "target": {"path": "Markdown Syntax Tour.md", "heading": "Inline formatting", "block": null},
+      "alias": "Heading in other note",
+      "span": {"start": 894, "end": 966, "line": 34}
+    },
+    {
+      "kind": "markdown",
+      "target": {"path": "", "heading": "Markdown-links", "block": null},
+      "alias": "Same note heading",
+      "span": {"start": 969, "end": 1005, "line": 35}
+    },
+    {
+      "kind": "markdown",
+      "target": {"path": "Block References.md", "heading": null, "block": "quote-1"},
+      "alias": "Block link",
+      "span": {"start": 1008, "end": 1052, "line": 36}
+    },
+    {
+      "kind": "markdown",
+      "target": {"path": "Notes/日本語のノート.md", "heading": null, "block": null},
+      "alias": "Unicode",
+      "span": {"start": 1055, "end": 1138, "line": 37}
+    },
+    {
+      "kind": "markdown",
+      "target": {"path": "Attachments/whitepaper.pdf", "heading": null, "block": null},
+      "alias": "Attachment",
+      "span": {"start": 1141, "end": 1181, "line": 38}
+    },
+    {
+      "kind": "markdown",
+      "target": {"path": "Welcome.md", "heading": null, "block": null},
+      "alias": "Reference style",
+      "span": {"start": 1184, "end": 1206, "line": 39}
+    }
+  ],
+  "embeds": [],
+  "property_links": [
+    {
+      "key": "related",
+      "target": {"path": "Welcome", "heading": null, "block": null},
+      "alias": null
+    },
+    {
+      "key": "sources",
+      "target": {"path": "Books/Deep Work", "heading": null, "block": null},
+      "alias": "the book"
+    }
+  ],
+  "headings": [
+    {
+      "level": 1,
+      "text": "Links Showcase",
+      "span": {"start": 121, "end": 137, "line": 8}
+    },
+    {
+      "level": 2,
+      "text": "Wikilinks",
+      "span": {"start": 139, "end": 151, "line": 10}
+    },
+    {
+      "level": 2,
+      "text": "Markdown links",
+      "span": {"start": 767, "end": 784, "line": 30}
+    }
+  ],
+  "block_ids": [
+    {
+      "id": "local-block",
+      "span": {"start": 1432, "end": 1444, "line": 47}
+    }
+  ],
+  "callouts": [],
+  "tasks": []
+}

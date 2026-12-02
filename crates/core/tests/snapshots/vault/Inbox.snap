@@ -1,0 +1,65 @@
+---
+source: crates/core/tests/markdown_fixture.rs
+input_file: fixtures/vaults/sample/Inbox.md
+---
+{
+  "frontmatter": {
+    "span": {"start": 0, "end": 19, "line": 1},
+    "properties": {"tags": "inbox"},
+    "error": null
+  },
+  "title": null,
+  "aliases": [],
+  "frontmatter_tags": ["inbox"],
+  "tags": [
+    {
+      "name": "inbox/unsorted",
+      "span": {"start": 64, "end": 79, "line": 6}
+    },
+    {
+      "name": "reading",
+      "span": {"start": 108, "end": 116, "line": 8}
+    }
+  ],
+  "links": [
+    {
+      "kind": "wiki",
+      "target": {"path": "Deep Work", "heading": null, "block": null},
+      "alias": null,
+      "span": {"start": 94, "end": 107, "line": 8}
+    },
+    {
+      "kind": "wiki",
+      "target": {"path": "Grace Hopper", "heading": null, "block": null},
+      "alias": null,
+      "span": {"start": 123, "end": 139, "line": 9}
+    }
+  ],
+  "embeds": [],
+  "property_links": [],
+  "headings": [
+    {
+      "level": 1,
+      "text": "Inbox",
+      "span": {"start": 20, "end": 27, "line": 4}
+    }
+  ],
+  "block_ids": [],
+  "callouts": [],
+  "tasks": [
+    {
+      "status": " ",
+      "checked": false,
+      "text": "Sort this inbox 📅 2026-12-04",
+      "depth": 0,
+      "span": {"start": 263, "end": 300, "line": 11}
+    },
+    {
+      "status": " ",
+      "checked": false,
+      "text": "Buy milk",
+      "depth": 0,
+      "span": {"start": 301, "end": 315, "line": 12}
+    }
+  ]
+}
