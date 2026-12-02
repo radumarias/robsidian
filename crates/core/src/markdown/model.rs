@@ -1,21 +1,26 @@
 //! The data types that make up a note's metadata.
 //!
 //! Every type derives `Serialize` and `Deserialize` so the metadata can cross the Wasm
-//! boundary as plain data.
+//! boundary as plain data, and `ts_rs::TS` with feature `ts`. They are re-exported from
+//! [`crate::api`], since `NoteMetadata` is the reply to `ParseMarkdown` and `Metadata`.
 
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
 /// A range of the note's source text.
 ///
-/// `start` and `end` are UTF-8 byte offsets into the string that was parsed, with `end`
-/// exclusive, so `&source[span.start..span.end]` is the matched text. `line` is the
-/// 1-based line the range starts on. Editors that count UTF-16 units must convert.
+/// `start` and `end` are offsets into the string that was parsed, with `end` exclusive.
+/// [`parse_note`](super::parse_note) gives UTF-8 byte offsets, so
+/// `&source[span.start..span.end]` is the matched text. What crosses a boundary (the
+/// `parseMarkdown` and `metadata` replies) is UTF-16 code units, converted in place by
+/// [`NoteMetadata::to_utf16`], so the editor can use a range directly. `line` is the
+/// 1-based line the range starts on and is the same in both.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct Span {
-    /// Byte offset of the first byte.
+    /// Offset of the first unit: a UTF-8 byte, or a UTF-16 code unit after conversion.
     pub start: usize,
-    /// Byte offset one past the last byte.
+    /// Offset one past the last unit.
     pub end: usize,
     /// 1-based line number of `start`.
     pub line: usize,
@@ -27,6 +32,7 @@ pub struct Span {
 /// string, an array, or an object. YAML dates and timestamps stay strings, as they do in
 /// Obsidian's property editor.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(untagged)]
 pub enum PropertyValue {
     /// YAML `null`, `~`, or an empty value.
@@ -34,7 +40,7 @@ pub enum PropertyValue {
     /// A YAML boolean.
     Bool(bool),
     /// A YAML integer that fits in `i64`.
-    Integer(i64),
+    Integer(#[cfg_attr(feature = "ts", ts(type = "number"))] i64),
     /// A YAML float, or an integer too large for `i64`.
     Float(f64),
     /// A YAML string, date or timestamp.
@@ -47,6 +53,7 @@ pub enum PropertyValue {
 
 /// The YAML block at the very start of a note.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct Frontmatter {
     /// The block including its `---` fences.
     pub span: Span,
@@ -58,6 +65,7 @@ pub struct Frontmatter {
 
 /// Where a link points, split into the parts Obsidian understands.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct LinkTarget {
     /// The note or file part, as written (wikilinks) or percent-decoded (Markdown links).
     /// Empty for a link into the same note such as `[[#Heading]]`.
@@ -70,6 +78,7 @@ pub struct LinkTarget {
 
 /// Which syntax a link was written in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "lowercase")]
 pub enum LinkKind {
     /// `[[target]]` or `![[target]]`.
@@ -80,6 +89,7 @@ pub enum LinkKind {
 
 /// A link or an embed in the note body.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct Link {
     /// The syntax used.
     pub kind: LinkKind,
@@ -94,6 +104,7 @@ pub struct Link {
 
 /// A wikilink found inside a string property such as `related: "[[Note]]"`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct PropertyLink {
     /// The top-level property the link was found under.
     pub key: String,
@@ -105,6 +116,7 @@ pub struct PropertyLink {
 
 /// An inline `#tag` in the note body.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct Tag {
     /// The tag without `#`; nested tags keep their slashes, as in `project/alpha`.
     pub name: String,
@@ -114,6 +126,7 @@ pub struct Tag {
 
 /// A heading.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct Heading {
     /// 1 to 6.
     pub level: u8,
@@ -125,6 +138,7 @@ pub struct Heading {
 
 /// A block identifier such as `^quote-1`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct BlockId {
     /// The id without the caret.
     pub id: String,
@@ -134,6 +148,7 @@ pub struct BlockId {
 
 /// Whether a callout can be folded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "lowercase")]
 pub enum Fold {
     /// `[!type]+`: foldable, starts open.
@@ -144,6 +159,7 @@ pub enum Fold {
 
 /// A callout: a block quote that starts with `[!type]`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct Callout {
     /// The type in lower case, such as `note` or `warning`.
     pub kind: String,
@@ -159,6 +175,7 @@ pub struct Callout {
 
 /// A task list item.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct Task {
     /// The character between the brackets. A space means open; `x`, `/`, `-` and any other
     /// character are custom statuses.
@@ -178,6 +195,8 @@ pub struct Task {
 ///
 /// Fields are in source order unless noted.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
 pub struct NoteMetadata {
     /// The YAML properties block, if the note starts with one.
     pub frontmatter: Option<Frontmatter>,

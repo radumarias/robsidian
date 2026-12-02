@@ -239,6 +239,12 @@ counter_id! {
 }
 
 counter_id! {
+    /// One chunked upload (`WriteFileBegin` to `WriteFileCommit` or `WriteFileAbort`) in one
+    /// epoch. A counter from 1.
+    UploadId
+}
+
+counter_id! {
     /// Chosen by the client, unique per [`ClientId`]. The core keys requests by
     /// `(ClientId, RequestId)`.
     RequestId

@@ -14,7 +14,7 @@ input_file: fixtures/vaults/sample/Notes/Ünïcode Café.md
   },
   "title": "Ünïcode Café",
   "aliases": ["Café", "Crème brûlée"],
-  "frontmatter_tags": ["café", "food/dessert"],
+  "frontmatterTags": ["café", "food/dessert"],
   "tags": [
     {
       "name": "🚀",
@@ -41,7 +41,7 @@ input_file: fixtures/vaults/sample/Notes/Ünïcode Café.md
       "span": {"start": 262, "end": 280, "line": 12}
     }
   ],
-  "property_links": [],
+  "propertyLinks": [],
   "headings": [
     {
       "level": 1,
@@ -49,7 +49,7 @@ input_file: fixtures/vaults/sample/Notes/Ünïcode Café.md
       "span": {"start": 100, "end": 121, "line": 8}
     }
   ],
-  "block_ids": [],
+  "blockIds": [],
   "callouts": [],
   "tasks": [
     {

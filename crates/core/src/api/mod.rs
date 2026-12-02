@@ -6,27 +6,39 @@
 //! `tests/ts_export.rs` fails when the exported set differs from that list.
 //!
 //! These are also the domain types where possible, so there is no second set of transfer
-//! types to keep in step. Rows P0-04 (Markdown metadata) and P0-05a (the worker protocol
-//! envelopes) add their types here.
+//! types to keep in step. The Markdown metadata of P0-04 lives in [`crate::markdown`] and
+//! is re-exported here; the worker protocol (P0-05a) is [`protocol`].
 
 mod doc;
 mod error;
 mod event;
 mod ids;
 mod path;
+pub mod protocol;
 mod records;
 
 pub use doc::{Bytes, DocEvent, DocSnapshot, Origin};
 pub use error::{CoreError, CoreErrorFields, ErrorCode, ErrorKind};
 pub use event::{Event, INDEX_UPDATED_MAX_IDS};
 pub use ids::{
-    ClientId, Epoch, FileId, LineageId, RequestId, SessionId, SubscriptionId, Timestamp, VaultId,
+    ClientId, Epoch, FileId, LineageId, RequestId, SessionId, SubscriptionId, Timestamp, UploadId,
+    VaultId,
 };
 pub use path::{PathKey, PathWarning, VaultPath};
+pub use protocol::{
+    ClientMessage, ControlMessage, FileList, ListedFile, Outcome, PROTOCOL_VERSION, Reply, Request,
+    RequestClass, RequestSpec, Role, ServerMessage, TabMessage, VaultSummary,
+};
 pub use records::{
     DeleteMode, DirListing, FileEntry, FileKind, RenameOptions, StorageCaps, StorageSpec,
     VaultInfo, VaultOptions, VaultState,
 };
+
+pub use crate::markdown::{
+    BlockId, Callout, Fold, Frontmatter, Heading, Link, LinkKind, LinkTarget, NoteMetadata,
+    PropertyLink, PropertyValue, Span, Tag, Task,
+};
+pub use crate::storage::EntryKind;
 
 #[cfg(test)]
 mod tests {

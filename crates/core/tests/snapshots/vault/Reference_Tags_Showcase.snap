@@ -13,7 +13,7 @@ input_file: fixtures/vaults/sample/Reference/Tags Showcase.md
   },
   "title": null,
   "aliases": [],
-  "frontmatter_tags": ["reference", "showcase", "nested/deeply/tagged"],
+  "frontmatterTags": ["reference", "showcase", "nested/deeply/tagged"],
   "tags": [
     {
       "name": "simple",
@@ -106,7 +106,7 @@ input_file: fixtures/vaults/sample/Reference/Tags Showcase.md
   ],
   "links": [],
   "embeds": [],
-  "property_links": [],
+  "propertyLinks": [],
   "headings": [
     {
       "level": 1,
@@ -119,7 +119,7 @@ input_file: fixtures/vaults/sample/Reference/Tags Showcase.md
       "span": {"start": 458, "end": 477, "line": 29}
     }
   ],
-  "block_ids": [],
+  "blockIds": [],
   "callouts": [],
   "tasks": [
     {

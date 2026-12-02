@@ -15,7 +15,7 @@ input_file: fixtures/vaults/sample/Welcome.md
   },
   "title": "Welcome to the vault",
   "aliases": ["Home", "Start here"],
-  "frontmatter_tags": ["meta", "index"],
+  "frontmatterTags": ["meta", "index"],
   "tags": [
     {
       "name": "meta",
@@ -102,7 +102,7 @@ input_file: fixtures/vaults/sample/Welcome.md
       "span": {"start": 699, "end": 716, "line": 26}
     }
   ],
-  "property_links": [],
+  "propertyLinks": [],
   "headings": [
     {
       "level": 1,
@@ -115,7 +115,7 @@ input_file: fixtures/vaults/sample/Welcome.md
       "span": {"start": 262, "end": 281, "line": 17}
     }
   ],
-  "block_ids": [],
+  "blockIds": [],
   "callouts": [
     {
       "kind": "tip",

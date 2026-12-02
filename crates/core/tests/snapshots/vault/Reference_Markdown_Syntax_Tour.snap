@@ -13,7 +13,7 @@ input_file: fixtures/vaults/sample/Reference/Markdown Syntax Tour.md
   },
   "title": "Markdown Syntax Tour",
   "aliases": [],
-  "frontmatter_tags": ["reference", "markdown"],
+  "frontmatterTags": ["reference", "markdown"],
   "tags": [
     {
       "name": "table-tag",
@@ -59,7 +59,7 @@ input_file: fixtures/vaults/sample/Reference/Markdown Syntax Tour.md
     }
   ],
   "embeds": [],
-  "property_links": [],
+  "propertyLinks": [],
   "headings": [
     {
       "level": 1,
@@ -122,7 +122,7 @@ input_file: fixtures/vaults/sample/Reference/Markdown Syntax Tour.md
       "span": {"start": 1098, "end": 1105, "line": 68}
     }
   ],
-  "block_ids": [],
+  "blockIds": [],
   "callouts": [],
   "tasks": []
 }

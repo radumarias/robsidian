@@ -10,7 +10,7 @@ input_file: fixtures/vaults/sample/Inbox.md
   },
   "title": null,
   "aliases": [],
-  "frontmatter_tags": ["inbox"],
+  "frontmatterTags": ["inbox"],
   "tags": [
     {
       "name": "inbox/unsorted",
@@ -36,7 +36,7 @@ input_file: fixtures/vaults/sample/Inbox.md
     }
   ],
   "embeds": [],
-  "property_links": [],
+  "propertyLinks": [],
   "headings": [
     {
       "level": 1,
@@ -44,7 +44,7 @@ input_file: fixtures/vaults/sample/Inbox.md
       "span": {"start": 20, "end": 27, "line": 4}
     }
   ],
-  "block_ids": [],
+  "blockIds": [],
   "callouts": [],
   "tasks": [
     {

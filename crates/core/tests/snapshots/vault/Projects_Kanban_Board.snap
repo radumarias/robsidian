@@ -10,7 +10,7 @@ input_file: fixtures/vaults/sample/Projects/Kanban Board.md
   },
   "title": null,
   "aliases": [],
-  "frontmatter_tags": [],
+  "frontmatterTags": [],
   "tags": [
     {
       "name": "idea",
@@ -30,7 +30,7 @@ input_file: fixtures/vaults/sample/Projects/Kanban Board.md
     }
   ],
   "embeds": [],
-  "property_links": [],
+  "propertyLinks": [],
   "headings": [
     {
       "level": 2,
@@ -48,7 +48,7 @@ input_file: fixtures/vaults/sample/Projects/Kanban Board.md
       "span": {"start": 220, "end": 227, "line": 17}
     }
   ],
-  "block_ids": [],
+  "blockIds": [],
   "callouts": [],
   "tasks": [
     {
