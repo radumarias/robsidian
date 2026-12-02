@@ -1,0 +1,1331 @@
+# Core API: the public surface of `robsidian-core`
+
+Row: P0-03a ([#3](https://github.com/radumarias/robsidian/issues/3)). Status: revised
+after the advisor's review (see [Advisor review](#advisor-review)).
+
+This note fixes the shape of `robsidian-core` before code depends on it: the vault
+handle, file ids, paths, the storage trait (as a sketch), errors, events, the async
+model, the web's multi-tab model, feature flags, and every type that crosses a
+boundary. P0-03b builds the skeleton from it.
+
+Two notes are written next to this one and own details it only references:
+
+- `docs/design/storage.md` (P1-01a): the `Storage` trait in full, `StateStore`, the
+  browser backend, the vault registry.
+- `docs/design/document-model.md` (P1-02a): the path map, lineage, the genesis rule, id
+  replacement, how outside changes are diffed in.
+
+## Decisions in one list
+
+1. The core is plain Rust with no FFI exports of its own. `core-wasm` and `core-ffi` are
+   thin facades over one Rust API.
+2. One `Vault` handle per open vault: cheap to clone, `Send + Sync` natively, every
+   method an `async fn` taking `&self`.
+3. `FileId` is 128 random bits in UUID version 4 layout, written as a lowercase
+   hyphenated string. It names notes and attachments. It is never stored in a file,
+   never derived from a path, and never leaves the device outside the encrypted
+   envelope.
+4. `VaultPath` is a validated, vault-relative, `/`-separated UTF-8 path. Names are kept
+   exactly as storage reports them. Its `Debug` output is redacted.
+5. Host-implemented traits (`Storage`, `Env`, later model backends and `Transport`) are
+   object-safe and return `BoxFuture`, with a `MaybeSend` bound that is `Send` natively
+   and nothing on Wasm, using the same `cfg` as Rig's `WasmCompatSend`.
+6. The core never names tokio and never creates threads. A host `Env` spawns tasks, runs
+   blocking work, sleeps, yields, tells the time and gives random bytes for ids.
+7. One error enum, `Error`. At a boundary it becomes `CoreError`: one variant per
+   `ErrorKind`, each with a closed `ErrorCode`, `retryable`, and fields marked safe or
+   not safe for an error report.
+8. Vault events are a stream per subscription; they may be dropped under load and are
+   then replaced by `Lagged`. A document session has its own stream of `Update` and
+   `Reset`, never dropped.
+9. On the web, every tab runs the same worker. The leader, chosen with a Web Lock per
+   vault, runs the core; the other tabs forward over a `BroadcastChannel`. Each core
+   instance has a random `epoch`; a new epoch tells clients to reopen what they had open.
+10. Every boundary type lives in `robsidian_core::api`. The tables in
+    [What crosses a boundary](#what-crosses-a-boundary) are the full list; a type not in
+    them does not cross. Text offsets are UTF-16 code units; Yjs updates are format v1.
+
+## Rows this note serves
+
+| Row | What it takes from here |
+|---|---|
+| P0-03b | Everything below, as stubs that build for native and `wasm32-unknown-unknown` |
+| P0-04 | `NoteMetadata` and its parts, `TextRange` in UTF-16, `parse_markdown` |
+| P0-05a | The requests and replies, `ClientMessage`, `ServerMessage`, `TabMessage`, ordering, two-stage parsing, serializer settings |
+| P0-05b | `CoreWorker` and the worker glue |
+| P1-01a/b | The storage sketch, `StateStore` as an opaque type, `StorageSpec::Browser`, lock and pool names per `VaultId` |
+| P1-02a/b | `FileId` rules, `LineageId`, `DocSnapshot` with a state vector, `DocEvent::Reset`, `FileIdReplaced` and the alias table |
+| P1-04a | Index queries are `async fn` on `Vault`, wait for `Ready`, and run through `Env::spawn_blocking` natively |
+| P1-05a | `open_doc`, `apply_update` with a lineage, `DocEvent`, echo suppression by `SessionId` |
+| P1-07, P1-09 | Where UI state lives; the reserved vault-data requests |
+| P1-08a/b | `rename`, `rename_folder`, `delete_folder`, the folder events |
+| P1-15a/b | Import and export as batches of `WriteFile` and `ReadBytes` |
+| P2-01, A-04, I-03 | Boundary B: the editor-host subset, the base64 bridge codec, the attachment URL scheme |
+| P3-01, P3-07 | `MaybeSend`, `BoxFuture` and `spawn_blocking` for model backends and the agent |
+| P4-01, P4-02, P4-08 | `FileId` and `VaultId` are vault secrets; the reserved `Transport` trait |
+| A-01, A-02, I-01 | The UniFFI facade; A-02 adds the UniFFI derives |
+
+## Crate layout
+
+```
+robsidian-core        all logic; no FFI exports
+  ├─ robsidian-core-wasm   wasm-bindgen facade (CoreWorker) and WebEnv; runs in a Web Worker
+  ├─ robsidian-core-ffi    UniFFI facade for Android and iOS (A-02)
+  └─ robsidian-desktop     calls robsidian-core in process; GpuiEnv
+robsidian-sync-worker  does not depend on these types (see "What never crosses")
+```
+
+| Module of `robsidian-core` | Holds |
+|---|---|
+| `api` | Every boundary type: ids, paths, records, `Event`, `DocEvent`, `CoreError`, `Request`, `Reply`, the message envelopes |
+| `vault` | `Vault`, `VaultConfig`, `DocSession`, `Subscription` |
+| `storage` | The `Storage` trait, `StorageCaps`, `StorageError`, `MemoryStorage`; `StateStore` (P1-01a) |
+| `env` | `Env`, `MaybeSend`, `MaybeSync`, `BoxFuture`, `BoxStream`, `TokioEnv` (feature) |
+| `error` | `Error`, `Result`, the mapping to `CoreError` |
+| `markdown` | `parse_markdown` (P0-04) |
+| `index`, `agent`, `sync` | Later rows |
+
+`api` types are also the domain types where possible (`FileId`, `VaultPath`). There is
+no second set of transfer types to keep in step.
+
+## Async model
+
+### The rule
+
+Natively, every public future of the core is `Send` and `Vault` is `Send + Sync`. UniFFI
+needs this: its `RustFuture` requires `Future + Send` (`uniffi_core` 0.33.0,
+`ffi/rustfuture/mod.rs`) and its objects `Send + Sync`.
+
+On `wasm32-unknown-unknown` nothing has to be `Send`. A browser backend may hold
+`JsValue`s, `Rc`s and `web_sys` handles. The core runs on one thread, in one worker.
+
+Both hold because the core's own state is always thread-safe (`Arc`, `async_lock`,
+atomics; never `Rc` or `RefCell`), and the only non-`Send` values come from host traits
+whose bounds relax on Wasm.
+
+### The markers
+
+```rust
+// robsidian_core::env. The cfg matches rig-http's wasm_compat module, so a future
+// that is MaybeSend here is also WasmCompatSend for Rig.
+
+#[cfg(not(target_family = "wasm"))]
+pub trait MaybeSend: Send {}
+#[cfg(not(target_family = "wasm"))]
+impl<T: Send + ?Sized> MaybeSend for T {}
+#[cfg(target_family = "wasm")]
+pub trait MaybeSend {}
+#[cfg(target_family = "wasm")]
+impl<T: ?Sized> MaybeSend for T {}
+
+// MaybeSync: the same with Sync.
+
+#[cfg(not(target_family = "wasm"))]
+pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+#[cfg(target_family = "wasm")]
+pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
+
+// BoxStream<'a, T>: the same with futures_core::Stream<Item = T>.
+// BlockingTask: Box<dyn FnOnce() + Send + 'static> natively, Box<dyn FnOnce() + 'static> on Wasm.
+
+#[cfg(all(target_family = "wasm", target_feature = "atomics"))]
+compile_error!("robsidian-core assumes single-threaded wasm; +atomics is not supported");
+```
+
+`dyn Error + MaybeSend` is not allowed (only auto traits can be added to a trait
+object), so boxed error sources are always `Box<dyn std::error::Error + Send + Sync>`. A
+JS error becomes a string where the Wasm backend catches it.
+
+### Host traits are object-safe and return `BoxFuture`
+
+The core holds every host implementation as `Arc<dyn Trait>`. `async fn` in a trait is
+not object-safe, and a caller cannot require its future to be `Send` on stable Rust
+without naming each method. So host traits return `BoxFuture`, as Rig does for its own
+stores:
+
+```rust
+pub trait Storage: MaybeSend + MaybeSync + 'static {
+    fn read<'a>(&'a self, path: &'a VaultPath) -> BoxFuture<'a, Result<Vec<u8>, StorageError>>;
+    // ...
+}
+
+impl Storage for MemoryStorage {
+    fn read<'a>(&'a self, path: &'a VaultPath) -> BoxFuture<'a, Result<Vec<u8>, StorageError>> {
+        Box::pin(async move { /* ... */ })
+    }
+}
+```
+
+Each trait has few implementations and each call does I/O, so the box costs nothing
+that matters. `dynosaur` 0.3.1 could generate a boxed twin of an `async fn` trait; one
+hand-written trait is simpler than two kept in step.
+
+Methods of the core's own types (`Vault`, `DocSession`) are plain `async fn`. Their
+futures are `Send` natively because everything they hold across an `.await` is.
+
+Checked on the pinned toolchain (rustc 1.100.1) before writing: a `Vault` holding
+`Arc<dyn Storage>` built natively with a `#[uniffi::export] async fn` and a compile-time
+`Send` assertion on a `Vault` future, and for `wasm32-unknown-unknown` with a storage
+holding an `Rc` under a `#[wasm_bindgen] async fn`.
+
+### `Env`: what the core asks of the host
+
+```rust
+pub trait Env: MaybeSend + MaybeSync + 'static {
+    /// Runs a background task to completion. Natively it may run on any thread.
+    fn spawn(&self, task: BoxFuture<'static, ()>);
+    /// Runs blocking work (SQLite calls, parsing a large batch of files) off the async
+    /// threads. On Wasm it runs inline and then yields.
+    fn spawn_blocking(&self, work: BlockingTask) -> BoxFuture<'static, ()>;
+    /// Wall-clock time in milliseconds since the Unix epoch.
+    fn now(&self) -> Timestamp;
+    fn sleep(&self, duration: Duration) -> BoxFuture<'static, ()>;
+    /// Gives way to the host's event loop, so that queued requests are handled.
+    fn yield_now(&self) -> BoxFuture<'static, ()>;
+    /// Random bytes for ids and epochs. Never used for keys: crypto code takes its
+    /// randomness from the OS through rencfs and getrandom (P4-04).
+    fn fill_random(&self, buf: &mut [u8]);
+}
+
+/// Helper on top of `spawn_blocking` that returns a value through a oneshot channel.
+pub async fn blocking<T: MaybeSend + 'static>(
+    env: &dyn Env,
+    work: impl FnOnce() -> T + MaybeSend + 'static,
+) -> T;
+```
+
+| Implementation | Where | `spawn` | `spawn_blocking` | `yield_now` | `fill_random` |
+|---|---|---|---|---|---|
+| `TokioEnv` | core, feature `rt-tokio`, native | `tokio::spawn` on a runtime the host owns | `tokio::task::spawn_blocking` | `tokio::task::yield_now` | `getrandom` |
+| `GpuiEnv` | `robsidian-desktop` | GPUI background executor | GPUI background executor | executor yield | `getrandom` |
+| `WebEnv` | `robsidian-core-wasm` | `wasm_bindgen_futures::spawn_local` | inline, then `yield_now` | a macrotask (`MessageChannel` post, or `scheduler.yield()` where present) | `crypto.getRandomValues` |
+| `ManualEnv` | core, feature `test-util` | a local queue the test drives | inline | `Pending` once | seeded generator |
+
+`yield_now` is a host method because `wasm-bindgen-futures` runs tasks in microtasks: a
+self-waking future is polled again before the worker reads its next `message` event.
+Only a macrotask lets a request in during a long scan or index build. Long loops in the
+core call `env.yield_now().await` every few milliseconds of work.
+
+`ManualEnv` makes time, task order and ids deterministic for the P1-02c property tests
+and the P4-12 simulation tests.
+
+P4-08 adds a second host trait in the same style, `Transport`, which carries only
+ciphertext envelopes to the sync service. It is reserved here and not designed.
+
+### Rules for code in the core
+
+1. Never hold a `yrs` transaction, a `std::sync` lock guard or a `RefCell` borrow across
+   an `.await`. State held across an `.await` sits behind `async_lock`. Clippy's
+   `await_holding_lock` and `await_holding_refcell_ref` are denied in `crates/core`.
+2. No `Rc`, `RefCell` or `thread_local!` in core state. They belong only in Wasm
+   backends and facades.
+3. Blocking calls (every `rusqlite` call, CPU work over many files) go through
+   `Env::spawn_blocking` or `blocking`.
+4. Dropping a future cancels it. A read just stops. A write that has started is finished
+   in a spawned task, so a cancelled caller never leaves a half-applied change (see
+   [Cancellation](#cancellation)).
+5. Channels and locks are executor-independent: `async-channel`, `async-lock`. No tokio
+   type appears in a signature.
+6. `yrs` observers capture only `Send + Sync` values (an `Arc`, a channel sender), so the
+   core compiles whether or not another crate turns on `yrs/sync`.
+7. `tracing` fields never hold a path, a title, note text, a key, a `FileId` or a
+   `VaultId`. Logs may be attached to an error report.
+8. P0-03b adds a native test that asserts `Send` on the future of every public `async
+   fn`, and CI builds the core for both targets (P0-02).
+
+### The hosts
+
+| Host | Thread model | How core futures are driven |
+|---|---|---|
+| Web | One dedicated worker per tab. The leader tab's worker runs the core; the others forward to it (see [Several tabs](#several-tabs-on-the-web)). The UI thread never loads Wasm | `CoreWorker` spawns each request with `spawn_local` and posts the reply |
+| Desktop | GPUI process, many threads | GPUI tasks `.await` `Vault` methods; the editor webview goes through boundary B |
+| Android, iOS | Kotlin coroutines, Swift concurrency | UniFFI polls the `RustFuture`; background tasks run on a tokio runtime `core-ffi` starts once |
+
+The core needs no tokio reactor, so UniFFI exports need no `async_runtime` attribute.
+
+## Vault
+
+### Handle and lifecycle
+
+```rust
+#[derive(Clone)]
+pub struct Vault { inner: Arc<VaultInner> }   // Send + Sync natively
+
+#[non_exhaustive]
+pub struct VaultConfig {
+    /// The vault's files: what the user sees and Obsidian opens.
+    pub files: Arc<dyn Storage>,
+    /// Private state: path map, alias table, Yjs documents, index, later the agent log.
+    /// Opaque here; P1-01a defines it. On the web it shares one SQLite database with
+    /// `files`; natively it lives in app data, keyed by `VaultId`, outside the vault.
+    pub state: StateStore,
+    pub env: Arc<dyn Env>,
+    pub options: VaultOptions,
+}
+
+impl VaultConfig {
+    pub fn new(files: Arc<dyn Storage>, state: StateStore, env: Arc<dyn Env>) -> Self;
+    pub fn with_options(self, options: VaultOptions) -> Self;
+}
+
+impl Vault {
+    /// Loads the path map and starts the scan. Returns once reads by id work.
+    /// Natively, fails with `Busy` when another process has the vault open.
+    pub async fn open(config: VaultConfig) -> Result<Vault>;
+    pub fn info(&self) -> VaultInfo;
+    pub fn state(&self) -> VaultState;
+    /// Resolves when the first scan and index build are done.
+    pub async fn ready(&self) -> Result<()>;
+    /// Flushes pending writes, ends sessions and subscriptions. Idempotent.
+    /// After it, every method returns `Error::Closed`.
+    pub async fn close(&self) -> Result<()>;
+}
+```
+
+```
+Opening ──► Scanning ──► Ready ──► Closing ──► Closed
+   │            │                      ▲
+   └────────────┴──► Failed ───────────┘ (close)
+```
+
+| State | What works |
+|---|---|
+| `Opening` | Nothing yet; `open` has not returned |
+| `Scanning` | Reads, writes and doc sessions. Index queries wait for `Ready`. `ScanProgress` reports the scan |
+| `Ready` | Everything |
+| `Closing`, `Closed` | Nothing; calls return `Error::Closed` |
+| `Failed` | Only `info` and `close`. A `Warning` event carried the cause |
+
+During the scan the core lists every file, matches it against the path map, gives new
+files a `FileId`, diffs files changed outside the app into their Yjs documents
+(P1-02a), and builds the index, yielding to the host as it goes.
+
+A vault dropped without `close` stops its background tasks, but pending debounced writes
+are lost. Hosts call `close` (on the web, the last client leaving or `pagehide` of the
+leader tab). Crash safety of writes is P1-15a's.
+
+### Vaults: creating, listing, deleting
+
+`VaultId` is minted by the core, from `Env::fill_random`, when a vault is created (web)
+or when a folder is first opened on this device (native). It is stored in the vault
+registry and in the vault's `StateStore`. It is local and permanent: it names the
+vault's state, its Web Lock and its OPFS pool directory, and it never leaves the device.
+The id a synced vault has on the account side is a different type that P4-01 defines.
+
+Listing, creating and deleting vaults happen before any vault is open, against the
+vault registry that P1-01a places. The requests are reserved (`ListVaults`,
+`CreateVault`, `DeleteVault`). `DeleteVault` destroys user data: the UI asks the user to
+confirm, and no agent tool may call it.
+
+### Methods
+
+Reads and writes go by `FileId`. Paths are used to create, rename and look up.
+
+```rust
+impl Vault {
+    // Tree
+    pub async fn list(&self, dir: Option<&VaultPath>) -> Result<DirListing>;
+    pub async fn entry(&self, id: FileId) -> Result<FileEntry>;
+    pub async fn id_for_path(&self, path: &VaultPath) -> Result<Option<FileId>>;
+
+    // Content
+    pub async fn read_text(&self, id: FileId) -> Result<String>;
+    pub async fn read_bytes(&self, id: FileId) -> Result<Vec<u8>>;
+    pub async fn create_note(&self, path: VaultPath, text: String) -> Result<FileEntry>;
+    pub async fn write_file(&self, path: VaultPath, bytes: Vec<u8>, overwrite: bool)
+        -> Result<FileEntry>;
+    pub async fn rename(&self, id: FileId, to: VaultPath, options: RenameOptions)
+        -> Result<FileEntry>;
+    pub async fn delete(&self, id: FileId, mode: DeleteMode) -> Result<()>;
+
+    // Folders
+    pub async fn create_folder(&self, path: VaultPath) -> Result<()>;
+    pub async fn rename_folder(&self, from: VaultPath, to: VaultPath, options: RenameOptions)
+        -> Result<()>;
+    pub async fn delete_folder(&self, path: VaultPath, mode: DeleteMode) -> Result<()>;
+
+    // Metadata (P0-04)
+    pub async fn metadata(&self, id: FileId) -> Result<NoteMetadata>;
+
+    // Documents (P1-02b, P1-05a)
+    pub async fn open_doc(&self, id: FileId) -> Result<(DocSession, DocSnapshot)>;
+
+    // Events
+    pub fn subscribe(&self) -> Subscription;
+
+    // Added by later rows in the same style:
+    // P1-04b, P1-06c: resolve_link, suggest_links, search, backlinks
+    // P1-07, P1-09:   get_vault_data, set_vault_data
+}
+
+/// Needs no vault. The P0-05b shell parses a pasted note with it.
+pub fn parse_markdown(text: &str) -> NoteMetadata;
+```
+
+Every method that takes a `FileId` first resolves it through the alias table, so an id
+that was replaced (see [FileId](#fileid)) keeps working.
+
+A note's text has one owner at a time: its Yjs document when one is loaded, the stored
+file otherwise. `read_text` returns the document's text when it is loaded. Edits made
+through a `DocSession` reach storage after `VaultOptions::write_debounce_ms` without
+further edits, and on `close`.
+
+`write_file` onto the path of a note whose document is loaded is treated like a change
+made outside the app: the new text is diffed into the document by P1-02a's rules, so
+open editors see an edit, not a replacement.
+
+`rename` and `rename_folder` with `update_links: true` rewrite links in other notes
+(P1-08a). `rename_folder` and `delete_folder` act on everything under the folder as one
+operation, with one `Entry*` event per file and one `Folder*` event for the folder.
+
+`DeleteMode::Trash` moves into the vault's `.trash/` folder, as Obsidian's "move to
+Obsidian trash" setting does. `Permanent` removes.
+
+Import and export (P1-15) are batches of `write_file` and `read_bytes` driven by the UI,
+which reads dropped files or builds the zip itself. No JS file handle enters the core.
+
+### Where UI state lives
+
+| State | Where | Synced |
+|---|---|---|
+| Window layout, open tabs, pane sizes, theme | The UI: `localStorage` keyed by `VaultId` on the web, GPUI app state on desktop, platform preferences on mobile | no |
+| App settings that are not about a vault | The UI, the same way | no |
+| Bookmarks, favourites, projects, template settings: data about a vault that should follow it | The vault's `StateStore` through reserved requests `GetVaultData { key }` and `SetVaultData { key, value }`, with JSON text values. P1-07 and P1-09 add them | later, encrypted with the vault |
+| `.obsidian/` | Left as it is. Read-only import of Obsidian's bookmarks is a P1-09 choice | n/a |
+
+### Document sessions
+
+The editor keeps a `yjs` document and the core a `yrs` document. They exchange Yjs
+updates, format v1 (the `yjs` default, used by `y-codemirror.next`).
+
+```rust
+pub struct DocSession { /* vault, file id, session id */ }
+
+impl DocSession {
+    pub fn id(&self) -> SessionId;
+    pub fn file_id(&self) -> FileId;
+    /// A Yjs v1 update made by this session's editor against `lineage`.
+    /// A stale lineage fails with `Conflict`/`lineageChanged`; a `Reset` follows.
+    pub async fn apply_update(&self, lineage: LineageId, update: Vec<u8>) -> Result<()>;
+    /// Changes from every other origin. Never dropped.
+    pub fn events(&self) -> DocEventStream;   // Stream<Item = DocEvent>
+    pub async fn close(self) -> Result<()>;
+}
+
+pub struct DocSnapshot {
+    pub session: SessionId,
+    pub file_id: FileId,
+    pub lineage: LineageId,      // the Yjs history this state belongs to (P1-02a)
+    pub update: Vec<u8>,         // whole state as one v1 update
+    pub state_vector: Vec<u8>,   // the core's v1 state vector
+}
+
+pub enum DocEvent {
+    Update { file_id: FileId, update: Vec<u8>, origin: Origin },
+    Reset { snapshot: DocSnapshot },
+}
+```
+
+How the editor uses a snapshot, on open and on `Reset`:
+
+- **Same lineage as the editor's document:** keep the `Y.Doc` (and its undo stack),
+  apply `snapshot.update`, then send
+  `Y.encodeStateAsUpdate(doc, snapshot.stateVector)` with `apply_update` so the core
+  gets whatever it lacks.
+- **Different lineage, or no document yet:** replace the `Y.Doc` with a new one built
+  from `snapshot.update`.
+
+`Reset` is sent when the file's id is replaced, when P1-02a's rules give the file a new
+lineage, and when the core cannot otherwise bring the session up to date. After a new
+[epoch](#several-tabs-on-the-web) the client reopens its sessions itself and treats the
+new snapshot the same way.
+
+Queued updates of one session are merged (`yrs::merge_updates_v1`) only within a run of
+the same origin, so an `Origin` still describes every byte it is attached to. An update
+a session sends is not echoed back to it. The core creates `yrs` documents with
+`OffsetKind::Utf16`, so offsets it computes match the editor's. The name of the shared
+text, client ids and garbage collection are P1-02a's.
+
+### Cancellation
+
+Cancel is best effort:
+
+| When the cancel arrives | Reply |
+|---|---|
+| Before the request started | `cancelled` |
+| During a read | `cancelled` |
+| During a write that has not committed | The write is abandoned; `cancelled` |
+| After a write committed | The normal `Ok` reply. `cancelled` is never sent for a change that happened |
+
+Only writes are finished in a spawned task after their caller is gone; reads just stop.
+
+## FileId
+
+```rust
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct FileId(uuid::Uuid);
+
+impl FileId {
+    pub fn generate(env: &dyn Env) -> FileId;       // 16 bytes from env.fill_random
+    pub fn parse(s: &str) -> Result<FileId, Error>; // canonical form only
+}
+impl Display for FileId { /* lowercase hyphenated */ }
+// serde: #[serde(try_from = "String", into = "String")]
+```
+
+| Question | Answer |
+|---|---|
+| What it identifies | Every file the core tracks: notes and attachments. Folders have no id |
+| Format | 128 bits in UUID version 4 layout (122 random bits) |
+| Text form | Lowercase hyphenated, 36 characters: `0b9f6a2e-6f1c-4d0e-9a51-2c7f3e8b1d44` |
+| Parsing | Only the canonical form parses, so the string is a stable key in Yjs maps, SQLite and JS `Map`s |
+| Generation | `uuid::Builder::from_random_bytes(bytes).into_uuid()` with bytes from `Env::fill_random`. `uuid` is built with no RNG feature, which keeps it building on Wasm |
+| Why random | Nothing in it says when or where it was made. A v7 id would carry its creation time |
+| Why not from the path or title | Paths change, and a title is secret |
+| Secrecy | A `FileId` is vault-secret metadata, like a path. It never leaves the device outside the encrypted envelope. The sync service addresses objects by separate random object ids or by an HMAC under a vault-derived key; P4-01 and P4-02 choose. It is not safe in an error report or a log |
+| Where it is stored | In the path map in the vault's `StateStore` (P1-02a). Never in the file: a vault opens unchanged in Obsidian |
+| Stability | Assigned the first time the core sees a file with no entry in the path map. Kept through edits, renames, moves and restarts. Never reused after a delete |
+| Replacement | The genesis rule (P1-02a) may find that another device already created the same file's history under another id. The local id is then replaced: an alias `old → new` is stored in the `StateStore` for good, every API entry resolves through it, `FileIdReplaced { old, new }` is sent, and open sessions on `old` get a `Reset` with the new id. The match is made by clients on the decrypted path map, never by the server. When replacement can happen is P1-02a's to state |
+
+| Other id | Format | Scope |
+|---|---|---|
+| `VaultId` | Same as `FileId` | Local and permanent (see [Vaults](#vaults-creating-listing-deleting)). Vault-secret |
+| `LineageId` | Same as `FileId` | One Yjs history of one file. Defined by P1-02a |
+| `ClientId` | 32 lowercase hex characters (16 random bytes) | One tab's connection to the core. Made by the tab's worker. Never stored |
+| `Epoch` | 16 lowercase hex characters (8 random bytes) | One running core instance. Never stored |
+| `SessionId(u32)` | Counter from 1 | One document session in one epoch |
+| `SubscriptionId(u32)` | Counter from 1 | One subscription in one epoch |
+| `RequestId(u32)` | Chosen by the client | Unique per `ClientId`; the core keys requests by `(ClientId, RequestId)` |
+
+## Paths
+
+```rust
+#[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct VaultPath(String);   // serde: try_from = "String", into = "String"
+
+impl VaultPath {
+    pub fn new(s: impl Into<String>) -> Result<VaultPath, Error>;
+    pub fn as_str(&self) -> &str;          // the only way to the text; no Display
+    pub fn parent(&self) -> Option<VaultPath>;
+    pub fn file_name(&self) -> &str;
+    pub fn extension(&self) -> Option<&str>;
+    pub fn join(&self, segment: &str) -> Result<VaultPath, Error>;
+    /// NFC plus case folding. Finds collisions on case-insensitive storage and is used
+    /// by link resolution (P1-03). Never a stored name.
+    pub fn key(&self) -> PathKey;
+    /// Problems that would stop the file working on another OS or in Obsidian.
+    pub fn portability(&self) -> Vec<PathWarning>;
+}
+
+impl fmt::Debug for VaultPath {
+    // Prints `VaultPath(<23 bytes>)`, never the text, so `{:?}` of an Error or a struct
+    // holding a path is safe to log.
+}
+```
+
+Rules checked by `VaultPath::new`:
+
+- Relative to the vault root; `/` separates segments; no leading or trailing `/`.
+- Not empty. No empty, `.` or `..` segment. No `\0`. No `\` (a Windows backend turns `\`
+  into `/` before building a `VaultPath`).
+- Valid UTF-8. A file whose name is not UTF-8 is skipped by the scan and reported in a
+  `Warning`.
+
+Names are kept exactly as storage reports them, including case and Unicode
+normalization (macOS may report NFD). The core never renames a file to normalize it.
+
+`portability()` warns, and the UI asks, when the app is about to create a name with
+`* " \ < > : | ?`, a Windows reserved name, a trailing dot or space, or `# ^ [ ] |`,
+which break wikilinks. Existing names are accepted.
+
+A path with a segment starting with `.` (`.obsidian/`, `.trash/`, `.git/`) is not a
+note. The core does not index it and never writes into it, except `.trash/` for
+`DeleteMode::Trash`.
+
+A note is a file whose extension is `md`, compared without case. Other files are
+attachments. Canvas files get their own kind in phase 7.
+
+## Storage (sketch)
+
+P1-01a owns `Storage` and `StateStore` and keeps `Storage` in the same shape as rencfs
+issue #111 (E-07a). This is what P0-03b needs for a stub and a memory backend.
+
+```rust
+pub trait Storage: MaybeSend + MaybeSync + 'static {
+    fn caps(&self) -> StorageCaps;
+
+    fn stat<'a>(&'a self, path: &'a VaultPath)
+        -> BoxFuture<'a, Result<Option<FileStat>, StorageError>>;
+    /// Returns exactly the bytes last written. Every backend, the browser one included,
+    /// stores file bytes unchanged.
+    fn read<'a>(&'a self, path: &'a VaultPath)
+        -> BoxFuture<'a, Result<Vec<u8>, StorageError>>;
+    /// Atomic: a reader sees the old content or the new, never a part.
+    fn write<'a>(&'a self, path: &'a VaultPath, data: Vec<u8>, when: WriteCondition)
+        -> BoxFuture<'a, Result<FileStat, StorageError>>;
+    fn rename<'a>(&'a self, from: &'a VaultPath, to: &'a VaultPath, overwrite: bool)
+        -> BoxFuture<'a, Result<(), StorageError>>;
+    fn remove<'a>(&'a self, path: &'a VaultPath) -> BoxFuture<'a, Result<(), StorageError>>;
+    fn create_dir_all<'a>(&'a self, path: &'a VaultPath)
+        -> BoxFuture<'a, Result<(), StorageError>>;
+    fn remove_dir<'a>(&'a self, path: &'a VaultPath) -> BoxFuture<'a, Result<(), StorageError>>;
+    /// One level. `None` lists the root.
+    fn list<'a>(&'a self, dir: Option<&'a VaultPath>)
+        -> BoxFuture<'a, Result<Vec<DirEntry>, StorageError>>;
+    /// Changes made by others. `None` when `caps().watch` is false; the core rescans.
+    fn watch(&self) -> Option<BoxStream<'static, StorageEvent>>;
+}
+
+pub struct StorageCaps {
+    pub atomic_write: bool,
+    pub atomic_rename: bool,
+    pub watch: bool,
+    pub case_insensitive: bool,
+    pub persistent: bool,
+}
+
+pub struct FileStat {
+    pub size: u64,
+    pub modified: Timestamp,
+    /// Opaque token that changes whenever the content may have changed.
+    pub version: Option<Version>,
+    /// Stays the same across a rename made outside the app (inode, file index), where
+    /// the backend can tell. Lets the scan see an outside move as a move.
+    pub identity: Option<FileIdentity>,
+}
+pub struct Version(Box<[u8]>);       // compared for equality only
+pub struct FileIdentity(Box<[u8]>);  // compared for equality only
+
+pub enum WriteCondition { Any, CreateNew, Unchanged(Version) }
+pub struct DirEntry { pub path: VaultPath, pub is_dir: bool, pub stat: FileStat }
+pub enum StorageEvent { Changed(VaultPath), Removed(VaultPath),
+                        Renamed { from: VaultPath, to: VaultPath }, Rescan }
+
+#[non_exhaustive]
+pub enum StorageError {
+    NotFound, AlreadyExists, Changed /* WriteCondition failed */, PermissionDenied,
+    PermissionLost /* a grant was revoked (SAF, File System Access) */, QuotaExceeded,
+    NoSpace, Locked, Unsupported,
+    Io(Box<dyn std::error::Error + Send + Sync>),
+}
+```
+
+`StorageError` is its own type so that rencfs can implement the trait without depending
+on Robsidian. The core maps it into `Error`.
+
+Left to P1-01a: `StateStore`, the browser backend (SQLite in OPFS through `rusqlite`,
+`sqlite-wasm-rs` and the `sqlite-wasm-vfs` sahpool VFS, per P0-S1, with file bytes kept
+unchanged in rows), streaming and ranged reads for large attachments, how `write` is made
+atomic where the backend is not, what `Version` and `FileIdentity` hold per backend,
+watch coalescing, path length limits, and the vault registry.
+
+Backends planned: `MemoryStorage` (core), browser (P1-01b), real folder with `notify`
+(feature `fs`, P2-04), Android Storage Access Framework (A-05), rencfs `EncryptedFs`
+(L-01).
+
+## Errors
+
+### Inside Rust
+
+```rust
+pub type Result<T, E = Error> = core::result::Result<T, E>;
+pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
+
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum Error {
+    #[error("not found ({code})")]          NotFound { code: ErrorCode, target: Target },
+    #[error("already exists ({code})")]     AlreadyExists { code: ErrorCode, target: Target },
+    #[error("invalid input ({code})")]      Invalid { code: ErrorCode, target: Target },
+    #[error("changed meanwhile ({code})")]  Conflict { code: ErrorCode, target: Target },
+    #[error("not supported ({code})")]      Unsupported { code: ErrorCode },
+    #[error("not allowed ({code})")]        Denied { code: ErrorCode, target: Target },
+    #[error("the vault is not open")]       Closed,
+    #[error("the vault is open elsewhere")] Busy,         // native only
+    #[error("interrupted ({code})")]        Interrupted { code: ErrorCode },  // web only
+    #[error("cancelled")]                   Cancelled,
+    #[error("storage failed ({code})")]
+    Storage { code: ErrorCode, target: Target, #[source] source: Option<BoxError> },
+    #[error("data is damaged ({code})")]
+    Corrupt { code: ErrorCode, target: Target, #[source] source: Option<BoxError> },
+    #[error("internal error ({code})")]
+    Internal { code: ErrorCode, #[source] source: Option<BoxError> },
+}
+
+pub enum Target { None, File(FileId), Path(VaultPath), Session(SessionId) }
+
+impl Error {
+    pub fn kind(&self) -> ErrorKind;
+    pub fn code(&self) -> ErrorCode;
+    pub fn is_retryable(&self) -> bool;
+}
+```
+
+`Display` holds only fixed text and the code, never a path, a title, note text, an id or
+a key. `Debug` is safe only as far as its parts are: `VaultPath` redacts itself, but a
+`source` may hold anything, so neither `Debug` of an `Error` nor `detail` goes into an
+error report (P5-09a).
+
+Panics are bugs. Natively UniFFI turns one into its internal-error exception. On the web
+a panic traps the Wasm instance: `console_error_panic_hook` logs it, `CoreWorker` posts
+`Fatal`, and the tab starts a new worker, which leads to a new epoch.
+
+### Kinds and codes
+
+`ErrorCode` is a closed, `#[non_exhaustive]` enum, always present. A client treats an
+unknown code as `other` and an unknown kind as `internal`.
+
+| Kind | Codes | Retryable |
+|---|---|---|
+| `notFound` | `file`, `folder`, `session`, `subscription`, `vault` | no |
+| `alreadyExists` | `file`, `folder`, `vault` | no |
+| `invalid` | `pathEmpty`, `pathSegment`, `pathNotUtf8`, `idMalformed`, `notANote`, `updateMalformed`, `badMessage`, `vaultMismatch` | no |
+| `conflict` | `changedInStorage`, `lineageChanged` | no: the caller must refetch first |
+| `unsupported` | `unknownRequest`, `capability`, `protocolVersion` | no |
+| `denied` | `readOnlyVault` (a write on a vault opened read-only), `permissionLost` (the OS or browser revoked access; the UI asks the user to grant it again, then reopens) | no |
+| `closed` | `vaultClosed` | no |
+| `busy` | `vaultInUse` (native only; on the web a second tab becomes a follower) | yes |
+| `interrupted` | `leaderChanged` (web only: the request may or may not have happened) | yes, after refetching |
+| `cancelled` | `cancelled` | no |
+| `storage` | `io`, `quotaExceeded`, `noSpace`, `locked` | `io` and `locked` yes |
+| `corrupt` | `yjsUpdate`, `pathMap`, `stateStore` | no |
+| `internal` | `bug`, `panic`, `other` | no |
+
+### At a boundary
+
+```rust
+#[derive(Debug, thiserror::Error, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
+#[non_exhaustive]
+pub enum CoreError {
+    #[error("{message}")]
+    NotFound { code: ErrorCode, message: String, retryable: bool,
+               file_id: Option<FileId>, path: Option<VaultPath>, detail: Option<String> },
+    // ... one variant per ErrorKind, each with the same six fields.
+}
+```
+
+| Field | Holds | Safe in an error report |
+|---|---|---|
+| `kind` (tag) | The `ErrorKind` | yes |
+| `code` | The `ErrorCode`; the UI translates on `kind` and `code` | yes |
+| `message` | `Display` of the `Error`, in English | yes |
+| `retryable` | `Error::is_retryable` | yes |
+| `fileId` | From `target` | no |
+| `path` | From `target` | no |
+| `detail` | The `source` chain as text, for a local developer log | no |
+
+Kotlin sees a sealed `CoreException` (`CoreException.NotFound`, ...), Swift an `enum
+CoreError: Error`, TypeScript a union discriminated on `kind`.
+
+## Events
+
+```rust
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
+#[non_exhaustive]
+pub enum Event {
+    VaultState { state: VaultState },
+    ScanProgress { done: u32, total: u32 },
+    EntryCreated { entry: FileEntry, origin: Origin },
+    EntryRenamed { entry: FileEntry, from: VaultPath, origin: Origin },
+    EntryDeleted { id: FileId, path: VaultPath, origin: Origin },
+    FolderCreated { path: VaultPath, origin: Origin },
+    FolderRenamed { from: VaultPath, to: VaultPath, origin: Origin },
+    FolderDeleted { path: VaultPath, origin: Origin },
+    /// Content changed. Metadata and index rows may now differ. Coalesced.
+    FileChanged { id: FileId, origin: Origin },
+    FileIdReplaced { old: FileId, new: FileId },
+    /// At most 256 ids. Above that, `ids` is empty and `all` is true: refetch everything.
+    IndexUpdated { ids: Vec<FileId>, all: bool },
+    /// A background failure no request is waiting for.
+    Warning { error: CoreError },
+    /// This many events were dropped. Refetch what is on screen.
+    Lagged { missed: u32 },
+}
+
+#[serde(tag = "type", rename_all = "camelCase")]
+#[non_exhaustive]
+pub enum Origin { Local, Disk, Sync, Agent }
+
+pub struct Subscription { /* receiver */ }
+impl Subscription {
+    pub async fn next(&self) -> Option<Event>;   // None after close or vault close
+    pub fn close(&self);
+}
+impl Stream for Subscription { type Item = Event; /* ... */ }
+```
+
+`Origin` is a tagged object (`{ "type": "agent" }`), not a bare string, so a later row
+can add fields (an agent run id, the device a sync change came from) without breaking
+clients.
+
+Delivery rules:
+
+1. Events are sent after the change they describe is committed, in commit order, per
+   subscription.
+2. Each subscription has a bounded queue (1,024 events to start with). When it is full,
+   later events are counted and dropped, and `Lagged { missed }` is delivered once there
+   is room.
+3. Document changes are not events. They go only to their session as `DocEvent`s, are
+   never dropped, and are merged only within runs of one origin.
+4. On the worker protocol, the `Entry*` and `Folder*` events that a request causes
+   synchronously are posted before its reply. `FileChanged`, `IndexUpdated` and anything
+   else that follows in the background may come after it.
+5. Events are fire-and-forget. A client that missed events (`Lagged`, a new epoch)
+   refetches.
+
+The sync engine (P4-08) adds a sync status event and the agent (P3-07, P3-10) adds run
+events, each in the pull request that adds it, with its row in the tables below.
+
+## Several tabs on the web
+
+This follows the P0-S1 finding: SQLite in OPFS through the sahpool VFS holds an
+exclusive handle on every pool file, so only one worker per vault can open it.
+
+```
+ Tab A (leader for vault V)                           Tab B (follower for vault V)
+ UI ──W── worker A: holds Web Lock, runs CoreWorker   UI ──W── worker B: forwards only
+                 ▲                                                  │
+                 └────────────── T: BroadcastChannel ───────────────┘
+```
+
+- Every tab runs the same worker script. For vault `V` it asks for the Web Lock
+  `robsidian-vault-<VaultId>`. The holder loads the Wasm module, opens the sahpool
+  directory `robsidian/<VaultId>/` and runs `CoreWorker`. The others are followers and
+  wait in the lock's queue. Two tabs on two vaults are both leaders.
+- Followers talk to the leader on the `BroadcastChannel`
+  `robsidian-v<PROTOCOL_VERSION>-vault-<VaultId>`. Each tab's worker makes a random
+  `ClientId` when it starts. The core keys requests by `(ClientId, RequestId)` and routes
+  every reply, event and `DocEvent` to one client.
+- `BroadcastChannel` has no transfer list, so bytes are copied once on T. They are
+  moved, not copied, only between a tab's UI and its own worker (W).
+- A follower that closes sends `Bye`. A follower that crashes is found by its per-tab
+  lock `robsidian-client-<ClientId>`, which the tab holds for its lifetime: the leader
+  waits on that lock and, when it is granted, drops that client's sessions and
+  subscriptions.
+- `Busy` never reaches a web UI. A second tab is a follower, not a refusal.
+- Every client sends `OpenVault` for the vault its tab shows. On the leader it opens the
+  vault the first time and returns `VaultInfo` after that; a different vault fails with
+  `invalid`/`vaultMismatch`. `CloseVault` detaches one client. The vault closes when the
+  last client leaves or the leader tab closes.
+
+### Epochs
+
+Each `CoreWorker` makes a random `Epoch` when it starts and sends it in `Ready`. When the
+leader tab goes away, the next tab in the lock queue becomes leader, starts a core with a
+new epoch and announces it (`Leader` on T, then `Epoch` to each tab's UI).
+
+On a new epoch a client:
+
+1. Subscribes again and reopens its document sessions. Session and subscription ids are
+   per epoch. Reopening sends the editor's missing updates (see
+   [Document sessions](#document-sessions)), which covers any `ApplyUpdate` that was in
+   flight.
+2. Resends pending reads and `Subscribe` as they are; they have no effect to repeat.
+3. Does not resend pending `CreateNote`, `WriteFile`, `Rename`, `Delete`,
+   `CreateFolder`, `RenameFolder` or `DeleteFolder`. The tab's worker fails each with
+   `interrupted`/`leaderChanged` (retryable): the old leader may or may not have applied
+   it, so the UI refetches before it retries.
+
+### Version skew
+
+After a deploy, an old tab and a new tab may be open on the same vault.
+
+- `PROTOCOL_VERSION` is in the follower's `Hello`, in the channel name, and in every
+  leader announcement, so a tab never forwards to a leader of another version.
+- The lock name has no version. The sahpool files are shared by every version, so one
+  lock must guard them; a versioned lock would let an old and a new leader both try to
+  open them.
+- A version-free control channel `robsidian-control-<VaultId>` carries only
+  `{ type: "leader", protocolVersion, epoch }` and `{ type: "newer", protocolVersion }`.
+  A tab that sees a newer version there posts `ReloadRequired` to its UI and stops
+  forwarding; when it is the leader, it closes the vault and releases the lock after its
+  UI reloads, so the newer tab becomes leader. A newer tab that finds an older leader
+  says `newer` and waits.
+- The `StateStore` carries a schema version (P1-01a), so a core never opens state
+  written by a newer one.
+
+## The facades
+
+### `core-wasm`: the worker
+
+The Wasm module is loaded only by the leader's worker. Its whole `wasm-bindgen` surface:
+
+```rust
+#[wasm_bindgen]
+pub struct CoreWorker { /* WebEnv, Option<Vault>, clients, sessions, subscriptions */ }
+
+#[wasm_bindgen]
+impl CoreWorker {
+    /// `post(to, message, transfer)` delivers one ServerMessage to one client. The glue
+    /// posts it to its own UI (with the transfer list) or on T (without).
+    #[wasm_bindgen(constructor)]
+    pub fn new(post: js_sys::Function) -> CoreWorker;
+    /// One ClientMessage from one client. Never throws: problems are replied to.
+    pub fn receive(&self, client: String, message: JsValue);
+    /// The client's tab is gone: drop its sessions and subscriptions.
+    pub fn client_gone(&self, client: String);
+    pub fn epoch(&self) -> String;
+}
+```
+
+The worker glue (P0-05b, in `apps/web`) handles the locks, the channels, `Hello`, `Bye`
+and epochs, and calls these four methods.
+
+Each message is parsed in two stages: first `{ type, id }`, then the body. A body that
+does not parse is answered with that id and `invalid`/`badMessage`; an unknown request
+type with `unsupported`/`unknownRequest`. A message whose id cannot be read is dropped
+and counted.
+
+Conversion uses `serde-wasm-bindgen` with these settings, which P0-05a keeps:
+
+```rust
+const SERIALIZER: serde_wasm_bindgen::Serializer = serde_wasm_bindgen::Serializer::new()
+    .serialize_missing_as_null(true)   // Option::None is `null`, as ts-rs declares it
+    .serialize_maps_as_objects(true);  // no map crosses; this keeps one plain if it ever does
+// Bytes stay Uint8Array (the default). u64/i64 stay numbers and fail above 2^53.
+```
+
+### Messages (sketch for P0-05a)
+
+No enum that crosses a boundary has a newtype variant. Serde's internally tagged enums
+buffer a newtype variant's content and merge the tag into it, which is fragile for bytes
+and for nested tags; every variant is a struct variant, and a reply carries its value in
+a `value` field.
+
+```rust
+pub const PROTOCOL_VERSION: u32 = 1;
+
+// W and B: UI to worker.
+#[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum ClientMessage {
+    Request { id: RequestId, request: Request },
+    Cancel { id: RequestId },
+}
+
+// W and B: worker to UI.
+#[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum ServerMessage {
+    Ready { protocol_version: u32, core_version: String, epoch: Epoch, role: Role },
+    Epoch { epoch: Epoch },                       // a new leader; reopen everything
+    ReloadRequired { protocol_version: u32 },     // another tab runs a newer version
+    Reply { id: RequestId, outcome: Outcome },
+    Event { sub: SubscriptionId, event: Event },
+    Doc { session: SessionId, event: DocEvent },
+    Fatal { message: String },                    // not safe in an error report
+}
+
+#[serde(rename_all = "camelCase")]
+pub enum Role { Leader, Follower }
+
+#[serde(tag = "status", rename_all = "camelCase")]
+pub enum Outcome { Ok { value: Reply }, Err { error: CoreError } }
+
+#[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum Request {
+    OpenVault { spec: StorageSpec, options: VaultOptions },        // -> VaultInfo
+    CloseVault,                                                    // -> Unit
+    VaultInfo,                                                     // -> VaultInfo
+    List { dir: Option<VaultPath> },                               // -> DirListing
+    Entry { id: FileId },                                          // -> FileEntry
+    IdForPath { path: VaultPath },                                 // -> MaybeFileId
+    ReadText { id: FileId },                                       // -> Text
+    ReadBytes { id: FileId },                                      // -> Bytes
+    CreateNote { path: VaultPath, text: String },                  // -> FileEntry
+    WriteFile { path: VaultPath, bytes: Bytes, overwrite: bool },  // -> FileEntry
+    Rename { id: FileId, to: VaultPath, options: RenameOptions },  // -> FileEntry
+    Delete { id: FileId, mode: DeleteMode },                       // -> Unit
+    CreateFolder { path: VaultPath },                              // -> Unit
+    RenameFolder { from: VaultPath, to: VaultPath, options: RenameOptions }, // -> Unit
+    DeleteFolder { path: VaultPath, mode: DeleteMode },            // -> Unit
+    Metadata { id: FileId },                                       // -> NoteMetadata
+    ParseMarkdown { text: String },                                // -> NoteMetadata
+    OpenDoc { id: FileId },                                        // -> DocSnapshot
+    ApplyUpdate { session: SessionId, lineage: LineageId, update: Bytes }, // -> Unit
+    CloseDoc { session: SessionId },                               // -> Unit
+    Subscribe,                                                     // -> Subscribed
+    Unsubscribe { sub: SubscriptionId },                           // -> Unit
+}
+
+#[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum Reply {
+    Unit,
+    VaultInfo { value: VaultInfo },
+    DirListing { value: DirListing },
+    FileEntry { value: FileEntry },
+    MaybeFileId { value: Option<FileId> },
+    Text { value: String },
+    Bytes { value: Bytes },
+    NoteMetadata { value: NoteMetadata },
+    DocSnapshot { value: DocSnapshot },
+    Subscribed { value: SubscriptionId },
+}
+
+// T: between tabs' workers, on the BroadcastChannel.
+#[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum TabMessage {
+    Hello { client: ClientId, protocol_version: u32 },        // follower to leader
+    Forward { client: ClientId, message: ClientMessage },     // follower to leader
+    Bye { client: ClientId },                                 // follower to leader
+    Leader { epoch: Epoch, protocol_version: u32 },           // leader to all
+    Deliver { to: ClientId, message: ServerMessage },         // leader to one follower
+}
+
+// The version-free control channel.
+#[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum ControlMessage {
+    Leader { protocol_version: u32, epoch: Epoch },
+    Newer { protocol_version: u32 },
+}
+```
+
+Each `Request` maps to one `Vault` method. P0-05a may rename variants and add a typed
+response map on the TypeScript side. It may not add a type that is not in the tables
+below without adding it there. The browser round-trip test sends every message type
+through `serde-wasm-bindgen`, `postMessage` and `BroadcastChannel` and back.
+
+### Boundary B: the editor host
+
+On desktop and mobile the editor runs in a web view and talks to the native core over a
+bridge (P2-01, A-04, I-03). B is the editor-host subset of W, encoded as JSON:
+
+- Document requests: `OpenDoc`, `ApplyUpdate`, `CloseDoc`, and `ServerMessage::Doc`.
+- Read-only queries the editor needs while rendering: `Entry`, `IdForPath`, `ReadText`
+  and `Metadata` (embedded notes, hover previews), and the reserved `ResolveLink` and
+  `SuggestLinks` (P1-04b, P1-06c).
+- `Ready`, `Epoch`, `Reply`, `Fatal`. No vault events, no writes other than
+  `ApplyUpdate`.
+
+Bytes on B are base64 strings. That is done by the bridge codec (a wrapper around
+`serde_json` that writes and reads `bytes` as base64), not by a `serde` impl on `Bytes`:
+`serde-wasm-bindgen` also reports itself human-readable, so a `Bytes` impl that switched
+on it would send base64 to the worker too. The codec's round-trip test must cover bytes
+inside tagged messages, since internally tagged enums buffer their content before the
+codec sees it. P2-01 builds it.
+
+Attachment bytes (images, PDFs) do not travel on B. The host serves them to the web view
+through a custom URL scheme that resolves a `FileId` (P2-01 names it), so the web view
+loads them as it would any URL.
+
+### `core-ffi`: UniFFI
+
+A-02 adds UniFFI: a `uniffi` feature on `robsidian-core` that derives `uniffi::Record`,
+`Enum` and `Error` on the `api` types, custom types for the ids and `VaultPath`, and the
+objects below in `core-ffi`. P0-03b adds none of this; it keeps the `Send` test, which is
+what UniFFI needs from the core.
+
+```rust
+#[uniffi::export]
+pub async fn open_vault(spec: StorageSpec, options: VaultOptions)
+    -> Result<Arc<FfiVault>, CoreError>;
+
+#[uniffi::export]
+pub fn parse_markdown(text: String) -> NoteMetadata;
+
+#[derive(uniffi::Object)]
+pub struct FfiVault(Vault);
+
+#[uniffi::export]
+impl FfiVault {
+    pub fn info(&self) -> VaultInfo;
+    pub async fn ready(&self) -> Result<(), CoreError>;
+    pub async fn close(&self) -> Result<(), CoreError>;
+    pub async fn list(&self, dir: Option<VaultPath>) -> Result<DirListing, CoreError>;
+    // ... one method per Request variant, same arguments and results
+    pub async fn open_doc(&self, id: FileId) -> Result<Arc<FfiDocSession>, CoreError>;
+    pub fn subscribe(&self) -> Arc<FfiSubscription>;
+}
+
+#[derive(uniffi::Object)] pub struct FfiDocSession(/* DocSession + first snapshot */);
+#[derive(uniffi::Object)] pub struct FfiSubscription(Subscription);
+
+#[uniffi::export]
+impl FfiSubscription {
+    pub async fn next(&self) -> Option<Event>;   // a Kotlin Flow or Swift AsyncStream wraps it
+    pub fn close(&self);
+}
+
+uniffi::custom_type!(FileId, String, {
+    lower: |id| id.to_string(),
+    try_lift: |s| FileId::parse(&s).map_err(|e| uniffi::deps::anyhow::anyhow!(e.to_string())),
+});
+```
+
+Events are pulled, not pushed through a callback interface, so no foreign object has to
+be `Send + Sync` and no Rust thread calls into Kotlin or Swift. A-01 confirms this. The
+probe built this shape on uniffi 0.33.0: a custom type, an error enum with named fields,
+records, an `async` export.
+
+## What crosses a boundary
+
+| Code | Boundary | Transport |
+|---|---|---|
+| **W** | A tab's UI and its own worker | `wasm-bindgen` (`JsValue` through `serde-wasm-bindgen`) in the worker, `postMessage` with a transfer list to the UI |
+| **T** | A follower tab's worker and the leader's worker | `BroadcastChannel`, structured clone, no transfer list. Carries W's messages inside `TabMessage` |
+| **B** | The editor web view and the native host (desktop, Android, iOS) | JSON through the bridge codec; bytes as base64. The editor-host subset |
+| **U** | The core and Kotlin or Swift | UniFFI (A-02) |
+
+Shapes are TypeScript for W, T and B, and the UniFFI type for U. `ts-rs` generates the
+TypeScript (feature `ts`). Integers are `u32` unless noted. Every enum is
+`#[non_exhaustive]`; a client handles a tag it does not know.
+
+### On the `wasm-bindgen` ABI itself
+
+| Rust type | Direction | JS type |
+|---|---|---|
+| `CoreWorker` | exported class | `class CoreWorker { constructor(post: (to: ClientId, m: ServerMessage, transfer: Transferable[]) => void); receive(client: ClientId, m: ClientMessage): void; clientGone(client: ClientId): void; epoch(): Epoch; free(): void }` |
+| `js_sys::Function` | JS to Rust | the `post` callback |
+| `String` | JS to Rust | `ClientId` |
+| `JsValue` holding `ClientMessage` | JS to Rust | `ClientMessage` below |
+| `JsValue` holding `ServerMessage` | Rust to JS | `ServerMessage` below |
+
+No JS handle (`FileSystemHandle`, `File`, `Blob`, a stream) crosses W.
+
+### Identifiers and scalars
+
+| Rust type | W, T, B (TypeScript) | U (Kotlin / Swift) | Crosses | Notes |
+|---|---|---|---|---|
+| `FileId` | `string`, 36 characters, lowercase hyphenated UUID v4 | custom type over `String` | W T B U | Rejected unless canonical. Not safe in a report |
+| `VaultId` | `string`, same form | custom type over `String` | W T U | Local only. Not safe in a report |
+| `LineageId` | `string`, same form | custom type over `String` | W T B U | P1-02a |
+| `VaultPath` | `string`, vault-relative, `/`-separated | custom type over `String` | W T B U | Checked on the way in. Not safe in a report |
+| `ClientId` | `string`, 32 lowercase hex characters | not used | W T | Made by the tab's worker |
+| `Epoch` | `string`, 16 lowercase hex characters | not used | W T B | |
+| `SessionId` | `number` (u32) | `UInt` / `UInt32` | W T B U | Per epoch |
+| `SubscriptionId` | `number` (u32) | not used (the object is the subscription) | W T | Per epoch |
+| `RequestId` | `number` (u32) | not used | W T B | Unique per client |
+| `Timestamp` | `number`, integer ms since the Unix epoch (i64, within ±2^53) | `Long` / `Int64` | W T U | `#[ts(type = "number")]`, since ts-rs would say `bigint` |
+| `Bytes` (`Vec<u8>`, `serde_bytes`) | `Uint8Array` on W and T; base64 `string` on B | `ByteArray` / `Data` | W T B U | Moved on W, copied on T |
+| `u64` sizes | `number` (≤ 2^53) | `ULong` / `UInt64` | W T U | `#[ts(type = "number")]` |
+
+### Vault and files
+
+| Rust type | Serialized shape (TypeScript) | U | Crosses | Row |
+|---|---|---|---|---|
+| `StorageSpec` | `{ type: "memory" } \| { type: "browser", vaultId: VaultId } \| { type: "folder", path: string }` | enum | W T U | P0-03b; P1-01a details `browser`; A-05 adds `androidTree` |
+| `VaultOptions` | `{ readOnly: boolean, writeDebounceMs: number }` | record | W T U | P0-03b |
+| `VaultInfo` | `{ vaultId: VaultId, name: string, state: VaultState, caps: StorageCaps, readOnly: boolean }`. `name` is not safe in a report | record | W T U | P0-03b |
+| `VaultState` | `"opening" \| "scanning" \| "ready" \| "closing" \| "closed" \| "failed"` | enum | W T U | P0-03b |
+| `StorageCaps` | `{ atomicWrite, atomicRename, watch, caseInsensitive, persistent: boolean }` | record | W T U | P1-01a may add flags |
+| `FileKind` | `"note" \| "attachment"` (`"canvas"` in phase 7) | enum | W T B U | P0-03b |
+| `FileEntry` | `{ id: FileId, path: VaultPath, kind: FileKind, size: number, modified: Timestamp }` | record | W T B U | P0-03b |
+| `DirListing` | `{ folders: VaultPath[], files: FileEntry[] }` | record | W T U | P0-03b |
+| `RenameOptions` | `{ updateLinks: boolean }` | record | W T U | P1-08a |
+| `DeleteMode` | `"trash" \| "permanent"` | enum | W T U | P1-08b |
+
+### Markdown metadata (P0-04 fills in the fields)
+
+Ranges are UTF-16 code units from the start of the note text, the unit CodeMirror and
+Kotlin use; Swift converts through `String.UTF16View`. The core keeps UTF-8 byte offsets
+inside and converts in `api`.
+
+| Rust type | Serialized shape (TypeScript) | U | Crosses |
+|---|---|---|---|
+| `TextRange` | `{ start: number, end: number }` (u32, UTF-16, end exclusive) | record | W T B U |
+| `NoteMetadata` | `{ properties: Property[], frontmatter: TextRange \| null, headings: Heading[], links: Link[], tags: Tag[], tasks: TaskItem[], callouts: Callout[], blockIds: BlockId[] }` | record | W T B U |
+| `Property` | `{ key: string, value: PropertyValue, range: TextRange }` | record | W T B U |
+| `PropertyValue` | `{ type: "text", value: string } \| { type: "list", value: string[] } \| { type: "number", value: number } \| { type: "checkbox", value: boolean } \| { type: "date", value: string } \| { type: "dateTime", value: string } \| { type: "raw", value: string } \| { type: "null" }` | enum | W T B U |
+| `Heading` | `{ level: number (1–6), text: string, range: TextRange }` | record | W T B U |
+| `Link` | `{ target: string, subpath: string \| null, display: string \| null, embed: boolean, kind: LinkKind, range: TextRange }` | record | W T B U |
+| `LinkKind` | `"wiki" \| "markdown"` | enum | W T B U |
+| `Tag` | `{ name: string, range: TextRange, inFrontmatter: boolean }` | record | W T B U |
+| `TaskItem` | `{ status: string (the one character in [ ]), text: string, range: TextRange }` | record | W T B U |
+| `Callout` | `{ kind: string, title: string \| null, folded: boolean \| null, range: TextRange }` | record | W T B U |
+| `BlockId` | `{ id: string, range: TextRange }` | record | W T B U |
+
+`PropertyValue` is flat because Obsidian properties are flat (text, list, number,
+checkbox, date, date and time). Nested YAML passes as `raw` text. Dates are ISO 8601
+strings as written in the file.
+
+### Documents
+
+| Rust type | Serialized shape (TypeScript) | U | Crosses | Row |
+|---|---|---|---|---|
+| `DocSnapshot` | `{ session: SessionId, fileId: FileId, lineage: LineageId, update: Bytes, stateVector: Bytes }` (Yjs v1) | record | W T B U | P1-05a |
+| `DocEvent` | `{ type: "update", fileId: FileId, update: Bytes, origin: Origin } \| { type: "reset", snapshot: DocSnapshot }` | enum | W T B U | P1-05a |
+| `Origin` | `{ type: "local" } \| { type: "disk" } \| { type: "sync" } \| { type: "agent" }` | enum | W T B U | P1-02b |
+
+### Events
+
+| Rust type | Serialized shape (TypeScript) | U | Crosses |
+|---|---|---|---|
+| `Event` | `{ type: "vaultState", state } \| { type: "scanProgress", done, total } \| { type: "entryCreated", entry, origin } \| { type: "entryRenamed", entry, from, origin } \| { type: "entryDeleted", id, path, origin } \| { type: "folderCreated", path, origin } \| { type: "folderRenamed", from, to, origin } \| { type: "folderDeleted", path, origin } \| { type: "fileChanged", id, origin } \| { type: "fileIdReplaced", old, new } \| { type: "indexUpdated", ids: FileId[], all: boolean } \| { type: "warning", error: CoreError } \| { type: "lagged", missed }` | enum | W T U |
+
+### Errors
+
+| Rust type | Serialized shape (TypeScript) | U | Crosses |
+|---|---|---|---|
+| `ErrorKind` | `"notFound" \| "alreadyExists" \| "invalid" \| "conflict" \| "unsupported" \| "denied" \| "closed" \| "busy" \| "interrupted" \| "cancelled" \| "storage" \| "corrupt" \| "internal"` | enum | W T B U |
+| `ErrorCode` | a string from the [codes table](#kinds-and-codes), such as `"pathEmpty"` | enum | W T B U |
+| `CoreError` | `{ kind: ErrorKind, code: ErrorCode, message: string, retryable: boolean, fileId: FileId \| null, path: VaultPath \| null, detail: string \| null }` | error enum, one variant per kind | W T B U |
+
+### Protocol envelopes
+
+| Rust type | Serialized shape (TypeScript) | Crosses |
+|---|---|---|
+| `ClientMessage` | `{ type: "request", id: RequestId, request: Request } \| { type: "cancel", id: RequestId }` | W T B |
+| `Request` | `{ type: "openVault", spec, options } \| { type: "closeVault" } \| { type: "vaultInfo" } \| { type: "list", dir } \| { type: "entry", id } \| { type: "idForPath", path } \| { type: "readText", id } \| { type: "readBytes", id } \| { type: "createNote", path, text } \| { type: "writeFile", path, bytes, overwrite } \| { type: "rename", id, to, options } \| { type: "delete", id, mode } \| { type: "createFolder", path } \| { type: "renameFolder", from, to, options } \| { type: "deleteFolder", path, mode } \| { type: "metadata", id } \| { type: "parseMarkdown", text } \| { type: "openDoc", id } \| { type: "applyUpdate", session, lineage, update } \| { type: "closeDoc", session } \| { type: "subscribe" } \| { type: "unsubscribe", sub }` | W T (B: the editor-host subset) |
+| `ServerMessage` | `{ type: "ready", protocolVersion: number, coreVersion: string, epoch: Epoch, role: "leader" \| "follower" } \| { type: "epoch", epoch } \| { type: "reloadRequired", protocolVersion } \| { type: "reply", id, outcome: Outcome } \| { type: "event", sub, event: Event } \| { type: "doc", session, event: DocEvent } \| { type: "fatal", message: string }` | W T (B: no `event`, no `reloadRequired`) |
+| `Role` | `"leader" \| "follower"` | W T B |
+| `Outcome` | `{ status: "ok", value: Reply } \| { status: "err", error: CoreError }` | W T B |
+| `Reply` | `{ type: "unit" } \| { type: "vaultInfo", value: VaultInfo } \| { type: "dirListing", value: DirListing } \| { type: "fileEntry", value: FileEntry } \| { type: "maybeFileId", value: FileId \| null } \| { type: "text", value: string } \| { type: "bytes", value: Bytes } \| { type: "noteMetadata", value: NoteMetadata } \| { type: "docSnapshot", value: DocSnapshot } \| { type: "subscribed", value: SubscriptionId }` | W T B |
+| `TabMessage` | `{ type: "hello", client, protocolVersion } \| { type: "forward", client, message: ClientMessage } \| { type: "bye", client } \| { type: "leader", epoch, protocolVersion } \| { type: "deliver", to: ClientId, message: ServerMessage }` | T |
+| `ControlMessage` | `{ type: "leader", protocolVersion, epoch } \| { type: "newer", protocolVersion }` | T (control channel) |
+
+`Fatal.message` is a panic message and is not safe in an error report.
+
+### UniFFI objects (U only, A-02)
+
+| Rust type | Kotlin / Swift | Methods |
+|---|---|---|
+| `FfiVault` | class `FfiVault` | one per `Request` variant except `OpenVault`, `Subscribe` and the doc requests, plus `info`, `ready`, `close`, `subscribe`, `openDoc` |
+| `FfiDocSession` | class `FfiDocSession` | `snapshot`, `applyUpdate(lineage, update)`, `nextEvent` (async, returns `DocEvent?`), `close` |
+| `FfiSubscription` | class `FfiSubscription` | `next` (async, returns `Event?`), `close` |
+| free functions | top level | `openVault(spec, options)` (async), `parseMarkdown(text)` |
+
+### Reserved: types later rows add
+
+Not designed here. Each row adds its rows to the tables above in its own pull request.
+
+| Type or request | Row | Boundary | Note |
+|---|---|---|---|
+| `ListVaults`, `CreateVault`, `DeleteVault`, `VaultSummary` | P1-01a, P1-07 | W U | Before a vault is open. `DeleteVault` needs the user's confirmation |
+| `ResolveLink`, `SuggestLinks`, `LinkTarget` | P1-04b, P1-06c | W T B U | Editor autocomplete and link resolution |
+| `Search`, `SearchQuery`, `SearchHit`, `LinkRef`, outline and tag records | P1-04b, P5-01 | W T U | Index queries |
+| `GetVaultData`, `SetVaultData` | P1-07, P1-09 | W T U | Vault-level UI data as JSON text |
+| `ProposedEdit`, `AgentEvent`, `ToolCall` | P3-06a, P3-07, P3-10 | W T U | The agent's diffs and run events |
+| `ModelRequest`, `ModelChunk`, `ModelInfo` | P3-01, P3-02 | W, into JS | WebLLM runs in JS, so the web model backend calls out of Wasm |
+| Sync status event | P4-08 | W T U | |
+| `UnlockRequest` (passphrase, passkey PRF output, recovery phrase) | P4-05a/b | W U | The only key-related input that crosses. Zeroized after use, never logged, never in an error, never on T (it is sent to the core only from the leader's own tab, or the unlock moves to the leader). P4-01 defines it |
+| `DeviceInfo`, enrolment records | P4-10a | W T U | Public keys and labels only |
+
+### What never crosses
+
+- A `yrs::Doc`, a transaction, a `Storage`, a `StateStore`, an `Env` or any Rust handle
+  other than `CoreWorker` and the three UniFFI objects.
+- A JS handle into the core: file system handles, `File`, `Blob`, streams.
+- Any key, wrapped key, nonce, or the index. Keys are made and used inside the core
+  (P4-04).
+- An `Error`'s `source` as an object. It crosses only as `detail` text.
+- Maps. Lists of records are used, so that `serde-wasm-bindgen`, JSON and UniFFI agree.
+- To the sync service: no `FileId`, `VaultId`, path or type from these tables. The
+  service sees only the ciphertext envelopes and object ids P4-02 defines, and
+  `robsidian-sync-worker` does not depend on these types.
+
+### Keeping the list true
+
+P0-03b puts every type in the tables in `robsidian_core::api` and adds a test, run with
+`--features ts`, that exports their TypeScript into the web app (path chosen by P0-05a)
+and fails if the exported set differs from a list kept next to this note. CI fails when
+the generated TypeScript is out of date. P0-05a's browser round-trip test sends each
+message type across W and T and back.
+
+## Feature flags of `robsidian-core`
+
+Features add code and never change behaviour. A target difference is a `cfg`, not a
+feature. Markdown parsing, the index and SQLite are not features: every client needs
+them, and on the web SQLite is also where the files and state live (P0-S1).
+
+| Feature | Default | Adds | Targets |
+|---|---|---|---|
+| `ts` | no | `ts-rs` derives and the export test | all (dev and CI) |
+| `rt-tokio` | no | `TokioEnv` | native; `compile_error!` on Wasm |
+| `fs` | no | real-folder `Storage` with `notify` (P2-04) | native; `compile_error!` on Wasm |
+| `test-util` | no | `ManualEnv`, storage fault injection | all |
+| `uniffi` | no | Added by A-02, not P0-03b | native; `compile_error!` on Wasm |
+| `agent` | no | `rig-core`, `rig-durable`, agent tools (P3) | all |
+| `sync` | no | sync engine and crypto through `rencfs` (P4) | all |
+
+`core-ffi` enables `rt-tokio` (and `uniffi` from A-02). `robsidian-desktop` enables `fs`.
+
+## Crate versions
+
+Checked with `cargo search` and `cargo info` on 2 December 2026. Re-check before
+pinning.
+
+| Crate | Version | Used for | First row |
+|---|---|---|---|
+| `wasm-bindgen` | 0.2.130 (pinned `=` in the workspace) | `core-wasm` | P0-05b |
+| `wasm-bindgen-futures` | 0.4.80 | `WebEnv::spawn` | P0-05b |
+| `js-sys`, `web-sys` | 0.3.107 | `WebEnv` | P0-05b |
+| `serde` | 1.0.229 | every `api` type | P0-03b |
+| `serde_bytes` | 0.11.19 | `Bytes` | P0-03b |
+| `serde_json` | 1.0.154 | the bridge codec, tests | P0-05a |
+| `base64` | 0.23.1 | the bridge codec | P2-01 |
+| `serde-wasm-bindgen` | 0.6.5 | `JsValue` conversion | P0-05a |
+| `ts-rs` | 12.0.1 | TypeScript from Rust types | P0-03b |
+| `thiserror` | 2.0.21 | `Error`, `CoreError` | P0-03b |
+| `uuid` | 1.29.3, features `std`, `serde`, no RNG feature | ids | P0-03b |
+| `async-lock` | 3.5.0 | core state | P0-03b |
+| `async-channel` | 2.5.0 | subscriptions, doc event queues, `blocking` | P0-03b |
+| `futures-core`, `futures-util` | 0.3.34 | `Stream`, combinators | P0-03b |
+| `getrandom` | 0.4.3 (`wasm_js` feature in `core-wasm`; on 0.4 the feature alone is enough) | `Env::fill_random` | P0-03b |
+| `unicode-normalization` | 0.1.26 | `VaultPath::key` | P0-03b |
+| `tracing` | 0.1.44 | logs, under the rule above | P0-03b |
+| `comrak` | 1.2.0 | Markdown | P0-04 |
+| `yrs` | 0.28.2, default features | documents | P1-02b |
+| `rusqlite` | 0.43.0 | `StateStore`, index, browser files | P1-01b |
+| `sqlite-wasm-rs` | 0.6.3, feature `wasm-bindgen`, a direct dependency on Wasm | SQLite on Wasm | P1-01b |
+| `sqlite-wasm-vfs` | 0.3.0, feature `sahpool` | OPFS VFS on the web | P1-01b |
+| `tokio` | 1.54.1 | `TokioEnv` only | A-02 |
+| `uniffi` | 0.33.0; A-02 checks it matches `gobley` | `core-ffi` | A-02 |
+| `notify` | 9.0.0 | `fs` backend | P2-04 |
+| `blocking` | 1.7.0 | a candidate for the `fs` backend outside tokio | P2-04 |
+| `rig-core` | 0.47.1 | agent | P3-07 |
+
+## Open questions
+
+1. **When can a `FileId` be replaced?** This note assumes random ids and a permanent
+   alias. P1-02a states exactly when the genesis rule replaces an id (only before the
+   file's first upload, or also when two devices meet later) and how long the alias
+   table grows.
+2. **The vault registry.** Where the list of vaults lives on the web (it must be
+   readable by a tab that is not the leader of any vault) and natively. P1-01a decides.
+3. **Bookmarks and Obsidian.** Whether P1-09 imports `.obsidian/bookmarks.json` once,
+   keeps it in step, or ignores it.
+4. **Pull or callback events on UniFFI.** This note picks pull. A-01 confirms.
+5. **Unlock in a follower tab.** `UnlockRequest` must not travel on T. Either the leader
+   tab shows the unlock prompt, or the unlock moves to the tab that asked and makes it
+   leader. P4-05a decides.
+6. **Liveness of a follower.** The per-client Web Lock is an assumption that P0-05b must
+   check in Chromium, Firefox and Safari (P0-S1 measured only Chromium).
+
+Resolved since the first draft, by the review: where state lives natively (app data
+keyed by `VaultId`, outside the vault), several tabs (P0-S1's leader model), whether the
+server sees ids (it never does), `NoteId` renamed to `FileId`, bytes on B (base64 in the
+codec), cancelled writes (best effort, never `cancelled` after a commit), internally
+tagged newtype variants (banned), Swift offsets (UTF-16 kept).
+
+## Advisor review
+
+The advisor reviewed the first draft. Every point and what was done:
+
+| # | Point | Done |
+|---|---|---|
+| 1 | Multi-tab model from P0-S1, boundary T, `(ClientId, RequestId)`, per-client routing, bytes copied on T, `Busy` native only, lock and pool per `VaultId` | Applied: [Several tabs](#several-tabs-on-the-web), boundary T, `ClientId`, `TabMessage`, `Busy` marked native only |
+| 2 | `epoch` in `Ready`, a message for a new epoch, what is resent, `leaderChanged` for writes | Applied: `Epoch`, `ServerMessage::Epoch`, `TabMessage::Leader`, [Epochs](#epochs), `interrupted`/`leaderChanged`. One change: a pending `ApplyUpdate` is not resent as is, because its session id belongs to the old epoch; reopening the session sends the same updates through the state-vector diff |
+| 3 | `PROTOCOL_VERSION` in the hello, channel and lock names; the older tab reloads and never forwards | Applied to the hello and the channel name, plus a version-free control channel. Not applied to the lock name: the sahpool files are shared by every version, so they need one lock; a versioned lock would let an old and a new leader both try to open them |
+| 4 | `lineage` and `stateVector` in `DocSnapshot`; `Update \| Reset` per session | Applied, and `ApplyUpdate` carries the lineage it was made against |
+| 5 | Persistent alias for a replaced id, resolved at every entry; reset of open sessions; matching on the decrypted path map by clients | Applied in [FileId](#fileid); details to P1-02a |
+| 6 | `StateStore` opaque and owned by P1-01a; `VaultConfig` non-exhaustive with a constructor; `browser { vaultId }`; `rusqlite` not behind `index`; exact bytes on the web | Applied. The `index` and `markdown` features were removed altogether |
+| 7 | `rename_folder`, `delete_folder`, folder events | Applied: methods, requests, `FolderCreated`, `FolderRenamed`, `FolderDeleted` |
+| 8 | B as the editor-host subset, with read-only queries | Applied in [Boundary B](#boundary-b-the-editor-host); `VaultPath` and `NoteMetadata` now cross B |
+| 9 | `FileId` and `VaultId` are vault secrets; separate server object ids; `fileId` not safe in a report; `VaultId` local; `VaultInfo.name` sensitive | Applied |
+| 10 | Redacting `Debug` for `VaultPath`; `Fatal.message` not safe; no paths in tracing | Applied, and the tracing rule also bans ids |
+| 11 | Best-effort cancel | Applied in [Cancellation](#cancellation) |
+| 12 | Two-stage parsing, replies with the id | Applied |
+| 13 | No newtype variants in tagged enums; keep the browser round-trip test | Applied: every variant is a struct variant; `Reply` uses `value` |
+| 14 | Closed `code` enum, `retryable`, `Conflict` not retryable, codes for a read-only vault and lost permission | Applied: `ErrorCode`, the codes table, `denied`/`readOnlyVault` and `denied`/`permissionLost` |
+| 15 | `EntryRenamed` with the new `FileEntry`; merge only within one origin; events-before-reply only for synchronous `Entry*` | Applied (also for `Folder*`) |
+| 16 | Reserve `ListVaults`, `CreateVault`, `DeleteVault`; who mints `VaultId` | Applied |
+| 17 | No JS handles on W; import and export as batches; `write_file` onto a loaded note is diffed in | Applied |
+| 18 | Where UI state lives | Applied: [Where UI state lives](#where-ui-state-lives), with reserved vault-data requests |
+| 19 | `Env::spawn_blocking` | Applied, with the `blocking` helper and a rule for `rusqlite` |
+| 20 | Optional `version` and `identity` in `FileStat` | Applied; details to P1-01a |
+| 21 | State in app data keyed by `VaultId` | Applied |
+| 22 | Keep random ids; ask P1-02a when replacement happens | Applied: open question 1 |
+| 23 | Rename to `FileId`, field `id` | Applied. Records about one file use `id`; records that also carry a session or a path of their own (`DocSnapshot`, `DocEvent`, `CoreError`) use `fileId` so the meaning is plain |
+| 24 | Cut UniFFI from P0-03b, `EventFilter`, `Locked`, `encryptedAtRest`, the Swift offsets question | Applied |
+| 25 | Base64 in the bridge codec; attachments through a URL scheme | Applied |
+| 26 | Reserve `Transport`; cap `IndexUpdated`; say why `Origin` is an object | Applied |
