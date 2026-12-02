@@ -88,7 +88,7 @@ function tableOf(doc) {
 /** Compare a PNG buffer with a baseline in the page, where the browser can decode it. */
 async function matches(page, name, png) {
   const file = join(snapshots, name);
-  if (update || mayWriteMissing(file)) {
+  if (update || mayWriteMissing(file, png)) {
     mkdirSync(snapshots, { recursive: true });
     writeFileSync(file, png);
     console.log(`  wrote baseline ${name}`);

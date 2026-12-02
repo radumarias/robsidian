@@ -111,7 +111,7 @@ try {
     const shoot = async (name) => {
       const png = await el.screenshot({ animations: "disabled" });
       const file = join(dir, `live-preview-blocks-${name}-${scheme}.png`);
-      if (update || mayWriteMissing(file)) {
+      if (update || mayWriteMissing(file, png)) {
         writeFileSync(file, png);
         console.log(`wrote ${file}`);
         return;

@@ -289,7 +289,7 @@ try {
     if (scene.links) await settleLinks();
     const actual = await page.screenshot({ clip: await noteBox() });
     const file = path.join(baselines, `${scene.name}.png`);
-    if (UPDATE || mayWriteMissing(file)) {
+    if (UPDATE || mayWriteMissing(file, actual)) {
       if (!UPDATE) {
         console.log(`FAIL ${scene.name}: no baseline; run with UPDATE_SNAPSHOTS=1 to write it`);
         failed++;

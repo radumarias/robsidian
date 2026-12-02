@@ -128,7 +128,7 @@ try {
     }
     const png = await page.locator(".cm-editor").screenshot({ animations: "disabled" });
     const file = join(dir, `livepreview-${name}.png`);
-    if (update || mayWriteMissing(file)) {
+    if (update || mayWriteMissing(file, png)) {
       writeFileSync(file, png);
       console.log(`wrote ${file}`);
     } else {

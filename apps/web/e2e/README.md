@@ -42,6 +42,7 @@ artifact. Whether the job passes can only be seen once the branch is pushed.
   local runs against `e2e/snapshots/`. The CI runner's Chromium draws the same fonts with the
   same layout but lighter glyph edges (0.3-1.6% of pixels differ from the local pictures, found
   by reading the runner's actual images from the job log), so it needs its own set. On CI a
-  missing baseline fails the script instead of being written. When a scene changes on purpose, regenerate both: `pnpm --filter web
+  missing baseline fails the script instead of being written: the picture goes to the
+  `e2e-failures` artifact and into the log as a `CI-BASELINE <name> <base64>` line. When a scene changes on purpose, regenerate both: `pnpm --filter web
   e2e:snapshots:update` locally, and for the CI set take the `*.actual.png` files from the
   `e2e-failures` artifact into `e2e/snapshots-ci/` as the baselines.
