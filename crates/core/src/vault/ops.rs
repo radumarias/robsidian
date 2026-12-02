@@ -273,9 +273,15 @@ pub(crate) fn list(m: &Model, dir: Option<&VaultPath>) -> Result<DirListing> {
 
 /// The id reads and edits go to: a merged id answers for its keeper once the keeper's
 /// document is here; until then the loser held here answers for both (E5 while it
-/// waits).
+/// waits). Text follows only written `merged` marks (the twin merges write each with its
+/// text), so a loser whose merge the view decided and nobody has written yet still answers
+/// for itself.
 pub(crate) fn resolve_for_doc(m: &Model, id: FileId) -> FileId {
     let view = &m.vault.view;
+    let holder = super::after::written_keeper(m, id);
+    if m.stored.contains(&holder) {
+        return holder;
+    }
     let keeper = view.resolve(id);
     if m.stored.contains(&keeper) {
         return keeper;

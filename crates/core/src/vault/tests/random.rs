@@ -2210,13 +2210,14 @@ fn outside_change_survives_a_move() {
     assert_eq!(a.text(id), "A1b\nC3d\n");
 }
 
-/// I2: a twin merge puts the loser's text into the keeper's document at once, but writes
+/// I2: a twin merge put the loser's text into the keeper's document at once, but wrote
 /// the loser's `merged` state only with the repairs, after the 0 to 2 s jitter, and only
-/// if the clash is still there. A rename of the keeper in between (here on the same device;
-/// on another device it can be concurrent) ends the clash: the loser stays live, and its
-/// text is in both notes.
+/// if the clash was still there. A rename of the keeper in between (here on the same
+/// device; on another device it can be concurrent) ended the clash: the loser stayed live,
+/// and its text was in both notes. The same happened when a third note at the path, not a
+/// twin, arrived before the mark (the twins are then renamed apart). The text merge and the
+/// mark are now one commit, and text follows only a written mark.
 #[test]
-#[ignore = "P1-02b bug: a twin's text doubles when the keeper is renamed before the merge is written"]
 fn twin_merge_then_rename_doubles() {
     let env = env(0x02C3);
     let (a, b) = pair(&env, Backend::Memory);
@@ -2238,6 +2239,49 @@ fn twin_merge_then_rename_doubles() {
     crate::vault::testkit::exchange(&a, &b);
     let texts: Vec<String> = a.view().keys().map(|id| a.text(*id)).collect();
     for marker in ["R2b", "S1a"] {
+        let total: usize = texts.iter().map(|t| t.matches(marker).count()).sum();
+        assert_eq!(total, 1, "{marker} in {texts:?}");
+    }
+}
+
+/// I2, seed run 1692 (0x1f1ae2faa4dca82b) and five like it: twins merged on a device that
+/// had not yet seen a third note at their path, with another first text and a smaller
+/// `rev`. That note is the keeper of the three, the twins are not merged into it but
+/// renamed apart, and before the fix the loser's text, already in the other twin's
+/// document, was then in both.
+#[test]
+fn twins_then_a_third_note_at_their_path() {
+    let env = env(0x02C9);
+    let a = Device::new(&env, Backend::Memory);
+    let b = Device::new(&env, Backend::Memory);
+    let c = Device::new(&env, Backend::Memory);
+    for d in [&a, &b, &c] {
+        d.run(d.vault.attach_as_creator()).unwrap();
+    }
+    // The twins get `rev` 2, the third note `rev` 1.
+    a.run(a.vault.create_folder(Device::path("x"))).unwrap();
+    b.run(b.vault.create_folder(Device::path("y"))).unwrap();
+    let ta = a.create("c.md", "#\n");
+    let tb = b.create("c.md", "#\n");
+    let third = c.create("c.md", "C3c\n");
+    a.insert(ta, 0, "A1a\n");
+    b.insert(tb, 0, "B2b\n");
+    for d in [&a, &b, &c] {
+        d.settle();
+    }
+    // A merges the twins, then hears of the third note before anything else.
+    crate::vault::testkit::try_send(&b, &a, false).unwrap();
+    crate::vault::testkit::try_send(&c, &a, false).unwrap();
+    for _ in 0..2 {
+        for (x, y) in [(&a, &b), (&b, &c), (&a, &c)] {
+            crate::vault::testkit::exchange(x, y);
+        }
+    }
+    crate::vault::testkit::assert_converged(&a, &b);
+    crate::vault::testkit::assert_converged(&a, &c);
+    assert_eq!(a.view()[&third], "c.md");
+    let texts: Vec<String> = a.view().keys().map(|id| a.text(*id)).collect();
+    for marker in ["A1a", "B2b", "C3c"] {
         let total: usize = texts.iter().map(|t| t.matches(marker).count()).sum();
         assert_eq!(total, 1, "{marker} in {texts:?}");
     }

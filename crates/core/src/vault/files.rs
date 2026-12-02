@@ -243,7 +243,13 @@ async fn leave(cx: &Arc<VaultInner>, m: &mut Model, id: FileId) -> Result<bool> 
     };
     let keeper = m.vault.view.resolve(id);
     if keeper != id {
-        if rec.kind == FileKind::Note && !(m.stored.contains(&keeper) && m.stored.contains(&id)) {
+        // A note's file waits until its text is in the keeper: both documents here and
+        // the merge written down to the keeper (the twin merges apply the text with it).
+        if rec.kind == FileKind::Note
+            && !(m.stored.contains(&keeper)
+                && m.stored.contains(&id)
+                && super::after::written_keeper(m, id) == keeper)
+        {
             return Ok(false);
         }
         if !confirm(cx, m, id).await? {
