@@ -1,12 +1,9 @@
 import type { SyntaxRenderer } from "../registry.ts";
 
 /**
- * ATX headings: the line always carries `cm-lp-heading cm-lp-hN`; the `#` marks and the
- * space after them (and a closing `##` with the space before it) are hidden unless the
- * cursor is on the line. The heading font comes from the syntax highlighter already.
- *
- * An example renderer that proves the framework. P1-06b owns the full heading set
- * (Setext headings, folding, styling).
+ * ATX headings (`# Title`): the line always carries `cm-lp-heading cm-lp-hN`; the `#` marks
+ * and the space after them (and a closing `##` with the space before it) are hidden unless
+ * the cursor is on the line. The heading font comes from the syntax highlighter.
  */
 export const headingRenderer: SyntaxRenderer = {
   name: "heading",
@@ -31,6 +28,24 @@ export const headingRenderer: SyntaxRenderer = {
         cx.hide(start, mark.to);
       }
     }
+  },
+};
+
+/**
+ * Setext headings (a line of text underlined with `===` or `---`). The text lines are styled
+ * as a heading; the underline cannot be hidden (it is a line of its own), so it is shrunk
+ * and dimmed until the cursor is on the heading.
+ */
+export const setextHeadingRenderer: SyntaxRenderer = {
+  name: "setext-heading",
+  nodes: ["SetextHeading1", "SetextHeading2"],
+  reveal: "lines",
+  render(ref, cx) {
+    const level = ref.name.charCodeAt(ref.name.length - 1) - 48;
+    const doc = cx.state.doc;
+    const last = doc.lineAt(ref.to).number;
+    for (let n = doc.lineAt(ref.from).number; n < last; n++) cx.line(doc.line(n).from, `cm-lp-heading cm-lp-h${level}`);
+    if (!cx.revealed) cx.line(doc.line(last).from, "cm-lp-setext-underline");
   },
 };
 
