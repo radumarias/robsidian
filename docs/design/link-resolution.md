@@ -269,7 +269,7 @@ A device that receives a rename never rewrites (L2): rewriting happens only in t
   `rw` ranges they rely on are written from now on, so the journal and L3 can be added
   without a format change. Until then, after two concurrent renames that both rewrote one
   link, that link can read `[[BarBaz]]` and show as unresolved (the case the note's E37
-  describes before L3). Proposed as its own row before P4's sync is switched on.
+  describes before L3). Row P1-08c, before P4's sync is switched on (P4-08 needs it).
 - **Reference-style Markdown links** are stranded, as above.
 - `rw` keeps only the last rename's ranges on a register: a note rewritten by an earlier
   rename of the same file, and deleted concurrently with it, can still come back after a

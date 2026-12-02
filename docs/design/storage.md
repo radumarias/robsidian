@@ -1124,7 +1124,7 @@ old or new bytes.
 
 On the reference laptop, p95, for a 5,000-note vault. P1-16b measures them; P5-09b
 again across platforms. Web numbers are Chromium's until the P0-S1 gap is closed, and
-the web write budget is provisional until P1-16b measures it.
+the web write budget was set by the P1-17 gate from P1-16b's measurements.
 P1-16b's measurements, the misses and their owners are in
 [performance.md](performance.md).
 
@@ -1133,11 +1133,11 @@ P1-16b's measurements, the misses and their owners are in
 | Open the stores: lock, pool install, database, schema check (Wasm fetch and compile not included) | 150 ms | 50 ms | P0-S1: 40 to 93 ms, flat in size |
 | Recursive `list` of the vault | 30 ms | 150 ms warm | One query; a directory walk |
 | `read` of one 20 KB note | 2 ms | 2 ms warm | One row; one file |
-| Durable write of one 20 KB note with its state | 10 ms (provisional) | 25 ms: the file plus one state commit | One 2.4 ms commit (the in-memory index is updated outside it, [index.md](index.md)); `fsync` of file and folder, then the step-1 commit (step 3 is lazy) |
+| Durable write of one 20 KB note with its state | 50 ms (set by the P1-17 gate from P1-16b's 18.5 to 45 ms; the editor does not wait on it) | 25 ms: the file plus one state commit | One commit (the in-memory index is updated outside it, [index.md](index.md)): 2.4 ms for small rows in P0-S1, more with a 20 KB chunk's overflow pages and the journal (P1-16b); `fsync` of file and folder, then the step-1 commit (step 3 is lazy) |
 | Import 1,000 notes | 1.5 s | 3 s | A few hundred files per transaction |
 | Rename a folder with 1,000 notes, storage part | 10 ms | 10 ms | One row; one `rename` |
 | Outside edit to `StorageEvent` | | 500 ms | The debouncer window |
-| Peak Wasm memory above idle while reading or writing an attachment of any size | 4 MB | | Bounded by the chunk and range size, not the file size |
+| Peak Wasm memory above a warm SQLite page cache while reading or writing an attachment of any size | 4 MB | | Bounded by the chunk, flush and range size, not the file size. The page cache (up to 16 MB in `sqlite-wasm-rs`) fills once and is not counted (P1-17 gate); its size is P1-15c's |
 | Database size against the bytes of all files | at most 1.3 times | | Page and chunk overhead; checked after an import of the fixture vault |
 | Export throughput, worker to zip | 30 MB/s | | `ReadFileRange` in 4 MB ranges |
 | Leader takeover until requests flow again | 250 ms plus the open | | P0-S1: 60 to 94 ms for the lock |

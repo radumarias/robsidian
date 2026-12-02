@@ -12,6 +12,7 @@ specification. See "Where the work is managed" below.
 | [tasks-v1.md](tasks-v1.md) | Phases 0 to 5, the v1 line, broken down to substeps |
 | [tasks-after-v1.md](tasks-after-v1.md) | Locked vaults, Android, canvas and media, collaboration, iOS, at step level |
 | [tasks-rencfs.md](tasks-rencfs.md) | Work in `xoriors/rencfs` that Robsidian depends on |
+| [gate-p1.md](gate-p1.md) | The Phase 1 gate: each row's check, the bug list, the plan changes and the owner's decisions |
 | `TASKS.md` in `radumarias/rig-durable` | The durable agent crate, in its own repo |
 
 ## How to read a row
