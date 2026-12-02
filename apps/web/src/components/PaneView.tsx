@@ -2,10 +2,10 @@ import { lazy, Suspense, useRef } from "react";
 import type { PaneNode } from "../layout/model.ts";
 import { useShell } from "../state/index.ts";
 import { getView } from "../panels/registry.tsx";
-import { StarButton } from "../panels/StarButton.tsx";
-import { isViewPath } from "../views/paths.ts";
 import { confirmClose } from "../singlefile/close.ts";
 import { useDirty } from "../singlefile/hooks.ts";
+import { StarButton } from "../panels/StarButton.tsx";
+import { isViewPath } from "../views/paths.ts";
 
 // CodeMirror and the HTML converter load when the first note opens, not with the shell.
 const EditorView = lazy(() => import("../editor/EditorView.tsx").then((m) => ({ default: m.EditorView })));

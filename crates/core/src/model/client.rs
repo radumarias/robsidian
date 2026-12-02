@@ -100,6 +100,31 @@ pub(crate) fn covers(a: &StateVector, b: &StateVector) -> bool {
     b.iter().all(|(client, clock)| a.get(client) >= *clock)
 }
 
+/// Whether `a` holds everything `b` holds apart from the clock ranges in `except`
+/// (`(client, from, to)`, `to` exclusive): what a deleted note's `gone` must cover of its
+/// state vector, the ranges a link rewrite listed in `rw` aside (E7a).
+pub(crate) fn covers_except(a: &StateVector, b: &StateVector, except: &[(u64, u64, u64)]) -> bool {
+    b.iter().all(|(client, clock)| {
+        let mut at = u64::from(a.get(client));
+        let clock = u64::from(*clock);
+        // Ranges can chain: walk forward while one starts at or before where we are.
+        loop {
+            if at >= clock {
+                return true;
+            }
+            let next = except
+                .iter()
+                .filter(|(c, from, to)| *c == client.get() && *from <= at && *to > at)
+                .map(|(_, _, to)| *to)
+                .max();
+            match next {
+                Some(to) => at = to,
+                None => return false,
+            }
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

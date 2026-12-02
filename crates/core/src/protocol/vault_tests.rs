@@ -429,7 +429,7 @@ fn an_open_vault_serves_the_tree_content_and_folders_and_survives_a_reopen() {
     );
     let other = f.entry(Request::CreateNote {
         path: path("Ideas.md"),
-        text: String::new(),
+        text: "See [[Plan]] and [p](Notes/Plan.md).\n".into(),
     });
 
     assert_eq!(
@@ -487,12 +487,16 @@ fn an_open_vault_serves_the_tree_content_and_folders_and_survives_a_reopen() {
         assert!(listed.contains(&want), "{want:?} in {listed:?}");
     }
 
-    // Rename a note and a folder; the note keeps its id.
+    // Rename a note and a folder; the note keeps its id, and links to it follow (P1-08a).
     let renamed = f.entry(Request::Rename {
         id: note.id,
         to: path("Notes/Roadmap.md"),
-        options: RenameOptions::default(),
+        options: RenameOptions { update_links: true },
     });
+    assert_eq!(
+        f.text(other.id),
+        "See [[Roadmap]] and [p](Notes/Roadmap.md).\n"
+    );
     assert_eq!(renamed.id, note.id);
     assert!(f.events(sub).iter().any(|e| matches!(
         e,
@@ -502,9 +506,13 @@ fn an_open_vault_serves_the_tree_content_and_folders_and_survives_a_reopen() {
     f.ok(Request::RenameFolder {
         from: path("Notes"),
         to: path("Work"),
-        options: RenameOptions::default(),
+        options: RenameOptions { update_links: true },
     });
     assert_eq!(f.id_for("Work/Roadmap.md"), Some(note.id));
+    assert_eq!(
+        f.text(other.id),
+        "See [[Roadmap]] and [p](Work/Roadmap.md).\n"
+    );
     assert_eq!(f.id_for("Notes/Roadmap.md"), None);
 
     // Delete a note, make and delete a folder.
