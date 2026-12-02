@@ -58,6 +58,38 @@ pub(super) struct Db {
     pub(super) faults: Mutex<Faults>,
 }
 
+/// Where one write transaction is, shared by its future and its blocking work, so that
+/// dropping the future decides the write ([`Db::write`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum WritePhase {
+    #[default]
+    Pending,
+    Cancelled,
+    Done,
+}
+
+#[derive(Default)]
+struct WriteTicket(Arc<Mutex<WritePhase>>);
+
+impl WriteTicket {
+    fn cancelled(&self) -> bool {
+        *lock(&self.0) == WritePhase::Cancelled
+    }
+}
+
+/// Held by the write future; dropping it before the commit cancels the write, and a drop
+/// during the commit waits for it.
+struct TicketGuard(Arc<Mutex<WritePhase>>);
+
+impl Drop for TicketGuard {
+    fn drop(&mut self) {
+        let mut phase = lock(&self.0);
+        if *phase == WritePhase::Pending {
+            *phase = WritePhase::Cancelled;
+        }
+    }
+}
+
 /// The state store's fault tools (feature `test-util`).
 #[cfg(any(test, feature = "test-util"))]
 #[derive(Default)]
@@ -157,6 +189,14 @@ impl Db {
     /// One write transaction on the writer connection: natively on
     /// [`Env::spawn_blocking`], on Wasm inline. Commits when `f` returns `Ok`, rolls back
     /// otherwise.
+    ///
+    /// Dropping the future decides the write: once the drop returns, the transaction has
+    /// either committed (and every later read sees it) or it never will. Natively the
+    /// blocking work runs on another thread and outlives the future, so without this a
+    /// dropped write could commit after the caller had moved on and read the old bytes:
+    /// two reads after the drop would disagree (the conformance case
+    /// `dropped_write_future`). A drop that lands while the commit runs waits for it; that
+    /// is one commit at most, and never on Wasm, where the work runs inline.
     pub(super) async fn write<R, E>(
         self: &Arc<Self>,
         f: impl FnOnce(&Transaction<'_>) -> Result<R, E> + MaybeSend + 'static,
@@ -169,20 +209,40 @@ impl Db {
         if lock(&self.faults).fails(true) {
             return Err(E::from(StorageErrorKind::Io.into()));
         }
+        let ticket = WriteTicket::default();
+        let guard = TicketGuard(Arc::clone(&ticket.0));
         let db = Arc::clone(self);
         let out = blocking(&*self.env, move || {
-            let mut guard = lock(&db.writer);
-            let conn = guard
+            // Nobody receives this: the future that would has been dropped.
+            let cancelled = || {
+                E::from(StorageError::with_source(
+                    StorageErrorKind::Io,
+                    "the write was dropped before it committed",
+                ))
+            };
+            if ticket.cancelled() {
+                return Err(cancelled());
+            }
+            let mut writer = lock(&db.writer);
+            let conn = writer
                 .as_mut()
                 .ok_or_else(|| E::from(StorageErrorKind::Closed.into()))?;
             let tx = conn
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(|e| E::from(e.into()))?;
             let value = f(&tx)?;
+            // The commit runs under the ticket, so a drop either comes first and the
+            // transaction rolls back, or waits until the commit is done.
+            let mut phase = lock(&ticket.0);
+            if *phase == WritePhase::Cancelled {
+                return Err(cancelled());
+            }
             tx.commit().map_err(|e| E::from(e.into()))?;
+            *phase = WritePhase::Done;
             Ok(value)
         })
         .await;
+        drop(guard);
         out.unwrap_or_else(|e| Err(E::from(StorageError::with_source(StorageErrorKind::Io, e))))
     }
 
