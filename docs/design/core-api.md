@@ -1298,7 +1298,8 @@ these points of this note. Each is applied above.
 2. **The vault registry.** Where the list of vaults lives on the web (it must be
    readable by a tab that is not the leader of any vault) and natively. P1-01a decides.
 3. **Bookmarks and Obsidian.** Whether P1-09 imports `.obsidian/bookmarks.json` once,
-   keeps it in step, or ignores it.
+   keeps it in step, or ignores it. Settled by P1-09: the app reads and writes the file itself, preserving unknown
+   fields. See [bookmarks.md](bookmarks.md).
 4. **Pull or callback events on UniFFI.** This note picks pull. A-01 confirms.
 5. **Unlock in a follower tab.** `UnlockRequest` must not travel on T. Either the leader
    tab shows the unlock prompt, or the unlock moves to the tab that asked and makes it
