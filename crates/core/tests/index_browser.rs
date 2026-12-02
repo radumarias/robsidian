@@ -243,3 +243,52 @@ async fn a_five_thousand_note_vault_reopens_within_the_budget() {
         assert!(build <= REOPEN_INDEX_MS, "the index phase took {build} ms");
     }
 }
+
+/// The queries of P1-04b run on the browser's SQLite: backlinks, tags with a nested
+/// parent, an outline, a mention and full-text search with FTS5's `snippet()` and
+/// `bm25()`, a word of a script without spaces through the trigram table.
+#[wasm_bindgen_test]
+async fn the_queries_run_in_the_browser() {
+    let env = env();
+    let sqlite = SqliteVault::memory(Arc::clone(&env)).unwrap();
+    let vault = Vault::open(VaultConfig::from_sqlite(sqlite, Arc::clone(&env)))
+        .await
+        .unwrap();
+    let path = |p: &str| VaultPath::new(p).unwrap();
+    let target = vault
+        .create_note(
+            path("Target.md"),
+            "---\naliases: [Goal]\n---\n# Target\n\n## Part\n\nCafé #a/b\n".to_owned(),
+        )
+        .await
+        .unwrap();
+    vault
+        .create_note(
+            path("Source.md"),
+            "See [[Target#Part]] and the goal. #a/c 東京の会議\n".to_owned(),
+        )
+        .await
+        .unwrap();
+    vault.ready().await.unwrap();
+
+    let backlinks = vault.backlinks(target.id).await.unwrap();
+    assert_eq!(backlinks.len(), 1);
+    assert_eq!(backlinks[0].from_path.as_str(), "Source.md");
+    let tags = vault.tags().await.unwrap();
+    let tags: Vec<_> = tags.iter().map(|t| (t.name.as_str(), t.count)).collect();
+    assert_eq!(tags, [("a", 2), ("a/b", 1), ("a/c", 1)]);
+    let outline = vault.outline(target.id).await.unwrap();
+    assert_eq!(outline.len(), 2);
+    let mentions = vault.unlinked_mentions(target.id).await.unwrap();
+    assert_eq!(mentions.len(), 1);
+    assert_eq!(mentions[0].name, "Goal");
+    let hits = vault.search("cafe".to_owned(), 10).await.unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].path.as_str(), "Target.md");
+    assert_eq!(hits[0].snippet.marks.len(), 1);
+    let hits = vault.search("会議".to_owned(), 10).await.unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].path.as_str(), "Source.md");
+    assert_eq!(hits[0].snippet.marks.len(), 1);
+    vault.close().await.unwrap();
+}

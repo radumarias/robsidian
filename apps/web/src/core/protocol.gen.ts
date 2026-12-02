@@ -601,6 +601,204 @@ depth: number,
 span: Span, };
 
 /**
+ * An alias of a note.
+ */
+export type AliasRef = { 
+/**
+ * The alias as written in the note's `aliases` property.
+ */
+alias: string, 
+/**
+ * The note that has it.
+ */
+id: FileId, 
+/**
+ * Where that note is.
+ */
+path: VaultPath, };
+
+/**
+ * A file by id and where it is now.
+ */
+export type FileRef = { 
+/**
+ * The file.
+ */
+id: FileId, 
+/**
+ * Where it is.
+ */
+path: VaultPath, };
+
+/**
+ * Where in a note a link was found.
+ */
+export type LinkOrigin = "link" | "embed" | "property";
+
+/**
+ * One link, embed or property link of a note and what it resolves to.
+ *
+ * A row of [`Vault::backlinks`](crate::Vault::backlinks),
+ * [`Vault::outgoing_links`](crate::Vault::outgoing_links) and
+ * [`Vault::unresolved_links`](crate::Vault::unresolved_links).
+ */
+export type LinkRef = { 
+/**
+ * The note that holds the link.
+ */
+from: FileId, 
+/**
+ * Where that note is.
+ */
+fromPath: VaultPath, 
+/**
+ * A body link, an embed, or a wikilink in a property.
+ */
+origin: LinkOrigin, 
+/**
+ * The syntax it was written in. A property link is always `wiki`.
+ */
+syntax: LinkKind, 
+/**
+ * The target as written: the path part, and the heading or block after it.
+ */
+target: LinkTarget, 
+/**
+ * The display text after the pipe of a wikilink, the text of a Markdown link, or the
+ * size of an embed.
+ */
+alias: string | null, 
+/**
+ * The top-level property a property link is under; `null` for body links.
+ */
+property: string | null, 
+/**
+ * The file it resolves to; `null` when it is unresolved.
+ */
+to: FileId | null, 
+/**
+ * Where that file is.
+ */
+toPath: VaultPath | null, 
+/**
+ * The whole link in the note's text, brackets included; `null` for a property link
+ * (the index does not keep a position inside the properties).
+ */
+span: Span | null, };
+
+/**
+ * A mention of a note's name or alias in another note's text, outside links.
+ */
+export type Mention = { 
+/**
+ * The note that mentions.
+ */
+id: FileId, 
+/**
+ * Where it is.
+ */
+path: VaultPath, 
+/**
+ * The name or alias that was found, as the mentioned note spells it.
+ */
+name: string, 
+/**
+ * The mention in the note's text.
+ */
+span: Span, 
+/**
+ * The line around it, with the mention marked.
+ */
+context: Snippet, };
+
+/**
+ * A note that matches a search.
+ */
+export type SearchHit = { 
+/**
+ * The note.
+ */
+id: FileId, 
+/**
+ * Where it is.
+ */
+path: VaultPath, 
+/**
+ * The note's name: its file name without `.md`, which is what the title column of
+ * the full-text index holds.
+ */
+title: string, 
+/**
+ * Text around the match, with the matched words marked.
+ */
+snippet: Snippet, };
+
+/**
+ * A piece of a note's text around a hit. The text has no markup, and a `…` at an end
+ * means the text was cut there. Line breaks are replaced by spaces.
+ */
+export type Snippet = { 
+/**
+ * The text.
+ */
+text: string, 
+/**
+ * The matched ranges, in order and without overlap.
+ */
+marks: Array<SnippetMark>, };
+
+/**
+ * A range of a [`Snippet`]'s text that matched.
+ */
+export type SnippetMark = { 
+/**
+ * First UTF-16 unit.
+ */
+start: number, 
+/**
+ * One past the last.
+ */
+end: number, };
+
+/**
+ * A tag and how often it is used.
+ *
+ * Tags compare without case, and a nested tag counts under every parent: `a/b/c` is also
+ * an occurrence of `a/b` and of `a`, as in Obsidian's tag pane.
+ */
+export type TagCount = { 
+/**
+ * The tag without `#`, spelled the way it is spelled most often (ties: the smaller
+ * spelling).
+ */
+name: string, 
+/**
+ * Occurrences in the vault: frontmatter and inline, the tag's own and its children's.
+ */
+count: number, 
+/**
+ * Notes that use the tag or a child of it.
+ */
+notes: number, };
+
+/**
+ * A task and the note it is in.
+ */
+export type TaskRef = { 
+/**
+ * The note.
+ */
+id: FileId, 
+/**
+ * Where it is.
+ */
+path: VaultPath, 
+/**
+ * The task; its span is in the note's text.
+ */
+task: Task, };
+
+/**
  * A change to an open document from any origin other than the session's own editor.
  * Never dropped.
  */
@@ -1219,7 +1417,39 @@ value: UploadId, } | { "type": "noteMetadata",
 /**
  * The metadata, boxed because it is far larger than every other reply.
  */
-value: NoteMetadata, } | { "type": "docSnapshot", 
+value: NoteMetadata, } | { "type": "linkRefs", 
+/**
+ * The links.
+ */
+value: Array<LinkRef>, } | { "type": "mentions", 
+/**
+ * The mentions.
+ */
+value: Array<Mention>, } | { "type": "tagCounts", 
+/**
+ * The tags.
+ */
+value: Array<TagCount>, } | { "type": "fileRefs", 
+/**
+ * The files.
+ */
+value: Array<FileRef>, } | { "type": "aliasRefs", 
+/**
+ * The aliases.
+ */
+value: Array<AliasRef>, } | { "type": "headings", 
+/**
+ * The headings.
+ */
+value: Array<Heading>, } | { "type": "taskRefs", 
+/**
+ * The tasks.
+ */
+value: Array<TaskRef>, } | { "type": "searchHits", 
+/**
+ * The hits.
+ */
+value: Array<SearchHit>, } | { "type": "docSnapshot", 
 /**
  * The whole state.
  */
@@ -1394,7 +1624,47 @@ id: FileId, } | { "type": "parseMarkdown",
 /**
  * The whole note.
  */
-text: string, } | { "type": "openDoc", 
+text: string, } | { "type": "backlinks", 
+/**
+ * The file.
+ */
+id: FileId, } | { "type": "outgoingLinks", 
+/**
+ * The note.
+ */
+id: FileId, } | { "type": "unresolvedLinks", 
+/**
+ * The note; `null` for the whole vault.
+ */
+id: FileId | null, } | { "type": "unlinkedMentions", 
+/**
+ * The note.
+ */
+id: FileId, } | { "type": "tags" } | { "type": "filesWithTag", 
+/**
+ * The tag, with or without `#`.
+ */
+tag: string, } | { "type": "aliases", 
+/**
+ * The note; `null` for every note.
+ */
+id: FileId | null, } | { "type": "outline", 
+/**
+ * The note.
+ */
+id: FileId, } | { "type": "tasks", 
+/**
+ * The note; `null` for every note.
+ */
+id: FileId | null, } | { "type": "search", 
+/**
+ * The query.
+ */
+query: string, 
+/**
+ * Most hits to return (500 at most).
+ */
+limit: number, } | { "type": "openDoc", 
 /**
  * The note.
  */
@@ -1568,6 +1838,16 @@ export const REQUESTS = {
   deleteFolder: { reply: "unit", class: "write", editorHost: false },
   metadata: { reply: "noteMetadata", class: "read", editorHost: true },
   parseMarkdown: { reply: "noteMetadata", class: "local", editorHost: false },
+  backlinks: { reply: "linkRefs", class: "read", editorHost: false },
+  outgoingLinks: { reply: "linkRefs", class: "read", editorHost: false },
+  unresolvedLinks: { reply: "linkRefs", class: "read", editorHost: false },
+  unlinkedMentions: { reply: "mentions", class: "read", editorHost: false },
+  tags: { reply: "tagCounts", class: "read", editorHost: false },
+  filesWithTag: { reply: "fileRefs", class: "read", editorHost: false },
+  aliases: { reply: "aliasRefs", class: "read", editorHost: false },
+  outline: { reply: "headings", class: "read", editorHost: false },
+  tasks: { reply: "taskRefs", class: "read", editorHost: false },
+  search: { reply: "searchHits", class: "read", editorHost: false },
   openDoc: { reply: "docSnapshot", class: "session", editorHost: true },
   applyUpdate: { reply: "unit", class: "session", editorHost: true },
   closeDoc: { reply: "unit", class: "session", editorHost: true },

@@ -1,8 +1,9 @@
 # The vault index: notes, links, tags, headings, tasks and full text
 
 Row: P1-04a ([#24](https://github.com/radumarias/robsidian/issues/24)). Status: first
-version, built. P1-04b writes the queries on it; P2-05 decides whether it is kept on disk;
-P5-01 plans Obsidian's search operators onto it.
+version, built. P1-04b ([#25](https://github.com/radumarias/robsidian/issues/25)) wrote the
+queries on it ([Queries](#queries)); P2-05 decides whether it is kept on disk; P5-01 plans
+Obsidian's search operators onto it.
 
 Done when: "A 5,000-note vault indexes within the budget the note sets; an edit updates
 only its own rows." The budgets are in [Budgets](#budgets), the checks in
@@ -16,7 +17,9 @@ only its own rows." The budgets are in [Budgets](#budgets), the checks in
 | Scripts without spaces (the CJK table) | `crates/core/src/index/cjk.rs` |
 | The deterministic synthetic vault (feature `test-util`) | `crates/core/src/index/synthetic.rs` |
 | The bridge to the vault: pending files, the build, the after-change sync | `crates/core/src/vault/indexing.rs` |
+| The queries (P1-04b): SQL and snippets; the public `Vault` methods; their records | `crates/core/src/index/query.rs`; `crates/core/src/vault/queries.rs`; `crates/core/src/api/query.rs` |
 | Tests: rows, diff, renames, the budget natively | `crates/core/src/index/tests.rs`, `crates/core/src/vault/tests/index.rs` |
+| Query tests against the fixture vault | `crates/core/src/links/tests/queries.rs`, with `fixtures/vaults/expected-queries.json` |
 | The budget in a browser | `crates/core/tests/index_browser.rs` |
 
 ## Decisions in one list
@@ -292,17 +295,111 @@ numbers. It is not changed here; it is P1-15a's.
 | The native budgets (timing tests, run alone) | `cargo test --release -p robsidian-core --lib -- --test-threads=1 five_thousand --nocapture` |
 | The web budgets in Chromium, in a dedicated worker | `scripts/test-wasm-browser.sh --release --test index_browser -- --nocapture` (a debug build checks the rows and reports the times without asserting them) |
 
-## What P1-04b gets
+## Queries
 
-- `Vault::query_index(f)` (crate-internal): waits for `Ready`, then runs
-  `f(&rusqlite::Connection)` on the index through `Env::spawn_blocking`. The public
-  `async fn`s on `Vault` (`backlinks`, `outline`, `tags`, `search`) go through it.
-- `Index::read(f)` for tests; `Index::counts()`; `Index::contains(id)`.
-- The schema above. Typical queries: backlinks are `link WHERE dst = ?` joined to `file`
-  for the source; unresolved links are `dst IS NULL`; the outline is `heading WHERE note
-  = ? ORDER BY start`; tags are `tag GROUP BY key`; the quick switcher reads `file` and
-  `alias`.
-- `IndexUpdated { ids, all }` to know when to refetch.
+Row P1-04b. Done when: "Backlink, tag and heading queries match the fixture's expected
+results." Every query is a public `async fn` on `Vault` that waits for `Ready` (the first
+build), reads the index through `Vault::query_index` (`Env::spawn_blocking`), and is also a
+worker request (`Read` class; [worker-protocol.md](worker-protocol.md)) with a typed method
+on the web client (`CoreClient.backlinks`, `.tags`, `.search`, ...). A query about one
+note takes its `FileId`; a merged id answers for its keeper, and an id that is not visible
+is `notFound`. The records are in `api/query.rs`, exported to TypeScript; positions are
+UTF-16 code units, `line` is 1-based.
+
+| Method (request) | Returns | The SQL, in short |
+|---|---|---|
+| `backlinks(id)` (`backlinks`) | `LinkRef[]`: links, embeds and property links in other notes that resolve to `id`, by source path, then document order, property links last | `link WHERE dst = ? AND note != dst`, joined to `file` for the source |
+| `outgoing_links(id)` (`outgoingLinks`) | `LinkRef[]` of the note, resolved or not | `link WHERE note = ?` |
+| `unresolved_links(id?)` (`unresolvedLinks`) | `LinkRef[]` with `to = null`, of one note or the vault | `link WHERE dst IS NULL` |
+| `unlinked_mentions(id)` (`unlinkedMentions`) | `Mention[]`: where other notes write the name or an alias as plain text | fts candidates, then a scan; see below |
+| `tags()` (`tags`) | `TagCount[]` `{ name, count, notes }`, by name | `tag` grouped by key, rolled up in Rust |
+| `files_with_tag(tag)` (`filesWithTag`) | `FileRef[]` by path | `tag.key = ? OR key in [k/, k0)` |
+| `aliases(id?)` (`aliases`) | `AliasRef[]` by alias | `alias` joined to `file` |
+| `outline(id)` (`outline`) | `Heading[]` (`level`, plain `text`, `span`) | `heading WHERE note = ? ORDER BY start` |
+| `tasks(id?)` (`tasks`) | `TaskRef[]` `{ id, path, task }` by path, then position | `task` joined to `file` |
+| `search(query, limit)` (`search`) | `SearchHit[]` `{ id, path, title, snippet }`, best first, at most 500 | `fts` and `fts_cjk`; see below |
+
+Decisions:
+
+1. **A link of a note to itself is not a backlink.** `[[#Heading]]` and a link to the
+   note's own name resolve to the note (`outgoing_links` shows them) but the backlinks panel
+   lists other notes.
+2. **Backlinks include embeds and property links**, told apart by `origin`
+   (`link`, `embed`, `property`) so a panel can filter. A property link has no `span`
+   (the index keeps no position inside the properties) and says its `property`.
+3. **Tags compare without case and nest.** `a/b/c` is also an occurrence of `a/b` and of
+   `a`, as in Obsidian's tag pane. `count` is occurrences (a tag used twice in one note
+   counts twice, as the tag pane does); `notes` is the notes that use the tag or a child.
+   The name is the spelling used most often, ties to the smaller spelling. `files_with_tag`
+   includes children, like Obsidian's `tag:` search, and accepts a leading `#`.
+4. **Order is by path in bytes, not by locale**, so that the result is the same on every
+   backend. A panel sorts for display.
+5. **Property links keep the order the index stored them in**, which is document order
+   after a build and may change after edits to the properties. Nothing depends on it.
+6. **The ids are the API's `FileId`s**, never the index's row numbers.
+
+### Full-text search
+
+`search` follows the plan of [Full text and its tokenizers](#full-text-and-its-tokenizers):
+
+- The query language is deliberately small, P5-01 owns the real one: words separated by
+  spaces, all of which must match, each as the **start of a word** (`gra` finds `Grace`),
+  and `"quoted phrases"` that match as written. A query with no word in it finds nothing.
+  Operators (`tag:`, `-word`, `OR`, regular expressions) are P5-01's.
+- Text is split into runs of scripts without spaces and the rest. The rest becomes an FTS5
+  query on `fts` (the name and the whole text; case and diacritics do not matter: `cafe`
+  finds `Café`). Each run goes to `fts_cjk`: `MATCH` from three characters, `LIKE` below.
+  Every part must match, so `ノート welcome` needs both.
+- Best match first: `bm25(fts, 5, 1)`, so a match in the name outranks one in the text;
+  ties by path. A query of unsegmented text only is ordered by path.
+- The snippet is FTS5's `snippet(fts, 1, …)` on the text (24 tokens, `…` where it was
+  cut, line breaks as spaces), with the matched words as UTF-16 `marks`. A hit found only
+  through `fts_cjk` gets a snippet cut from the text around the first match, in Rust, at
+  most 48 characters before and 96 after within the line. `title` is the note's name.
+- A snippet is cut around the words `fts` matched; when a query mixes both kinds the
+  unsegmented run is marked only if it falls inside that window.
+- The snippet has no position in the note. A panel that opens the note finds the match
+  with the editor's own search, or a later row adds `span` to the hit.
+
+### Unlinked mentions
+
+Obsidian lists the notes that write a note's name or alias without linking it.
+`unlinked_mentions(id)`:
+
+1. Names are the note's name and its aliases, once each without case.
+2. Candidates are the notes whose `fts` text holds the name as a phrase (through `fts_cjk`
+   for unsegmented names), other than the note itself; the first 300 by path are read.
+3. Each candidate's text is parsed once and scanned for the names: whole words without
+   case (scripts without spaces need no boundary), leaving out the properties, links,
+   embeds, tags and link reference definitions (`[ref]: Welcome.md`). Where a name and a
+   longer name overlap (`Ada` in `Ada Lovelace`) the longer wins.
+4. Each mention has the name that matched, its `span`, and the line around it as a
+   `Snippet` with the mention marked.
+
+A note that links to the target and also mentions it in plain text is listed for that
+plain text, one mention at a time. Not matched: spellings that differ only in Unicode
+normalization (the scan folds case, not NFC), and text inside code blocks is not left out.
+
+### How it is checked
+
+`fixtures/vaults/expected-queries.json` holds what Obsidian shows for the sample vault,
+written by reading the notes and not by running the code (the header of the file says
+how each part was derived), and `expected-links.json` gives the link relation:
+
+| Check | Command |
+|---|---|
+| Backlinks of 13 files against the file, and of every file of the vault against the inverse of `expected-links.json` (self links left out); outgoing and unresolved links of every note, on the three test backends | `cargo test -p robsidian-core --lib links::tests::queries` |
+| Tags: 101 tags with counts and notes, nested tags counted under their parents, case folded; files for 16 tags | same |
+| Outlines of 9 notes (one empty) (levels, plain text, lines, UTF-16 spans); aliases of the vault; tasks of 4 notes (and one empty) with status, depth and line; mentions of 4 notes | same |
+| Search: 23 queries as sets of notes (diacritics, phrases, prefixes, scripts without spaces, mixed, empty); snippets and marks; limit and ranking | same |
+| Edits, renames, deletes and a reopen change the answers as they should | same |
+| The requests through the dispatcher | `cargo test -p robsidian-core --lib protocol::vault_tests::index_queries` |
+| The queries on the browser's SQLite (FTS5 `snippet`, `bm25`, trigram) | `scripts/test-wasm-browser.sh --test index_browser` |
+| The typed client | `pnpm vitest run src/core/client.test.ts` in `apps/web` |
+
+Where reading the notes disagreed with the first run, the notes were read again: the
+fixture's `#span-tag` in inline HTML (`<span>html #span-tag</span>`) is a tag, since only
+HTML blocks are skipped; and `gra` also finds `Grandchild` in the tasks note.
 
 ## Changes to other notes
 
@@ -311,6 +408,8 @@ numbers. It is not changed here; it is P1-15a's.
 | storage.md | "P1-04a: the index lives in the `StateStore` database and commits with the note on the web"; `index::update(tx, …)` in the colocated write; "P1-04a appends version 3" | The index is an in-memory database of its own, rebuilt at open; no state migration |
 | core-api.md, `IndexUpdated` | `ids` unspecified | The files whose index rows changed and those whose backlinks changed |
 | core-api.md, `Vault::ready` | "Resolves when the first scan and index build are done" | Unchanged; now true |
+| core-api.md, `Vault` and the type tables | "P1-04b, P1-06c: suggest_links, search, backlinks"; `SearchHit`, `LinkRef`, outline and tag records reserved | The ten queries above and their records are listed; `suggest_links` and `resolve_link` stay P1-06c's |
+| worker-protocol.md | no index requests | Ten read requests and eight replies |
 
 ## Open questions
 
@@ -321,3 +420,7 @@ numbers. It is not changed here; it is P1-15a's.
 3. Editor updates are indexed one by one. If P1-05a sends an update per keystroke, the
    index of a very long note (200 KB) costs about ten times the 20 KB numbers per
    keystroke; a short coalescing delay in `apply_local_update` would fix it.
+4. Tag extraction follows the parser's rules (P0-04): the fixture's `#trailing/` is the tag
+   `trailing`, and `#🚀` is a tag. The counts here inherit whatever those rules decide.
+5. A search hit has no position in the note; a later row may add the span of the first
+   match (it needs the match offsets FTS5 does not give).
