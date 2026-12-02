@@ -283,7 +283,7 @@ fn hello_answers_ready_or_reload() {
 }
 
 #[test]
-fn dispatch_parses_markdown_and_refuses_the_rest() {
+fn dispatch_parses_markdown_and_refuses_the_rest_without_a_vault() {
     let core = Dispatcher::new(samples::epoch());
     for message in samples::client_messages() {
         let ClientMessage::Request { id, request } = message.clone() else {
@@ -304,6 +304,18 @@ fn dispatch_parses_markdown_and_refuses_the_rest() {
                         value: Box::new(expected)
                     }
                 );
+            }
+            (request @ Request::OpenDoc { .. }, Outcome::Err { error }) => {
+                // No vault is open.
+                assert_eq!(error.kind(), ErrorKind::NotFound, "{request:?}");
+                assert_eq!(error.fields().code, ErrorCode::Vault);
+            }
+            (
+                request @ (Request::ApplyUpdate { .. } | Request::CloseDoc { .. }),
+                Outcome::Err { error },
+            ) => {
+                assert_eq!(error.kind(), ErrorKind::NotFound, "{request:?}");
+                assert_eq!(error.fields().code, ErrorCode::Session);
             }
             (request, Outcome::Err { error }) => {
                 assert_eq!(error.kind(), ErrorKind::Unsupported, "{request:?}");
@@ -352,4 +364,136 @@ fn parse_markdown_replies_with_utf16_ranges() {
         String::from_utf16_lossy(&units[span.start..span.end]),
         "#tag"
     );
+}
+
+#[cfg_attr(
+    target_family = "wasm",
+    allow(clippy::arc_with_non_send_sync, reason = "single-threaded Wasm")
+)]
+mod docs {
+    //! The document requests against a real vault: two clients' sessions on one note.
+
+    use std::sync::Arc;
+
+    use yrs::updates::decoder::Decode;
+    use yrs::{Doc, GetString, ReadTxn, Text, Transact, Update};
+
+    use super::super::Dispatcher;
+    use super::samples;
+    use crate::api::{
+        DocEvent, DocSnapshot, ErrorCode, FileId, Origin, Reply, Request, VaultOptions, VaultPath,
+    };
+    use crate::env::ManualEnv;
+    use crate::storage::SqliteVault;
+    use crate::{Vault, VaultConfig};
+
+    fn run<F: Future>(env: &ManualEnv, future: F) -> F::Output {
+        env.run_until(future, 10_000).expect("finished")
+    }
+
+    fn open(env: &Arc<ManualEnv>) -> (Dispatcher, FileId) {
+        let files = SqliteVault::memory(env.clone()).unwrap();
+        let config = VaultConfig::from_sqlite(files, env.clone()).with_options(VaultOptions {
+            read_only: false,
+            write_debounce_ms: 10,
+        });
+        let vault = run(env, Vault::open(config)).unwrap();
+        let id = run(
+            env,
+            vault.create_note(VaultPath::new("a.md").unwrap(), "a\n".into()),
+        )
+        .unwrap()
+        .id;
+        let core = Dispatcher::new(samples::epoch());
+        core.set_vault(Some(vault));
+        (core, id)
+    }
+
+    fn open_doc(
+        env: &ManualEnv,
+        core: &Dispatcher,
+        client: &str,
+        id: FileId,
+    ) -> (DocSnapshot, Doc) {
+        let reply = run(env, core.dispatch_from(client, Request::OpenDoc { id })).unwrap();
+        let Reply::DocSnapshot { value } = reply else {
+            panic!("a snapshot")
+        };
+        let doc =
+            crate::model::client::new_doc("editor", yrs::ClientID::new(u64::from(value.session.0)));
+        doc.transact_mut()
+            .apply_update(Update::decode_v1(&value.update).unwrap())
+            .unwrap();
+        (value, doc)
+    }
+
+    fn type_at(doc: &Doc, index: u32, s: &str) -> Vec<u8> {
+        let text = doc.get_or_insert_text(crate::model::TEXT_ROOT);
+        let before = doc.transact().state_vector();
+        text.insert(&mut doc.transact_mut(), index, s);
+        doc.transact().encode_diff_v1(&before)
+    }
+
+    #[test]
+    fn two_clients_edit_one_note_through_the_dispatcher() {
+        let env = Arc::new(ManualEnv::new(9));
+        let (core, id) = open(&env);
+        let (s1, d1) = open_doc(&env, &core, "tab-1", id);
+        let (s2, d2) = open_doc(&env, &core, "tab-2", id);
+        assert_ne!(s1.session, s2.session);
+
+        let u1 = type_at(&d1, 1, "x");
+        let apply = Request::ApplyUpdate {
+            session: s1.session,
+            lineage: s1.lineage,
+            update: u1,
+        };
+        assert_eq!(
+            run(&env, core.dispatch_from("tab-1", apply.clone())).unwrap(),
+            Reply::Unit
+        );
+        // Another client cannot use tab-1's session.
+        let err = run(&env, core.dispatch_from("tab-2", apply)).unwrap_err();
+        assert_eq!(err.fields().code, ErrorCode::Session);
+
+        // tab-2 gets tab-1's edit; tab-1 gets nothing back.
+        let events = core.doc_events(s2.session).unwrap();
+        let Some(DocEvent::Update { update, origin, .. }) = run(&env, events.next()) else {
+            panic!("an update")
+        };
+        assert_eq!(origin, Origin::Local);
+        d2.transact_mut()
+            .apply_update(Update::decode_v1(&update).unwrap())
+            .unwrap();
+        let text = |d: &Doc| {
+            d.get_or_insert_text(crate::model::TEXT_ROOT)
+                .get_string(&d.transact())
+        };
+        assert_eq!(text(&d2), "ax\n");
+        assert_eq!(
+            env.run_until(core.doc_events(s1.session).unwrap().next(), 20),
+            None
+        );
+
+        // closeDoc, then the client going away, end the sessions.
+        assert_eq!(
+            run(
+                &env,
+                core.dispatch_from(
+                    "tab-1",
+                    Request::CloseDoc {
+                        session: s1.session
+                    }
+                )
+            )
+            .unwrap(),
+            Reply::Unit
+        );
+        assert!(!core.has_session(s1.session));
+        assert!(core.has_session(s2.session));
+        core.client_gone("tab-2");
+        assert!(!core.has_session(s2.session));
+        assert_eq!(run(&env, events.next()), None);
+        let _ = text(&d1);
+    }
 }

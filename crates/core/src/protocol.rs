@@ -5,9 +5,14 @@
 //! desktop bridge in P2-01) own the transport and call [`Dispatcher::decode`] and
 //! [`Dispatcher::handle`].
 //!
-//! The dispatcher is a skeleton: it answers `hello` and `parseMarkdown`, and every other
-//! request with `unsupported`/`capability` until the row that fills in its `Vault` method
-//! wires it here.
+//! The dispatcher answers `hello`, `parseMarkdown` and the document requests (`openDoc`,
+//! `applyUpdate`, `closeDoc`, P1-05a), and every other request with
+//! `unsupported`/`capability` until the row that fills in its `Vault` method wires it here.
+//!
+//! Document sessions belong to the client that opened them. The dispatcher does no I/O of
+//! its own: after posting an `openDoc` reply, the facade reads the session's events with
+//! [`Dispatcher::doc_events`] and posts each as a `doc` message to that client, which keeps
+//! the reply ahead of the session's first event (worker-protocol.md, ordering rule 7).
 //!
 //! ```
 //! use robsidian_core::api::{ClientMessage, Outcome, Reply, Request, RequestId, ServerMessage};
@@ -36,15 +41,18 @@
 //! ```
 
 use core::sync::atomic::{AtomicU32, Ordering};
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use serde::{Deserialize, Deserializer};
 
 use crate::api::{
     ClientMessage, CoreError, Epoch, ErrorCode, Outcome, PROTOCOL_VERSION, Reply, Request,
-    RequestId, Role, ServerMessage,
+    RequestId, Role, ServerMessage, SessionId,
 };
 use crate::error::{Error, Target};
 use crate::markdown::parse_note;
+use crate::vault::{DocEventStream, DocSession, Vault};
 
 #[cfg(any(test, feature = "test-util"))]
 pub mod samples;
@@ -89,11 +97,36 @@ pub enum Decoded {
     Dropped,
 }
 
+/// An open document session and the client it belongs to.
+struct OpenSession {
+    client: String,
+    session: Arc<DocSession>,
+}
+
 /// Answers client messages. One per core instance, so one per epoch.
-#[derive(Debug)]
 pub struct Dispatcher {
     epoch: Epoch,
     dropped: AtomicU32,
+    /// The open vault. `openVault` fills it (P1-01c); until then a host sets it with
+    /// [`Dispatcher::set_vault`].
+    vault: Mutex<Option<Vault>>,
+    /// Document sessions by id. Never held across an `.await`.
+    sessions: Mutex<BTreeMap<SessionId, OpenSession>>,
+}
+
+impl core::fmt::Debug for Dispatcher {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Dispatcher")
+            .field("epoch", &self.epoch)
+            .field("dropped", &self.dropped)
+            .field("vault", &lock(&self.vault).is_some())
+            .field("sessions", &lock(&self.sessions).len())
+            .finish()
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl Dispatcher {
@@ -103,7 +136,56 @@ impl Dispatcher {
         Self {
             epoch,
             dropped: AtomicU32::new(0),
+            vault: Mutex::new(None),
+            sessions: Mutex::new(BTreeMap::new()),
         }
+    }
+
+    /// Sets the vault the requests go to, ending every document session of the one before.
+    /// The seam `openVault` and `closeVault` use.
+    pub fn set_vault(&self, vault: Option<Vault>) {
+        let old = core::mem::take(&mut *lock(&self.sessions));
+        *lock(&self.vault) = vault;
+        // Dropping a session ends it.
+        drop(old);
+    }
+
+    /// The open vault, if any.
+    #[must_use]
+    pub fn vault(&self) -> Option<Vault> {
+        lock(&self.vault).clone()
+    }
+
+    /// The events of an open session, for the facade to post as `doc` messages to the
+    /// session's client. `None` for a session that is not open.
+    #[must_use]
+    pub fn doc_events(&self, session: SessionId) -> Option<DocEventStream> {
+        lock(&self.sessions)
+            .get(&session)
+            .map(|open| open.session.events())
+    }
+
+    /// Whether a session is open. A facade checks it before posting each `doc` message, so
+    /// none follows the `closeDoc` reply.
+    #[must_use]
+    pub fn has_session(&self, session: SessionId) -> bool {
+        lock(&self.sessions).contains_key(&session)
+    }
+
+    /// The client is gone: its document sessions end.
+    pub fn client_gone(&self, client: &str) {
+        let gone: Vec<OpenSession> = {
+            let mut sessions = lock(&self.sessions);
+            let ids: Vec<SessionId> = sessions
+                .iter()
+                .filter(|(_, open)| open.client == client)
+                .map(|(id, _)| *id)
+                .collect();
+            ids.into_iter()
+                .filter_map(|id| sessions.remove(&id))
+                .collect()
+        };
+        drop(gone);
     }
 
     /// This core instance's epoch.
@@ -200,33 +282,47 @@ impl Dispatcher {
         }
     }
 
-    /// Answers one message: `hello` with [`Dispatcher::hello`], a request with its one
-    /// `reply`. A `cancel` gets no message of its own; in this skeleton every request is
-    /// answered before the next message is read, so there is nothing left to cancel.
-    #[allow(
-        clippy::unused_async,
-        reason = "requests that reach the vault will await; the signature is fixed now"
-    )]
+    /// Answers one message from an unnamed client: [`Dispatcher::handle_from`] with `""`.
     pub async fn handle(&self, message: ClientMessage) -> Option<ServerMessage> {
+        self.handle_from("", message).await
+    }
+
+    /// Answers one message from `client`: `hello` with [`Dispatcher::hello`], a request
+    /// with its one `reply`. A `cancel` gets no message of its own; a request is not
+    /// stopped by it yet.
+    pub async fn handle_from(&self, client: &str, message: ClientMessage) -> Option<ServerMessage> {
         match message {
             ClientMessage::Hello { protocol_version } => Some(self.hello(protocol_version)),
-            ClientMessage::Request { id, request } => Some(reply(id, self.dispatch(request).await)),
+            ClientMessage::Request { id, request } => {
+                Some(reply(id, self.dispatch_from(client, request).await))
+            }
             ClientMessage::Cancel { .. } => None,
         }
     }
 
-    /// Runs one request. `parseMarkdown` works; every other request fails with
-    /// `unsupported`/`capability` until its row wires it to the vault.
+    /// Runs one request from an unnamed client: [`Dispatcher::dispatch_from`] with `""`.
     ///
     /// # Errors
     ///
     /// The request's error as it crosses a boundary.
-    #[allow(
-        clippy::unused_async,
-        clippy::unused_async_trait_impl,
-        reason = "requests that reach the vault will await; the signature is fixed now"
-    )]
     pub async fn dispatch(&self, request: Request) -> Result<Reply, CoreError> {
+        self.dispatch_from("", request).await
+    }
+
+    /// Runs one request from `client`. `parseMarkdown` and the document requests work;
+    /// every other request fails with `unsupported`/`capability` until its row wires it to
+    /// the vault.
+    ///
+    /// # Errors
+    ///
+    /// The request's error as it crosses a boundary: `notFound`/`vault` for a document
+    /// request with no vault open, `notFound`/`session` for a session this client does not
+    /// have open.
+    #[cfg_attr(
+        target_family = "wasm",
+        allow(clippy::arc_with_non_send_sync, reason = "single-threaded Wasm")
+    )]
+    pub async fn dispatch_from(&self, client: &str, request: Request) -> Result<Reply, CoreError> {
         match request {
             Request::ParseMarkdown { text } => {
                 // Ranges cross as UTF-16 code units (core-api.md, decision 10).
@@ -236,14 +332,67 @@ impl Dispatcher {
                     value: Box::new(meta),
                 })
             }
+            Request::OpenDoc { id } => {
+                let vault = self.vault().ok_or_else(no_vault)?;
+                let (session, snapshot) = vault.open_doc(id).await?;
+                lock(&self.sessions).insert(
+                    session.id(),
+                    OpenSession {
+                        client: client.to_owned(),
+                        session: Arc::new(session),
+                    },
+                );
+                Ok(Reply::DocSnapshot { value: snapshot })
+            }
+            Request::ApplyUpdate {
+                session,
+                lineage,
+                update,
+            } => {
+                let open = self.session(client, session)?;
+                open.apply_update(lineage, update).await?;
+                Ok(Reply::Unit)
+            }
+            Request::CloseDoc { session } => {
+                self.session(client, session)?;
+                let open = lock(&self.sessions).remove(&session);
+                if let Some(open) = open {
+                    // Ends it once the last `applyUpdate` in flight is done with it.
+                    drop(open);
+                }
+                Ok(Reply::Unit)
+            }
             _ => Err(Error::not_yet().into()),
         }
+    }
+
+    /// The session `client` has open as `id`.
+    fn session(&self, client: &str, id: SessionId) -> Result<Arc<DocSession>, CoreError> {
+        lock(&self.sessions)
+            .get(&id)
+            .filter(|open| open.client == client)
+            .map(|open| Arc::clone(&open.session))
+            .ok_or_else(|| {
+                Error::NotFound {
+                    code: ErrorCode::Session,
+                    target: Target::None,
+                }
+                .into()
+            })
     }
 
     fn drop_message(&self) -> Decoded {
         self.dropped.fetch_add(1, Ordering::Relaxed);
         Decoded::Dropped
     }
+}
+
+fn no_vault() -> CoreError {
+    Error::NotFound {
+        code: ErrorCode::Vault,
+        target: Target::None,
+    }
+    .into()
 }
 
 fn reply(id: RequestId, result: Result<Reply, CoreError>) -> ServerMessage {
