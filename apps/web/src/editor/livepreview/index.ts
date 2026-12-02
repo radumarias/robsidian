@@ -4,6 +4,7 @@ import type { Extension } from "@codemirror/state";
 import { livePreview, type LivePreviewOptions } from "./plugin.ts";
 import { registerRenderers } from "./registry.ts";
 import { defaultRenderers } from "./renderers/index.ts";
+import { tablesExtension } from "./tables/index.ts";
 
 export { blockReveals, buildBlocks, buildInline, collectBlocks, type BlockItem } from "./build.ts";
 export {
@@ -27,11 +28,12 @@ export {
   type ResolvedRenderer,
   type SyntaxRenderer,
 } from "./registry.ts";
-export { defaultRenderers, emphasisRenderer, headingRenderer } from "./renderers/index.ts";
+export { defaultRenderers, emphasisRenderer, headingRenderer, tableRenderer } from "./renderers/index.ts";
+export { tablesExtension } from "./tables/index.ts";
 export { isRevealed, selectionTouches, selectionTouchesLines, type RevealRule } from "./reveal.ts";
 export { LivePreviewWidget } from "./widget.ts";
 
 /** Live Preview with the renderers the editor ships. */
 export function livePreviewExtensions(options: LivePreviewOptions = {}): Extension {
-  return [livePreview(options), registerRenderers(...defaultRenderers)];
+  return [livePreview(options), registerRenderers(...defaultRenderers), tablesExtension];
 }

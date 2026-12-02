@@ -18,6 +18,8 @@ and the performance budget each renderer must stay inside.
 | Example renderers: headings, emphasis | `apps/web/src/editor/livepreview/renderers/` |
 | Unit tests | `apps/web/src/editor/livepreview/*.test.ts` |
 | Performance check | `apps/web/e2e/live-preview-perf.mjs` |
+| Tables: renderer, model, commands, widget | `renderers/tables.ts`, `apps/web/src/editor/livepreview/tables/` |
+| Tables end-to-end check and screenshot baselines | `apps/web/e2e/live-preview-tables.mjs`, `apps/web/e2e/snapshots/` |
 
 ## Architecture
 
@@ -157,11 +159,77 @@ script there: `pnpm --filter web build && node e2e/live-preview-perf.mjs`.
 | P1-06c | wikilinks and embeds; embeds alone on a line are block widgets with `scanInline` | inline, block |
 | P1-06d | code blocks with highlighting, callouts (a `Blockquote` whose first line is `[!type]`) | block |
 | P1-06e | inline math (inline); block math and Mermaid diagrams | inline, block |
-| P1-06f | tables | block |
+| P1-06f | tables (done: see Tables below) | block |
 
 A row that needs a node the Markdown grammar does not have yet (wikilinks, math,
 highlights) adds a `@lezer/markdown` extension to the editor's `markdown()` config in
 the same pull request, and registers renderers for its node names.
+
+## Tables (P1-06f)
+
+A GFM `Table` node at the top level of the document is a block renderer (reveal rule
+`lines`). With the cursor outside it the table's lines are replaced by a rendered HTML table
+(`TableWidget`, keyed by the table's source); with the cursor on any of its lines the raw
+Markdown shows in a monospace face (class `cm-lp-table-src`) and the table commands apply.
+
+**Editing model: raw reveal plus table-aware commands, not an editable cell widget.** The
+framework already reveals a block's source when the cursor is in it, the document stays the
+only copy of the text (so undo, sync and the Yjs binding see ordinary edits), and an editable
+widget would need a second selection and input model inside CodeMirror's content. A mouse
+click on a rendered cell puts the cursor in that cell's source (the position inside the cell is
+the click's fraction along the text, approximate where inline syntax is hidden), which reveals
+the raw table. A table inside a quote or list item is left raw: its lines carry the container's
+markers.
+
+Commands (`tables/commands.ts`), all `StateCommand`s that return `false` outside a table and
+work in source mode too. Each one rewrites the table as formatted text in one transaction with
+the smallest single change:
+
+| Key | Command |
+|---|---|
+| Tab / Shift-Tab | next / previous cell, selecting its content; Tab in the last cell adds a row; Shift-Tab in the first cell stays |
+| Enter | same column one row down; in the last row adds a row; never splits a row |
+| Mod-Alt-ArrowDown / ArrowUp | add row below / above (below the header means the first body row; nothing is above the header) |
+| Mod-Alt-ArrowRight / ArrowLeft | add column right / left |
+| Mod-Alt-Backspace, Mod-Alt-Shift-Backspace | delete row, delete column (the header row, delimiter row and the last column stay) |
+| Mod-Alt-l, Mod-Alt-e, Mod-Alt-r | align column left, center, right (the colons of the delimiter row) |
+| Mod-Alt-f | format: pad cells so the pipes line up |
+
+`tableCommands` lists them by id and title for a command palette. The keymap is installed at
+`Prec.highest` so that Tab and Enter reach the table before the list bindings.
+
+**Cell rules** (`tables/model.ts`, checked against `@lezer/markdown`):
+
+- Cells split on `|` that is not escaped, exactly as Lezer's GFM table parser does. `\|`
+  keeps a pipe in a cell, which is how a wikilink alias is written in a table
+  (`[[a\|b]]`). A bare pipe inside inline code splits the cell, as in GFM; write `\|`
+  there too. The widget shows `\|` as `|` in code and wikilinks, and a wikilink as its alias.
+- Leading and trailing pipes are optional on input and always written. Short rows are padded
+  with empty cells. A row longer than the header makes the table as wide as that row, with an
+  empty header cell and a delimiter cell added, so that no cell is ever dropped.
+- Padding uses display width (`tables/width.ts`): East Asian Wide and Fullwidth characters and
+  emoji count two columns, combining marks and joiners none. The delimiter row is written
+  to the column width (at least `---`), with `:--`, `:-:`, `--:` for the alignments. Cells are
+  padded inside the pipes: right-aligned cells on the left, centred on both sides.
+- The content of a cell (trimmed of spaces and tabs) is never changed by a command. A cell
+  ending in a backslash always has a blank before the closing pipe, or the pipe would be escaped.
+- The indent of the header line is kept for every line.
+
+**Known limits.** Typing a bare `|` in a body row splits the cell (the next command formats the
+row, and the table becomes as wide as it), but typing one in the header makes the header longer
+than the delimiter row, which GFM does not read as a table until a column is added. The
+delimiter row is edited with the align commands, not by hand. The wikilink pattern in cells
+(`tables/inline.ts`) is local until P1-06c adds a wikilink node to the grammar; then the cell
+renderer should use it.
+
+**Tests.** `tables/model.test.ts` and `tables/commands.test.ts` hold the property-style checks
+of "Editing a cell keeps the Markdown table valid": seeded random tables in loose styles
+(missing outer pipes, uneven rows, escaped pipes, code, wikilink aliases, CJK, alignment
+colons) are formatted, edited by random sequences of commands and raw typing, and parsed by
+`@lezer/markdown` GFM after every step; each time the document must hold exactly one table with
+the expected rows, columns, alignments and cell contents, and the cursor must be in the expected
+cell. `apps/web/e2e/live-preview-tables.mjs` does the same in Chromium and compares two
+screenshots with `e2e/snapshots/` (`E2E_UPDATE_SNAPSHOTS=1` rewrites them).
 
 ## Limits and open questions
 
