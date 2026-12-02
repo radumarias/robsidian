@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import { registerAppCommands, installHotkeys, runCommand, useOverlay, formatHotkey } from "../commands/index.ts";
 import { registerBuiltinPanels } from "../panels/builtin.tsx";
 import { useShell } from "../state/index.ts";
+import { applyAppearance } from "../state/appearance.ts";
 import { anyDirty, installDropTarget, installSingleFileSource } from "../singlefile/index.ts";
 import { installFileTree } from "../filetree/index.ts";
 import { listPanes } from "../layout/model.ts";
@@ -20,13 +21,8 @@ registerAppCommands();
 installFileTree();
 
 function useApplySettings() {
-  const { theme, fontSize } = useShell((s) => s.settings);
-  useEffect(() => {
-    const root = document.documentElement;
-    if (theme === "system") root.removeAttribute("data-theme");
-    else root.setAttribute("data-theme", theme);
-    root.style.setProperty("--font-size", `${fontSize}px`);
-  }, [theme, fontSize]);
+  const settings = useShell((s) => s.settings);
+  useEffect(() => applyAppearance(document.documentElement, settings), [settings]);
 }
 
 export function Shell() {

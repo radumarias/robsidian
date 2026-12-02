@@ -49,3 +49,176 @@
   --accent-soft: rgba(167, 139, 250, 0.18);
   --focus: #a78bfa;
 }
+
+/* Colour palettes. Independent of light/dark: each is a light set, plus a dark set that applies
+   under the system dark scheme (unless the theme is forced light) or when the theme is forced dark.
+   `default` is the tokens above and has no data-palette attribute. Keep the three selector
+   shapes per palette: palettes.test.ts reads this file. */
+
+/* Rust */
+:root[data-palette="rust"] {
+  --bg-primary: #fdfaf6;
+  --bg-secondary: #f5efe7;
+  --bg-tertiary: #ebe2d7;
+  --bg-hover: rgba(90, 50, 20, 0.07);
+  --border: #ddd1c3;
+  --text: #2d241e;
+  --text-muted: #6e6158;
+  --accent: #b7410e;
+  --accent-soft: rgba(183, 65, 14, 0.13);
+  --focus: #b7410e;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-palette="rust"]:not([data-theme="light"]) {
+    --bg-primary: #1d1917;
+    --bg-secondary: #26201d;
+    --bg-tertiary: #151210;
+    --bg-hover: rgba(255, 230, 210, 0.08);
+    --border: #3b322c;
+    --text: #e9e1d9;
+    --text-muted: #a5978c;
+    --accent: #f0703c;
+    --accent-soft: rgba(240, 112, 60, 0.18);
+    --focus: #f0703c;
+  }
+}
+
+:root[data-palette="rust"][data-theme="dark"] {
+  --bg-primary: #1d1917;
+  --bg-secondary: #26201d;
+  --bg-tertiary: #151210;
+  --bg-hover: rgba(255, 230, 210, 0.08);
+  --border: #3b322c;
+  --text: #e9e1d9;
+  --text-muted: #a5978c;
+  --accent: #f0703c;
+  --accent-soft: rgba(240, 112, 60, 0.18);
+  --focus: #f0703c;
+}
+
+/* Ocean */
+:root[data-palette="ocean"] {
+  --bg-primary: #f6fafc;
+  --bg-secondary: #ebf3f7;
+  --bg-tertiary: #dde9f0;
+  --bg-hover: rgba(10, 60, 90, 0.07);
+  --border: #c9d9e3;
+  --text: #1b2a35;
+  --text-muted: #4f6371;
+  --accent: #0b6a86;
+  --accent-soft: rgba(11, 106, 134, 0.13);
+  --focus: #0b6a86;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-palette="ocean"]:not([data-theme="light"]) {
+    --bg-primary: #111a21;
+    --bg-secondary: #17232c;
+    --bg-tertiary: #0c1319;
+    --bg-hover: rgba(200, 230, 255, 0.08);
+    --border: #263744;
+    --text: #dfe9ef;
+    --text-muted: #93a8b6;
+    --accent: #4fc3dc;
+    --accent-soft: rgba(79, 195, 220, 0.18);
+    --focus: #4fc3dc;
+  }
+}
+
+:root[data-palette="ocean"][data-theme="dark"] {
+  --bg-primary: #111a21;
+  --bg-secondary: #17232c;
+  --bg-tertiary: #0c1319;
+  --bg-hover: rgba(200, 230, 255, 0.08);
+  --border: #263744;
+  --text: #dfe9ef;
+  --text-muted: #93a8b6;
+  --accent: #4fc3dc;
+  --accent-soft: rgba(79, 195, 220, 0.18);
+  --focus: #4fc3dc;
+}
+
+/* Forest */
+:root[data-palette="forest"] {
+  --bg-primary: #f9fbf6;
+  --bg-secondary: #eff4e8;
+  --bg-tertiary: #e1e9d8;
+  --bg-hover: rgba(30, 70, 30, 0.07);
+  --border: #cfdbc4;
+  --text: #1f2a1f;
+  --text-muted: #556652;
+  --accent: #256f3b;
+  --accent-soft: rgba(37, 111, 59, 0.13);
+  --focus: #256f3b;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-palette="forest"]:not([data-theme="light"]) {
+    --bg-primary: #161c17;
+    --bg-secondary: #1d251e;
+    --bg-tertiary: #101510;
+    --bg-hover: rgba(220, 255, 220, 0.08);
+    --border: #2c382d;
+    --text: #e0e8df;
+    --text-muted: #9aab98;
+    --accent: #6bcf8a;
+    --accent-soft: rgba(107, 207, 138, 0.18);
+    --focus: #6bcf8a;
+  }
+}
+
+:root[data-palette="forest"][data-theme="dark"] {
+  --bg-primary: #161c17;
+  --bg-secondary: #1d251e;
+  --bg-tertiary: #101510;
+  --bg-hover: rgba(220, 255, 220, 0.08);
+  --border: #2c382d;
+  --text: #e0e8df;
+  --text-muted: #9aab98;
+  --accent: #6bcf8a;
+  --accent-soft: rgba(107, 207, 138, 0.18);
+  --focus: #6bcf8a;
+}
+
+/* Rose */
+:root[data-palette="rose"] {
+  --bg-primary: #fffafb;
+  --bg-secondary: #faf0f2;
+  --bg-tertiary: #f2e1e5;
+  --bg-hover: rgba(120, 20, 50, 0.07);
+  --border: #e6cfd6;
+  --text: #2e2024;
+  --text-muted: #745a62;
+  --accent: #b82b57;
+  --accent-soft: rgba(184, 43, 87, 0.13);
+  --focus: #b82b57;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-palette="rose"]:not([data-theme="light"]) {
+    --bg-primary: #1f1618;
+    --bg-secondary: #281c20;
+    --bg-tertiary: #170f11;
+    --bg-hover: rgba(255, 220, 230, 0.08);
+    --border: #3d2a30;
+    --text: #ecdfe2;
+    --text-muted: #b3999f;
+    --accent: #f4799c;
+    --accent-soft: rgba(244, 121, 156, 0.18);
+    --focus: #f4799c;
+  }
+}
+
+:root[data-palette="rose"][data-theme="dark"] {
+  --bg-primary: #1f1618;
+  --bg-secondary: #281c20;
+  --bg-tertiary: #170f11;
+  --bg-hover: rgba(255, 220, 230, 0.08);
+  --border: #3d2a30;
+  --text: #ecdfe2;
+  --text-muted: #b3999f;
+  --accent: #f4799c;
+  --accent-soft: rgba(244, 121, 156, 0.18);
+  --focus: #f4799c;
+}

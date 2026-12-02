@@ -7,6 +7,9 @@ one after the other; the first failure stops the chain with a non-zero exit code
 note with `[[...]]`, rename the target from the file tree (the link is rewritten, read through
 the core because Live Preview hides brackets), search and open the hit, reload.
 
+`theme-palettes.mjs` checks the colour palettes: picked from Settings (a radio group) and from the
+command palette, with light and dark, across a reload, and `default` restoring the original colours.
+
 `passkey-lock.mjs` is P1-18's check ([docs/design/temp-lock.md](../../../docs/design/temp-lock.md)):
 a vault made with a passkey opens only with the passkey or the recovery phrase, and both give
 the same key. The passkey is a CDP virtual authenticator with PRF. It opens the app on
