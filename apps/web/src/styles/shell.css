@@ -28,7 +28,6 @@ input {
 .muted {
   color: var(--text-muted);
 }
-
 .shell {
   display: flex;
   flex-direction: column;
@@ -62,7 +61,6 @@ input {
   min-width: 0;
   display: flex;
 }
-
 .icon-btn {
   display: inline-grid;
   place-items: center;
@@ -83,7 +81,6 @@ input {
   background: var(--accent-soft);
   color: var(--accent);
 }
-
 .ribbon {
   display: flex;
   flex-direction: column;
@@ -138,7 +135,6 @@ input {
 .file-item:hover {
   background: var(--bg-hover);
 }
-
 .resizer {
   flex: none;
   background: var(--border);
@@ -169,7 +165,6 @@ input {
   background: var(--accent);
   outline: none;
 }
-
 .split {
   display: flex;
   flex: 1;
@@ -187,7 +182,6 @@ input {
   min-width: 0;
   min-height: 0;
 }
-
 .pane {
   display: flex;
   flex-direction: column;
@@ -277,7 +271,6 @@ input {
   flex: 1;
   min-height: 0;
 }
-
 .settings {
   min-width: min(360px, calc(100vw - 32px));
   padding: 20px;
@@ -316,7 +309,6 @@ input {
   border-radius: 6px;
   cursor: pointer;
 }
-
 /* Paste a note */
 .btn {
   padding: 4px 10px;
@@ -498,7 +490,13 @@ input {
 .meta-error {
   color: #d1453b;
 }
-
+.tab-dirty {
+  color: var(--accent);
+}
+.drop-active .main {
+  outline: 2px dashed var(--accent);
+  outline-offset: -4px;
+}
 /* Bookmarks, favourites and projects */
 .file-row {
   display: flex;
@@ -653,94 +651,6 @@ input {
   margin: 0 0 4px;
   padding: 0 8px;
 }
-.tab-dirty {
-  color: var(--accent);
-}
-.drop-active .main {
-  outline: 2px dashed var(--accent);
-  outline-offset: -4px;
-}
-
-/* Command palette and quick switcher */
-.picker-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 50;
-  display: flex;
-  justify-content: center;
-  align-items: flex-start;
-  padding: 12vh 16px 0;
-  background: rgba(0, 0, 0, 0.35);
-}
-.picker {
-  display: flex;
-  flex-direction: column;
-  width: min(640px, 100%);
-  max-height: 60vh;
-  background: var(--bg-primary);
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.3);
-  overflow: hidden;
-}
-.picker-input {
-  padding: 12px 14px;
-  background: none;
-  border: 0;
-  border-bottom: 1px solid var(--border);
-  outline: none;
-}
-.picker-list {
-  list-style: none;
-  margin: 0;
-  padding: 4px;
-  overflow: auto;
-}
-.picker-item {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 6px 10px;
-  border-radius: 6px;
-  cursor: pointer;
-}
-.picker-item-on {
-  background: var(--accent-soft);
-}
-.picker-name mark {
-  background: none;
-  color: var(--accent);
-  font-weight: 600;
-}
-.picker-via,
-.picker-path {
-  font-size: 0.85em;
-  color: var(--text-muted);
-}
-.picker-path {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.picker-key {
-  flex: none;
-  padding: 1px 6px;
-  font: 0.8em var(--font-ui);
-  color: var(--text-muted);
-  border: 1px solid var(--border);
-  border-radius: 4px;
-}
-.picker-empty {
-  margin: 0;
-  padding: 14px;
-}
-.picker-footer {
-  padding: 6px 12px;
-  font-size: 0.8em;
-  border-top: 1px solid var(--border);
-}
-
 /* File tree */
 .filetree {
   position: relative;
@@ -902,7 +812,85 @@ input {
 .btn-danger {
   color: #d1453b;
 }
-
+/* Command palette and quick switcher */
+.picker-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  padding: 12vh 16px 0;
+  background: rgba(0, 0, 0, 0.35);
+}
+.picker {
+  display: flex;
+  flex-direction: column;
+  width: min(640px, 100%);
+  max-height: 60vh;
+  background: var(--bg-primary);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.3);
+  overflow: hidden;
+}
+.picker-input {
+  padding: 12px 14px;
+  background: none;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  outline: none;
+}
+.picker-list {
+  list-style: none;
+  margin: 0;
+  padding: 4px;
+  overflow: auto;
+}
+.picker-item {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.picker-item-on {
+  background: var(--accent-soft);
+}
+.picker-name mark {
+  background: none;
+  color: var(--accent);
+  font-weight: 600;
+}
+.picker-via,
+.picker-path {
+  font-size: 0.85em;
+  color: var(--text-muted);
+}
+.picker-path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.picker-key {
+  flex: none;
+  padding: 1px 6px;
+  font: 0.8em var(--font-ui);
+  color: var(--text-muted);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+}
+.picker-empty {
+  margin: 0;
+  padding: 14px;
+}
+.picker-footer {
+  padding: 6px 12px;
+  font-size: 0.8em;
+  border-top: 1px solid var(--border);
+}
 /* Vault picker */
 .vault-picker {
   display: grid;
@@ -1001,7 +989,70 @@ input {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-
+/* Search panel */
+.search-panel {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  padding: 8px;
+  gap: 6px;
+}
+.search-input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 5px 8px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--bg-primary);
+  color: var(--text);
+  font: inherit;
+}
+.search-status {
+  margin: 0;
+  font-size: 0.85em;
+}
+.search-error {
+  margin: 0;
+  color: #c0392b;
+  font-size: 0.9em;
+}
+.search-results {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+}
+.search-hit {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 6px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+.search-hit:hover {
+  background: var(--bg-hover);
+}
+.search-hit.selected {
+  background: var(--accent-soft);
+}
+.search-hit-title {
+  font-weight: 600;
+}
+.search-hit-path {
+  font-size: 0.8em;
+  overflow-wrap: anywhere;
+}
+.search-hit-snippet {
+  font-size: 0.88em;
+  overflow-wrap: anywhere;
+}
+.search-hit-snippet mark {
+  background: var(--accent-soft);
+  color: inherit;
+  border-radius: 2px;
+  font-weight: 600;
+}
 /* Index panels: backlinks, outgoing links, tags, aliases, outline (P1-10). */
 .ix-panel {
   display: flex;

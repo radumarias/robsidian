@@ -49,7 +49,7 @@ fn has_text(m: &Model, id: FileId) -> bool {
 
 /// The text of a stored note from its updates, decoded without keeping its document. The
 /// document is only read, so the client id it is built with never writes anything.
-fn decode(updates: &[Vec<u8>]) -> Result<String> {
+pub(crate) fn decode(updates: &[Vec<u8>]) -> Result<String> {
     let merged = client::merge(updates.iter().map(Vec::as_slice))?;
     let doc = new_doc("index", ClientID::new(1));
     client::apply(&doc, &merged, "index")?;
