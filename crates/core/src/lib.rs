@@ -22,6 +22,7 @@ pub mod api;
 pub mod env;
 pub mod error;
 pub mod markdown;
+pub(crate) mod model;
 pub mod protocol;
 pub mod storage;
 pub mod vault;
