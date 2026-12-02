@@ -40,7 +40,9 @@ pub use records::{
     VaultInfo, VaultOptions, VaultState,
 };
 
-pub use crate::links::LinkOrigin;
+pub use crate::links::{
+    Fragment, LinkOrigin, LinkSuggestion, Resolution, ResolvedTarget, SuggestionKind,
+};
 pub use crate::markdown::{
     BlockId, Callout, Fold, Frontmatter, Heading, Link, LinkKind, LinkTarget, NoteMetadata,
     PropertyLink, PropertyValue, Span, Tag, Task,

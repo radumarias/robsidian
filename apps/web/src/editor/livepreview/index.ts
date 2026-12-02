@@ -14,6 +14,7 @@ export {
   livePreview,
   livePreviewKeymap,
   livePreviewMode,
+  refreshLivePreview,
   setLivePreview,
   TIMINGS_GLOBAL,
   toggleLivePreview,
@@ -34,7 +35,7 @@ export { linkAt, linkOpener } from "./renderers/links.ts";
 export { toggleTask } from "./renderers/lists.ts";
 export { highlightSyntax, livePreviewMarkdown } from "./syntax/index.ts";
 export { tablesExtension } from "./tables/index.ts";
-export { isRevealed, selectionTouches, selectionTouchesLines, type RevealRule } from "./reveal.ts";
+export { isRevealed, revealDisabled, selectionTouches, selectionTouchesLines, type RevealRule } from "./reveal.ts";
 export { LivePreviewWidget } from "./widget.ts";
 
 /** Live Preview with the renderers the editor ships. */

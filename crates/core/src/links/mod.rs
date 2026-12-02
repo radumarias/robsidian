@@ -38,6 +38,7 @@
 //!   is found and [`Fragment`] says the heading or block is missing.
 //! - Files and folders whose path has a segment starting with `.` are not link targets.
 
+mod editor;
 mod fragment;
 mod index;
 mod rewrite;
@@ -46,6 +47,7 @@ mod vault;
 #[cfg(test)]
 pub(crate) mod tests;
 
+pub use editor::{LinkSuggestion, ResolvedTarget, SuggestionKind};
 pub use fragment::check_fragment;
 pub use index::LinkIndex;
 pub use rewrite::{NoteRewrite, Relinker, TextEdit};
@@ -57,6 +59,7 @@ use crate::markdown::LinkTarget;
 
 /// What became of the `#heading` or `#^block` part of a link.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub enum Fragment {
@@ -77,11 +80,15 @@ pub enum Fragment {
 
 /// Where a link points.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "state", rename_all = "camelCase")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(
+    tag = "state",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 #[non_exhaustive]
 pub enum Resolution {
     /// A file in the vault.
-    #[serde(rename_all = "camelCase")]
     Resolved {
         /// The file.
         id: FileId,

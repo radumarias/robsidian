@@ -1,4 +1,4 @@
-import type { EditorState, Range } from "@codemirror/state";
+import type { EditorState, Range, Text } from "@codemirror/state";
 import { Decoration, type DecorationSet, type WidgetType } from "@codemirror/view";
 import type { NodeType, SyntaxNode, SyntaxNodeRef, Tree } from "@lezer/common";
 import type { RendererKind, RenderContext, RendererRegistry, ResolvedRenderer } from "./registry.ts";
@@ -124,17 +124,25 @@ export interface BlockItem {
  * blocks (paragraphs, headings, code) unless a renderer asked for `scanInline`, so it costs
  * about one step per block, not per character run.
  */
-export function collectBlocks(tree: Tree, registry: RendererRegistry): BlockItem[] {
+export function collectBlocks(tree: Tree, registry: RendererRegistry, doc?: Text): BlockItem[] {
   const items: BlockItem[] = [];
   if (registry.block.size === 0) return items;
   const deep = registry.scanInline;
   // Per node type: its renderers, and whether to stop at it. Looked up once per type, not per node.
-  const types = new Map<NodeType, { list: readonly ResolvedRenderer[] | undefined; stop: boolean }>();
+  const types = new Map<NodeType, { list: readonly ResolvedRenderer[] | undefined; select: boolean; stop: boolean }>();
   tree.iterate({
     enter: (node) => {
       let t = types.get(node.type);
-      if (!t) types.set(node.type, (t = { list: registry.block.get(node.name), stop: !deep && node.type.is("LeafBlock") }));
-      if (t.list) items.push({ node: node.node, renderers: t.list });
+      if (!t) {
+        const list = registry.block.get(node.name);
+        t = { list, select: !!doc && !!list?.some((r) => r.renderer.select), stop: !deep && node.type.is("LeafBlock") };
+        types.set(node.type, t);
+      }
+      if (t.list) {
+        // A renderer with a `select` keeps only the nodes it accepts.
+        const list = t.select && doc ? t.list.filter((r) => !r.renderer.select || r.renderer.select(node, doc)) : t.list;
+        if (list.length) items.push({ node: node.node, renderers: list });
+      }
       return t.stop ? false : undefined;
     },
   });

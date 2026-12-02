@@ -799,6 +799,86 @@ path: VaultPath,
 task: Task, };
 
 /**
+ * What became of the `#heading` or `#^block` part of a link.
+ */
+export type Fragment = "none" | "heading" | "block" | "missingHeading" | "missingBlock" | "ignored";
+
+/**
+ * One entry of the list offered after `[[`.
+ */
+export type LinkSuggestion = { 
+/**
+ * What it is.
+ */
+kind: SuggestionKind, 
+/**
+ * The file the link would point to.
+ */
+id: FileId, 
+/**
+ * Where that file is, for the list to tell notes of one name apart.
+ */
+path: VaultPath, 
+/**
+ * The main text of the entry: the file's name (a note's without `.md`), the alias, the
+ * heading's text or the block id.
+ */
+label: string, 
+/**
+ * The text to put between `[[` and `]]`: `Name`, `Folder/Name` where the name alone would
+ * name another file, `Name|Alias`, `Name#Heading` or `Name#^block`. Resolved from the note
+ * being written, it names `path`.
+ */
+insert: string, 
+/**
+ * The heading's level (1 to 6).
+ */
+level: number | null, 
+/**
+ * For a block, the start of the text it labels.
+ */
+detail: string | null, };
+
+/**
+ * Where a link points.
+ */
+export type Resolution = { "state": "resolved", 
+/**
+ * The file.
+ */
+id: FileId, 
+/**
+ * Where it is now.
+ */
+path: VaultPath, 
+/**
+ * What became of the heading or block part.
+ */
+fragment: Fragment, } | { "state": "unresolved" };
+
+/**
+ * One link target resolved: the file, and for a heading or block link that exists, the part of
+ * the note it names.
+ */
+export type ResolvedTarget = { 
+/**
+ * What the target names.
+ */
+resolution: Resolution, 
+/**
+ * For a heading that exists: the heading and everything under it, up to the next heading
+ * of the same or a higher level. For a block that exists: the paragraph or list item the
+ * id labels, without the id. A range in the target note's text, in UTF-16 code units, as
+ * `readText` returns it; `null` for every other link.
+ */
+range: Span | null, };
+
+/**
+ * What a suggestion is.
+ */
+export type SuggestionKind = "note" | "alias" | "heading" | "block";
+
+/**
  * A change to an open document from any origin other than the session's own editor.
  * Never dropped.
  */
@@ -1449,7 +1529,15 @@ value: Array<TaskRef>, } | { "type": "searchHits",
 /**
  * The hits.
  */
-value: Array<SearchHit>, } | { "type": "docSnapshot", 
+value: Array<SearchHit>, } | { "type": "resolvedTargets", 
+/**
+ * One per target asked about, in order.
+ */
+value: Array<ResolvedTarget>, } | { "type": "linkSuggestions", 
+/**
+ * The entries.
+ */
+value: Array<LinkSuggestion>, } | { "type": "docSnapshot", 
 /**
  * The whole state.
  */
@@ -1664,6 +1752,26 @@ query: string,
 /**
  * Most hits to return (500 at most).
  */
+limit: number, } | { "type": "resolveLinks", 
+/**
+ * The note the links are written in; the rules prefer its own folder.
+ */
+from: FileId, 
+/**
+ * The targets, as parsed from the text.
+ */
+targets: Array<LinkTarget>, } | { "type": "suggestLinks", 
+/**
+ * The note being written.
+ */
+from: FileId, 
+/**
+ * The text typed since `[[`: a name, `name#heading`, `name#^block` or `#heading`.
+ */
+query: string, 
+/**
+ * Most entries to return (200 at most).
+ */
 limit: number, } | { "type": "openDoc", 
 /**
  * The note.
@@ -1848,6 +1956,8 @@ export const REQUESTS = {
   outline: { reply: "headings", class: "read", editorHost: false },
   tasks: { reply: "taskRefs", class: "read", editorHost: false },
   search: { reply: "searchHits", class: "read", editorHost: false },
+  resolveLinks: { reply: "resolvedTargets", class: "read", editorHost: true },
+  suggestLinks: { reply: "linkSuggestions", class: "read", editorHost: true },
   openDoc: { reply: "docSnapshot", class: "session", editorHost: true },
   applyUpdate: { reply: "unit", class: "session", editorHost: true },
   closeDoc: { reply: "unit", class: "session", editorHost: true },

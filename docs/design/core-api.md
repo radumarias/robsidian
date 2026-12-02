@@ -372,7 +372,7 @@ impl Vault {
     // P1-03:         resolve_link, resolve_target, resolve_all_links (link-resolution.md)
     // P1-04b: backlinks, outgoing_links, unresolved_links, unlinked_mentions, tags,
     //   files_with_tag, aliases, outline, tasks, search (index.md, "Queries")
-    // P1-06c: suggest_links
+    // P1-06c: resolve_targets, suggest_links (link-resolution.md, "For the editor")
     // P1-07, P1-09:   get_vault_data, set_vault_data
 }
 
@@ -1005,8 +1005,8 @@ bridge (P2-01, A-04, I-03). B is the editor-host subset of W, encoded as JSON:
 
 - Document requests: `OpenDoc`, `ApplyUpdate`, `CloseDoc`, and `ServerMessage::Doc`.
 - Read-only queries the editor needs while rendering: `Entry`, `IdForPath`, `ReadText`
-  and `Metadata` (embedded notes, hover previews), and the reserved `ResolveLink` and
-  `SuggestLinks` (P1-06c).
+  and `Metadata` (embedded notes, hover previews), and `ResolveLinks` and `SuggestLinks`
+  (P1-06c).
 - `Hello` and `Cancel` from the editor; `Ready`, `Epoch`, `Reply`, `Fatal` from the
   host. No vault events, no writes other than `ApplyUpdate`, no requests that need no
   vault. `Request::on_editor_host` is the list.
