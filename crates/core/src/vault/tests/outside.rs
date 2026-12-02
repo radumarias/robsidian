@@ -105,6 +105,7 @@ fn e19a_merge_and_record_commit_together() {
     d.state.fail_writes(1);
     assert!(d.run(d.vault.check_path(Device::path("x.md"))).is_err());
     d.restart();
+    assert_eq!(d.doc_text(id), want);
     assert_eq!(d.text(id), want);
     assert_eq!(d.file("x.md").as_deref(), Some(want));
     // A crash after the commit and before the write ends with the same text, once.
@@ -113,8 +114,10 @@ fn e19a_merge_and_record_commit_together() {
     d.crash_after(1);
     let _ = d.run(d.vault.check_path(Device::path("x.md")));
     d.restart();
+    assert_eq!(d.doc_text(id), want);
     assert_eq!(d.text(id), want);
     assert_eq!(d.file("x.md").as_deref(), Some(want));
+    assert!(!d.doc_text(id).contains("WWorld"));
     assert!(!d.text(id).contains("WWorld"));
 }
 
@@ -367,6 +370,7 @@ fn e25a_crash_before_record() {
     assert_eq!(d.op_rows(), 1);
     d.restart();
     assert_eq!(d.op_rows(), 0);
+    assert_eq!(d.doc_text(id), "a\nb\n");
     assert_eq!(d.text(id), "a\nb\n");
     assert!(!dirty(&d, id));
     assert_eq!(base_text(&d, id), "a\nb\n");
@@ -381,6 +385,7 @@ fn e25b_crash_before_write() {
     assert_eq!(d.op_rows(), 1);
     d.restart();
     assert_eq!(d.op_rows(), 0);
+    assert_eq!(d.doc_text(id), "a\nb\n");
     assert_eq!(d.text(id), "a\nb\n");
     assert_eq!(d.file("x.md").as_deref(), Some("a\nb\n"));
     assert!(!dirty(&d, id));
@@ -398,6 +403,7 @@ fn e25_outside_after_write(edit: &[u8]) -> (Device, FileId) {
 #[test]
 fn e25c_outside_edit_after_write_uses_candidate() {
     let (d, id) = e25_outside_after_write(b"a\nbc\n");
+    assert_eq!(d.doc_text(id), "a\nbc\n");
     assert_eq!(d.text(id), "a\nbc\n");
     assert_eq!(d.file("x.md").as_deref(), Some("a\nbc\n"));
     assert_eq!(d.op_rows(), 0);
@@ -406,6 +412,7 @@ fn e25c_outside_edit_after_write_uses_candidate() {
 #[test]
 fn e25d_tie_goes_to_candidate() {
     let (d, id) = e25_outside_after_write(b"a\nB\n");
+    assert_eq!(d.doc_text(id), "a\nB\n");
     assert_eq!(d.text(id), "a\nB\n");
     assert_eq!(d.file("x.md").as_deref(), Some("a\nB\n"));
 }

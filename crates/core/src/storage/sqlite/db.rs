@@ -64,6 +64,8 @@ pub(super) struct Db {
 pub(super) struct Faults {
     pub(super) crash: Option<crate::storage::CrashPoint>,
     pub(super) fail_writes: usize,
+    /// Write transactions that still succeed before `fail_writes` starts counting.
+    pub(super) skip_writes: usize,
 }
 
 #[cfg(any(test, feature = "test-util"))]
@@ -76,6 +78,10 @@ impl Faults {
             return true;
         }
         if changing && self.fail_writes > 0 {
+            if self.skip_writes > 0 {
+                self.skip_writes -= 1;
+                return false;
+            }
             self.fail_writes -= 1;
             return true;
         }

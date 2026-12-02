@@ -474,11 +474,14 @@ const COMPACT_BYTES: i64 = 1 << 20;
 /// (rule 3): a note's rows are merged into one row that keeps the last `seq` they covered,
 /// so its merge base and `tail_last` stay right; the vault document's tail is folded into
 /// its base, since it has no merge base. Skipped while the note has a candidate, so
-/// `cand_upto` never points into a merged row.
+/// `cand_upto` never points into a merged row. The bytes count leaves out the first row,
+/// which is the last compaction's when there was one: a merged row past [`COMPACT_BYTES`]
+/// is not merged again on every commit.
 fn compact(tx: &Transaction<'_>, doc: DocKey) -> Result<()> {
     let key = doc.key();
-    let (rows, bytes, candidate): (i64, i64, bool) = tx.query_row(
+    let (rows, bytes, first, candidate): (i64, i64, i64, bool) = tx.query_row(
         "SELECT COUNT(*), COALESCE(SUM(LENGTH(data)), 0),
+                COALESCE((SELECT LENGTH(data) FROM dm_tail WHERE doc = ?1 ORDER BY seq LIMIT 1), 0),
                 (SELECT candidate IS NOT NULL FROM dm_doc WHERE doc = ?1)
          FROM dm_tail WHERE doc = ?1",
         [&key],
@@ -486,11 +489,12 @@ fn compact(tx: &Transaction<'_>, doc: DocKey) -> Result<()> {
             Ok((
                 r.get(0)?,
                 r.get(1)?,
-                r.get::<_, Option<bool>>(2)?.unwrap_or(false),
+                r.get(2)?,
+                r.get::<_, Option<bool>>(3)?.unwrap_or(false),
             ))
         },
     )?;
-    if candidate || rows < 2 || (rows <= COMPACT_ROWS && bytes <= COMPACT_BYTES) {
+    if candidate || rows < 2 || (rows <= COMPACT_ROWS && bytes - first <= COMPACT_BYTES) {
         return Ok(());
     }
     let tail: Vec<(i64, Vec<u8>)> = tx
@@ -631,7 +635,8 @@ fn load_files(conn: &Connection) -> Result<Vec<(FileId, DiskRecord)>> {
         .collect())
 }
 
-fn load_ops(conn: &Connection) -> Result<Vec<(i64, FileOp)>> {
+/// The op-log rows left, in order.
+pub(crate) fn load_ops(conn: &Connection) -> Result<Vec<(i64, FileOp)>> {
     Ok(conn
         .prepare(
             "SELECT seq, op, file_id, path, to_path, old_hash, new_hash FROM op_log ORDER BY seq",

@@ -194,6 +194,29 @@ impl Device {
         self.run(self.vault.read_text(id)).expect("read_text")
     }
 
+    /// A note's text as the model holds it: no outside change is merged first, so a check
+    /// sees what the flows left (`text` goes through `read_text`, which merges).
+    pub(crate) fn doc_text(&self, id: FileId) -> String {
+        self.run(async {
+            let mut m = self.vault.inner().model.lock().await;
+            let target = super::ops::resolve_for_doc(&m, id);
+            crate::model::client::text_of(&m.note(target).await.expect("note").doc)
+        })
+    }
+
+    /// Opens the vault again on the same files and state without letting its tasks run:
+    /// the scan is spawned and has not started.
+    pub(crate) fn reopen_unsettled(&mut self) {
+        self.vault.kill();
+        self.vault = Self::open_vault(
+            &self.env,
+            self.memory.as_ref(),
+            self.sqlite.as_ref(),
+            &self.state,
+            &self.options,
+        );
+    }
+
     pub(crate) fn create(&self, path: &str, text: &str) -> FileId {
         self.run(self.vault.create_note(Self::path(path), text.to_owned()))
             .expect("create_note")
@@ -207,8 +230,9 @@ impl Device {
         id: FileId,
         f: impl FnOnce(&yrs::TextRef, &mut yrs::TransactionMut<'_>),
     ) {
+        // The editor holds what was committed: the model is healed first, as any flow is.
         let (state, sv) = self.run(async {
-            let mut m = self.vault.inner().model.lock().await;
+            let mut m = self.vault.inner().lock_model().await;
             let target = super::ops::resolve_for_doc(&m, id);
             let note = m.note(target).await.expect("note");
             (full_state(&note.doc), note.doc.transact().state_vector())
@@ -316,6 +340,16 @@ impl Device {
                 .map(|p| p.as_str().to_owned())
                 .collect()
         })
+    }
+
+    /// Every folder on storage that is not hidden.
+    pub(crate) fn dirs(&self) -> BTreeSet<String> {
+        self.run(self.files().list(None, true))
+            .expect("list")
+            .into_iter()
+            .filter(|e| e.stat.kind == crate::storage::EntryKind::Dir && !e.path.is_hidden())
+            .map(|e| e.path.as_str().to_owned())
+            .collect()
     }
 
     /// Every file on storage (hidden ones included), with its bytes.

@@ -270,7 +270,16 @@ impl VaultInner {
         Ok(())
     }
 
-    /// Arms the debounced flush when it is not armed.
+    /// Locks the model for a flow, once [`heal`] has put right what an earlier flow left.
+    pub(crate) async fn lock_model(self: &Arc<Self>) -> async_lock::MutexGuard<'_, model::Model> {
+        let mut m = self.model.lock().await;
+        heal(self, &mut m).await;
+        m
+    }
+
+    /// Arms the debounced flush when it is not armed. A flush that fails waits twice as
+    /// long before the next try, up to [`FLUSH_BACKOFF_MAX`]; it stops once the vault is
+    /// closing.
     pub(crate) fn arm_flush(self: &Arc<Self>) {
         {
             let mut tasks = lock(&self.tasks);
@@ -281,14 +290,23 @@ impl VaultInner {
         }
         let weak = Arc::downgrade(self);
         let env = Arc::clone(&self.config.env);
-        let delay =
+        let debounce =
             core::time::Duration::from_millis(u64::from(self.config.options.write_debounce_ms));
         self.spawn(async move {
+            let mut delay = debounce;
             loop {
                 env.sleep(delay).await;
                 let Some(cx) = weak.upgrade() else { return };
-                let mut m = cx.model.lock().await;
-                let _ = flush::flush_all(&cx, &mut m).await;
+                let mut m = cx.lock_model().await;
+                // Closing, or read-only since: the edits stay in state.
+                if cx.check_writable(&m).is_err() {
+                    lock(&cx.tasks).flush = false;
+                    return;
+                }
+                delay = match flush::flush_all(&cx, &mut m).await {
+                    Ok(()) => debounce,
+                    Err(_) => (delay * 2).min(FLUSH_BACKOFF_MAX.max(debounce)),
+                };
                 if !flush::pending(&m) {
                     lock(&cx.tasks).flush = false;
                     return;
@@ -315,13 +333,58 @@ impl VaultInner {
         self.spawn(async move {
             env.sleep(core::time::Duration::from_millis(wait)).await;
             let Some(cx) = weak.upgrade() else { return };
-            let mut m = cx.model.lock().await;
+            let mut m = cx.lock_model().await;
             lock(&cx.tasks).repair = false;
+            if cx.check_open().is_err() {
+                return;
+            }
             if let Err(error) = after::write_repairs(&cx, &mut m).await {
                 cx.warn(&error);
             }
         });
     }
+}
+
+/// The longest wait between two tries of a failing flush.
+pub(crate) const FLUSH_BACKOFF_MAX: core::time::Duration = core::time::Duration::from_secs(60);
+
+/// Puts memory back in step with private state before a flow goes on (the diff review's
+/// MUSTs 1 and 3): documents a failed flow changed in memory and never committed are
+/// loaded again from state, and op-log rows whose closing commit failed are recovered as
+/// at open, so the file and its record agree again before anything reads them. A row
+/// that cannot be recovered turns the vault read-only, with a warning; the next open
+/// recovers it. Then the warnings raised under the lock are sent.
+///
+/// It runs when a flow takes the lock, and again where a flow goes on past an error it
+/// only warns about: before an outside change is merged, a note written, the files made
+/// to follow the view, and each scan batch.
+pub(crate) async fn heal(cx: &Arc<VaultInner>, m: &mut model::Model) {
+    m.reload_unstored().await;
+    if !m.track.open_ops.is_empty() {
+        let ops: Vec<(i64, persist::FileOp)> =
+            core::mem::take(&mut m.track.open_ops).into_iter().collect();
+        // A read-only vault leaves them for the next open.
+        if !(cx.config.options.read_only || m.read_only) {
+            let failed = recover_boxed(cx, m, ops).await;
+            if !failed.is_empty() {
+                m.read_only = true;
+                m.track.warnings.extend(failed);
+            }
+        }
+    }
+    for warning in core::mem::take(&mut m.track.warnings) {
+        cx.warn(&warning);
+    }
+}
+
+/// The op-log recovery from [`heal`], boxed: the recovery merges files, and a merge heals
+/// first.
+fn recover_boxed<'a>(
+    cx: &'a Arc<VaultInner>,
+    m: &'a mut model::Model,
+    ops: Vec<(i64, persist::FileOp)>,
+) -> BoxFuture<'a, Vec<Error>> {
+    Box::pin(oplog::recover_rows(cx, m, ops))
 }
 
 impl Vault {
@@ -379,13 +442,15 @@ impl Vault {
     ///
     /// A note that could not be written: the vault closes all the same.
     pub async fn close(&self) -> Result<()> {
-        if self.state() == VaultState::Closed {
+        if matches!(self.state(), VaultState::Closing | VaultState::Closed) {
             return Ok(());
         }
+        // Closing first: every method and background task stops before the last flush.
+        self.inner.set_state(VaultState::Closing);
         let flushed = self
             .inner
             .run(|cx| async move {
-                let mut m = cx.model.lock().await;
+                let mut m = cx.lock_model().await;
                 flush::flush_all(&cx, &mut m).await
             })
             .await;
@@ -451,7 +516,7 @@ impl Vault {
         self.inner.check_open()?;
         self.inner
             .run(move |cx| async move {
-                let mut m = cx.model.lock().await;
+                let mut m = cx.lock_model().await;
                 ops::read_bytes(&cx, &mut m, id).await
             })
             .await
@@ -469,14 +534,15 @@ impl Vault {
         self.inner.check_open()?;
         self.inner
             .run(move |cx| async move {
-                let mut m = cx.model.lock().await;
+                let mut m = cx.lock_model().await;
                 ops::create_note(&cx, &mut m, path, text).await
             })
             .await
     }
 
     /// Writes a file. Onto a note, the new text is merged in as an outside change with
-    /// origin `Local` (E23). `modified` is the file time to keep (imports); `None` means now.
+    /// origin `Local` (E23). `modified`, the file time an import would keep, is accepted
+    /// and not applied yet: the file gets the time of the write.
     ///
     /// # Errors
     ///
@@ -492,7 +558,7 @@ impl Vault {
         self.inner.check_open()?;
         self.inner
             .run(move |cx| async move {
-                let mut m = cx.model.lock().await;
+                let mut m = cx.lock_model().await;
                 ops::write_file(&cx, &mut m, path, bytes, overwrite, modified).await
             })
             .await
@@ -516,7 +582,7 @@ impl Vault {
         }
         self.inner
             .run(move |cx| async move {
-                let mut m = cx.model.lock().await;
+                let mut m = cx.lock_model().await;
                 ops::rename(&cx, &mut m, id, to).await
             })
             .await
@@ -532,7 +598,7 @@ impl Vault {
         self.inner.check_open()?;
         self.inner
             .run(move |cx| async move {
-                let mut m = cx.model.lock().await;
+                let mut m = cx.lock_model().await;
                 ops::delete(&cx, &mut m, id, mode).await
             })
             .await
@@ -547,7 +613,7 @@ impl Vault {
         self.inner.check_open()?;
         self.inner
             .run(move |cx| async move {
-                let mut m = cx.model.lock().await;
+                let mut m = cx.lock_model().await;
                 ops::create_folder(&cx, &mut m, path).await
             })
             .await
@@ -571,7 +637,7 @@ impl Vault {
         }
         self.inner
             .run(move |cx| async move {
-                let mut m = cx.model.lock().await;
+                let mut m = cx.lock_model().await;
                 ops::rename_folder(&cx, &mut m, from, to).await
             })
             .await
@@ -586,7 +652,7 @@ impl Vault {
         self.inner.check_open()?;
         self.inner
             .run(move |cx| async move {
-                let mut m = cx.model.lock().await;
+                let mut m = cx.lock_model().await;
                 ops::delete_folder(&cx, &mut m, path, mode).await
             })
             .await
@@ -631,7 +697,7 @@ impl Vault {
         self.inner.check_open()?;
         self.inner
             .run(move |cx| async move {
-                let mut m = cx.model.lock().await;
+                let mut m = cx.lock_model().await;
                 ops::apply_local_update(&cx, &mut m, id, &update).await
             })
             .await
@@ -673,7 +739,7 @@ impl Vault {
         self.inner.check_open()?;
         self.inner
             .run(move |cx| async move {
-                let mut m = cx.model.lock().await;
+                let mut m = cx.lock_model().await;
                 ops::restore(&cx, &mut m, id).await
             })
             .await
@@ -938,12 +1004,12 @@ mod skeleton_tests {
         env.run_until(vault.close(), 1000).unwrap().unwrap();
         env.run_until(vault.close(), 1000).unwrap().unwrap();
         assert_eq!(vault.state(), VaultState::Closed);
-        assert_eq!(
-            env.run_until(sub.next(), 1).unwrap(),
-            Some(Event::VaultState {
-                state: VaultState::Closed
-            })
-        );
+        for state in [VaultState::Closing, VaultState::Closed] {
+            assert_eq!(
+                env.run_until(sub.next(), 1).unwrap(),
+                Some(Event::VaultState { state })
+            );
+        }
         assert_eq!(env.run_until(sub.next(), 1).unwrap(), None);
         assert!(matches!(
             env.run_until(vault.read_text(FileId::generate(&*env)), 1)

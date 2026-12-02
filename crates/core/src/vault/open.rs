@@ -30,7 +30,7 @@ pub(crate) async fn open(config: VaultConfig) -> Result<Vault> {
         source: None,
     })?;
     let read_only = vault.snapshot.format.is_some_and(|f| f > 1);
-    let m = Model {
+    let mut m = Model {
         env,
         state: config.state.clone(),
         vault,
@@ -46,7 +46,9 @@ pub(crate) async fn open(config: VaultConfig) -> Result<Vault> {
         listeners: HashMap::new(),
         reported: BTreeSet::new(),
         revived: BTreeSet::new(),
+        track: model::Tracking::default(),
     };
+    m.index_records();
     let (ready_tx, ready) = async_channel::bounded(1);
     let inner = Arc::new(VaultInner {
         config,
@@ -63,7 +65,7 @@ pub(crate) async fn open(config: VaultConfig) -> Result<Vault> {
     let ops = loaded.ops;
     inner
         .run(move |cx| async move {
-            let mut m = cx.model.lock().await;
+            let mut m = cx.lock_model().await;
             if !(cx.config.options.read_only || m.read_only) {
                 super::oplog::recover(&cx, &mut m, ops).await?;
             }
@@ -71,10 +73,15 @@ pub(crate) async fn open(config: VaultConfig) -> Result<Vault> {
         })
         .await?;
     inner.set_state(VaultState::Scanning);
-    let cx = Arc::clone(&inner);
+    // The scan holds the vault weakly, between batches too: dropping every handle, or
+    // closing, stops it.
+    let weak = Arc::downgrade(&inner);
     inner.spawn(async move {
-        if let Err(error) = super::scan::scan(&cx).await {
-            cx.warn(&error);
+        let result = super::scan::scan_weak(&weak).await;
+        let Some(cx) = weak.upgrade() else { return };
+        match result {
+            Ok(()) | Err(Error::Closed) => {}
+            Err(error) => cx.warn(&error),
         }
         if cx.state() == VaultState::Scanning {
             cx.set_state(VaultState::Ready);
