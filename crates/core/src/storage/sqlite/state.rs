@@ -254,6 +254,29 @@ impl SqliteVault {
     pub fn close(&self) -> Result<()> {
         self.state.close()
     }
+
+    /// The database's size in bytes, free pages included (feature `test-util`): the
+    /// storage budget "database size against the bytes of all files" (performance.md).
+    ///
+    /// # Errors
+    ///
+    /// When the database is closed or the query fails.
+    #[cfg(any(test, feature = "test-util"))]
+    pub async fn database_bytes(&self) -> Result<u64> {
+        let bytes: i64 = self
+            .state
+            .db
+            .read(|c| {
+                c.query_row(
+                    "SELECT page_count * page_size FROM pragma_page_count(), pragma_page_size()",
+                    [],
+                    |r| r.get(0),
+                )
+                .map_err(crate::storage::StorageError::from)
+            })
+            .await?;
+        Ok(u64::try_from(bytes).unwrap_or(0))
+    }
 }
 
 impl fmt::Debug for SqliteVault {

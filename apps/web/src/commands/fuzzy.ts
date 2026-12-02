@@ -49,6 +49,12 @@ export function fuzzyMatch(query: string, text: string): FuzzyMatch | null {
   if (n > m) return null;
   // `lower` can differ in length from `text` for odd Unicode; then match on `lower` only.
   if (lower.length !== m) return null;
+  // Most texts do not hold the query's characters in order: say so in one pass, before the
+  // table below (the quick switcher runs this on every note of the vault per keystroke).
+  for (let i = 0, j = 0; i < n; i++, j++) {
+    j = lower.indexOf(q[i]!, j);
+    if (j < 0) return null;
+  }
 
   // score[i][j]: best score with q[i] matched at text[j]. from[i][j]: where q[i-1] matched.
   const score: number[][] = [];

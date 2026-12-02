@@ -183,3 +183,36 @@ fn a_five_thousand_note_vault_reopens_within_the_budget() {
         "reopen took {reopen:?}"
     );
 }
+
+/// P1-16b (docs/design/performance.md): `create_note` one note at a time, as the app's
+/// `createNote` request does, into a vault that grows to 5,000 notes. Reports the time per
+/// call by thousands, to show whether it grows with the vault. A measurement: run alone,
+/// optimized (`cargo test --release -p robsidian-core --lib -- --test-threads=1
+/// five_thousand --nocapture`).
+#[cfg(not(target_family = "wasm"))]
+#[test]
+#[cfg_attr(debug_assertions, ignore = "a measurement: run alone with --release")]
+fn five_thousand_notes_created_one_by_one() {
+    use std::time::Instant;
+
+    let env = env(44);
+    let d = Device::new(&env, Backend::Colocated);
+    let vault = synthetic_vault(std::env::var("PERF_NOTES").map_or(5_000, |n| n.parse().unwrap()), 42);
+    for folder in 0..50 {
+        d.run(d.vault.create_folder(Device::path(&format!("Folder {folder}"))))
+            .unwrap();
+    }
+    let mut per_thousand = Vec::new();
+    let mut start = Instant::now();
+    for (i, (path, text)) in vault.notes.iter().enumerate() {
+        d.run(d.vault.create_note(path.clone(), text.clone())).unwrap();
+        if (i + 1) % 1_000 == 0 {
+            per_thousand.push(start.elapsed().as_micros() / 1_000);
+            start = Instant::now();
+        }
+    }
+    d.settle();
+    eprintln!(
+        "vault: create_note, us per call for each thousand notes: {per_thousand:?}"
+    );
+}
