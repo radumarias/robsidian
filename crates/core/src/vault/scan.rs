@@ -276,6 +276,55 @@ pub(crate) async fn merge_with_fetch(
     Ok(())
 }
 
+/// Merges the file of the note at `path` as it is now, for `write_file` (E23): bytes a
+/// caller made from that file carry a change made outside the app, and taken over a
+/// document without it, they would bring it a second time when the write meets the
+/// changed file. The merged text is not written: the write's own merge takes the file's
+/// text as its base (`write_onto_note`), and a flush between would make the document's
+/// in-app edits look like the base the caller removed them from. Returns the model locked,
+/// so that nothing writes the file before the write's merge; only step 4's fetch is
+/// awaited without the lock.
+pub(crate) async fn merge_before_write<'a>(
+    cx: &'a Arc<VaultInner>,
+    path: &VaultPath,
+) -> Result<async_lock::MutexGuard<'a, Model>> {
+    let mut m = cx.lock_model().await;
+    let mut fetched = false;
+    for _ in 0..4 {
+        if cx.check_writable(&m).is_err() {
+            break;
+        }
+        let Some(id) = m
+            .vault
+            .view
+            .file_at(path, m.case)
+            .filter(|id| outside::has_doc(&m, *id))
+        else {
+            break;
+        };
+        match outside::merge_file(cx, &mut m, id, Source::Disk, fetched).await? {
+            Outcome::NeedFetch => {
+                drop(m);
+                let items = match cx.fetcher() {
+                    Some(fetch) => Some(fetch.fetch(id).await),
+                    None => None,
+                };
+                m = cx.lock_model().await;
+                if let Some(items) = items {
+                    super::replica::apply_items(cx, &mut m, items).await?;
+                }
+                fetched = true;
+            }
+            Outcome::Bytes | Outcome::ConflictCopy => {
+                super::after::after_change(cx, &mut m, Origin::Disk).await?;
+                break;
+            }
+            _ => break,
+        }
+    }
+    Ok(m)
+}
+
 /// Imports files and folders the core does not track, in one vault transaction with one
 /// `rev`. A note gets its genesis written straight to state (no document is kept); an
 /// attachment, or a note that is not UTF-8, gets a `blob`.

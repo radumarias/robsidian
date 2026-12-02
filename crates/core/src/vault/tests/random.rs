@@ -495,6 +495,9 @@ struct World {
     strict: bool,
     /// Markers an outside delete removed from the file but the merge kept.
     kept: Vec<u32>,
+    /// A file edit whose call succeeded on a device that crashed meanwhile, checked after
+    /// the restart for a conflict copy: `(home, added, gone)`.
+    recheck: Vec<(FileId, Vec<u32>, Vec<u32>)>,
     trace: Vec<String>,
     stats: Stats,
 }
@@ -545,6 +548,7 @@ impl World {
             armed: None,
             strict: env_number("ROBSIDIAN_PROP_STRICT").is_some_and(|v| v != 0),
             kept: Vec::new(),
+            recheck: Vec::new(),
             trace: Vec::new(),
             stats: Stats::default(),
         }
@@ -811,7 +815,14 @@ impl World {
                 let st = mark.st;
                 self.log(format!("    marker {token} after the restart: {st:?}"));
             }
+            for (home, added, gone) in core::mem::take(&mut self.recheck) {
+                if let Some(copy) = self.copy_of(d, &docs, home, &added, &gone) {
+                    self.set(&added, St::Live, Some(copy));
+                    self.set(&gone, St::Maybe, None);
+                }
+            }
         } else {
+            self.recheck.clear();
             self.devs[d].crash.clear();
             self.devs[d].revive();
             for (m, inserted) in core::mem::take(&mut self.pending) {
@@ -1350,22 +1361,6 @@ impl World {
         let Some(bytes) = self.devs[d].bytes(path) else {
             return Ok(());
         };
-        if let Some(id) = id {
-            // A file with an outside change the core has not seen yet would carry it into
-            // the call, and it would be merged twice: the ignored test
-            // `write_file_over_an_unseen_outside_change_doubles`.
-            let target = self.target(d, id);
-            let dev = &self.devs[d];
-            let recorded = dev.run(async {
-                let m = dev.vault.inner().model.lock().await;
-                m.files.get(&target).map(|r| r.hash)
-            });
-            if recorded != Some(Hash::of(&bytes)) {
-                self.stats
-                    .bump("write_file skipped: unmerged outside change");
-                return Ok(());
-            }
-        }
         let Decoded::Text { text, envelope } = envelope::decode(&bytes) else {
             return Ok(());
         };
@@ -1425,14 +1420,16 @@ impl World {
         };
         if let Some(home) = home {
             let dev = &self.devs[d];
-            let (doc, base, union) = dev.run(async {
+            let (doc, base, union, dirty, recorded) = dev.run(async {
                 let mut m = dev.vault.inner().model.lock().await;
+                let recorded = m.files.get(&home).map(|r| r.hash);
                 let Ok(note) = m.note(home).await else {
-                    return (None, None, None);
+                    return (None, None, None, false, recorded);
                 };
                 let doc = crate::model::client::text_of(&note.doc);
                 let state = crate::model::client::full_state(&note.doc);
                 let base = note.base.clone();
+                let dirty = note.tail_last.is_some();
                 let union = crate::model::client::load(
                     &ManualEnv::new(0),
                     "u",
@@ -1440,8 +1437,38 @@ impl World {
                 )
                 .ok()
                 .map(|d| crate::model::client::text_of(&d));
-                (Some(doc), m.base_text(home).await.ok(), union)
+                (
+                    Some(doc),
+                    m.base_text(home).await.ok(),
+                    union,
+                    dirty,
+                    recorded,
+                )
             });
+            // `write_file` merges the file as it is first (a change made outside the app
+            // and not merged yet), without writing the result, then its bytes against the
+            // file's text (E23).
+            let (doc, base) = match (id, doc, base) {
+                (Some(_), Some(doc), Some(base)) => {
+                    let first = if doc == text || recorded == Some(Hash::of(&bytes)) {
+                        Some(doc)
+                    } else if !dirty {
+                        Some(text.clone())
+                    } else {
+                        crate::model::text::merge_text(&base, &doc, &text)
+                            .ok()
+                            .map(|h| crate::model::text::merged_string(&doc, &h))
+                    };
+                    if first.is_none() {
+                        self.log("    skipped: its file's merge is a scratch merge".to_owned());
+                        self.stats.bump("file edit skipped: ambiguous alignment");
+                        self.set(&added, St::Maybe, None);
+                        return Ok(());
+                    }
+                    (first, Some(text.clone()))
+                }
+                (_, doc, base) => (doc, base),
+            };
             let hunks = match (&base, &doc) {
                 (Some(b), Some(d)) => Some(crate::model::text::merge_text(b, d, &new_text)),
                 _ => None,
@@ -1537,6 +1564,34 @@ impl World {
     /// The change of a file is in its note's document on that device.
     /// Returns the conflict copy the change went to instead, when it did: Known limit 7
     /// (a second outside change before the core's own write, whose merge conflicts).
+    /// The conflict copy a file edit went to, when its note's document did not take it and
+    /// a copy holds it (Known limit 7).
+    fn copy_of(
+        &mut self,
+        d: usize,
+        docs: &BTreeMap<FileId, String>,
+        home: FileId,
+        added: &[u32],
+        gone: &[u32],
+    ) -> Option<FileId> {
+        let holds = |t: &str| {
+            added.iter().all(|m| t.contains(&self.marks[m].token))
+                && gone.iter().all(|m| !t.contains(&self.marks[m].token))
+        };
+        if docs.get(&home).is_some_and(|t| holds(t)) {
+            return None;
+        }
+        let (copy, path) = self
+            .files(d, true)
+            .into_iter()
+            .find(|(id, path)| is_copy(path) && docs.get(id).is_some_and(|t| holds(t)))?;
+        self.stats.bump("known limit 7: conflict copy");
+        self.log(format!(
+            "    the change went to the conflict copy {path} (Known limit 7)"
+        ));
+        Some(copy)
+    }
+
     fn verify(
         &mut self,
         d: usize,
@@ -1545,7 +1600,9 @@ impl World {
         gone: &[u32],
     ) -> Result<Option<FileId>, Fail> {
         if self.devs[d].crash.crashed() {
-            // Committed, since the call succeeded; checked at the end.
+            // Committed, since the call succeeded; checked at the end, and for a conflict
+            // copy after the restart.
+            self.recheck.push((home, added.to_vec(), gone.to_vec()));
             return Ok(None);
         }
         let docs = self.devs[d]
@@ -1554,23 +1611,8 @@ impl World {
         let Some(text) = docs.get(&home) else {
             return Err(format!("merge: d{d} has no document for {home}"));
         };
-        let taken = added.iter().all(|m| text.contains(&self.marks[m].token))
-            && gone.iter().all(|m| !text.contains(&self.marks[m].token));
-        if !taken {
-            let copy = self.files(d, true).into_iter().find(|(id, path)| {
-                is_copy(path)
-                    && docs.get(id).is_some_and(|t| {
-                        added.iter().all(|m| t.contains(&self.marks[m].token))
-                            && gone.iter().all(|m| !t.contains(&self.marks[m].token))
-                    })
-            });
-            if let Some((copy, path)) = copy {
-                self.stats.bump("known limit 7: conflict copy");
-                self.log(format!(
-                    "    the change went to the conflict copy {path} (Known limit 7)"
-                ));
-                return Ok(Some(copy));
-            }
+        if let Some(copy) = self.copy_of(d, &docs, home, added, gone) {
+            return Ok(Some(copy));
         }
         for m in added {
             if !text.contains(&self.marks[m].token) {
@@ -2287,13 +2329,12 @@ fn twins_then_a_third_note_at_their_path() {
     }
 }
 
-/// I2: `write_file` onto a note takes its bytes as the file's new content, without first
-/// merging a change made outside the app that the core has not seen yet. A caller that
+/// I2: `write_file` onto a note took its bytes as the file's new content, without first
+/// merging a change made outside the app that the core had not seen yet. A caller that
 /// built the bytes from the file (`read_bytes` of a clean note returns the file as it is)
-/// carries the outside change in them; the core's own write then meets the changed file
-/// and merges that change a second time.
+/// carries the outside change in them; the core's own write then met the changed file and
+/// merged that change a second time. The file as it is now is merged first.
 #[test]
-#[ignore = "P1-02b bug: write_file built on an unmerged outside change doubles it"]
 fn write_file_over_an_unseen_outside_change_doubles() {
     let env = env(0x02C4);
     let (a, _b) = pair(&env, Backend::Memory);
@@ -2307,6 +2348,32 @@ fn write_file_over_an_unseen_outside_change_doubles() {
         .unwrap();
     a.settle();
     assert_eq!(a.text(id), "P1o\nO2kN3r");
+}
+
+/// The same with an in-app edit not written yet, and bytes that replace the outside
+/// change's text. The outside change merges by hunks and its write is pending, so the base
+/// is behind the file: merged against that base, the replaced text came back (the scratch
+/// merge brings the outside change again); flushed first, the in-app edit would look like
+/// text the caller removed. The write merges against the file's text.
+#[test]
+fn write_file_over_an_unseen_outside_change_keeps_in_app_edits() {
+    let env = env(0x02CC);
+    let (a, _b) = pair(&env, Backend::Memory);
+    let id = a.create("b.md", "P1o\nO2k\nQ5w\n");
+    a.settle();
+    a.edit(id, |t, txn| t.insert(txn, 0, "A4a\n"));
+    a.write_outside("b.md", b"P1o\nO2kN3r\nQ5w\n");
+    let bytes = a.bytes("b.md").unwrap();
+    assert_eq!(bytes, b"P1o\nO2kN3r\nQ5w\n");
+    let bytes = String::from_utf8(bytes).unwrap().replace("N3r", "M7q");
+    a.run(
+        a.vault
+            .write_file(Device::path("b.md"), bytes.into_bytes(), true, None),
+    )
+    .unwrap();
+    a.settle();
+    assert_eq!(a.text(id), "A4a\nP1o\nO2kM7q\nQ5w\n");
+    assert_eq!(a.file("b.md").as_deref(), Some("A4a\nP1o\nO2kM7q\nQ5w\n"));
 }
 
 /// The merge by hunks decides each hunk of `diff(onto, other)` from the hunk's ranges
