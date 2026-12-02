@@ -1,0 +1,35 @@
+import { FilesPanel, Placeholder } from "./PanelViews.tsx";
+import { registerPanel } from "./registry.tsx";
+
+/** Register the placeholder panels. Later rows register their real panels the same way. */
+export function registerBuiltinPanels(): void {
+  registerPanel({ id: "files", title: "Files", icon: "F", side: "left", render: () => <FilesPanel /> });
+  registerPanel({
+    id: "search",
+    title: "Search",
+    icon: "S",
+    side: "left",
+    render: () => <Placeholder owner="P1-12" what="Search results appear here." />,
+  });
+  registerPanel({
+    id: "tags",
+    title: "Tags",
+    icon: "#",
+    side: "left",
+    render: () => <Placeholder owner="P1-10" what="Tags and aliases appear here." />,
+  });
+  registerPanel({
+    id: "outline",
+    title: "Outline",
+    icon: "O",
+    side: "right",
+    render: () => <Placeholder owner="P1-10" what="The note outline appears here." />,
+  });
+  registerPanel({
+    id: "backlinks",
+    title: "Backlinks",
+    icon: "B",
+    side: "right",
+    render: () => <Placeholder owner="P1-10" what="Backlinks appear here." />,
+  });
+}
