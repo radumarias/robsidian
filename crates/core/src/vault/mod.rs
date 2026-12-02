@@ -22,6 +22,7 @@ mod oplog;
 mod ops;
 mod outside;
 pub(crate) mod persist;
+mod queries;
 mod relink;
 pub(crate) mod replica;
 mod scan;

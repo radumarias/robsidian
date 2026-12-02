@@ -15,6 +15,7 @@ mod event;
 mod ids;
 mod path;
 pub mod protocol;
+mod query;
 mod records;
 
 pub use doc::{Bytes, DocEvent, DocSnapshot, Origin};
@@ -30,11 +31,16 @@ pub use protocol::{
     ClientMessage, ControlMessage, FileList, ListedFile, Outcome, PROTOCOL_VERSION, Reply, Request,
     RequestClass, RequestSpec, Role, ServerMessage, TabMessage, VaultSummary,
 };
+pub use query::{
+    AliasRef, FileRef, LinkRef, Mention, Outline, SearchHit, Snippet, SnippetMark, TagCount,
+    TaskRef,
+};
 pub use records::{
     DeleteMode, DirListing, FileEntry, FileKind, RenameOptions, StorageCaps, StorageSpec,
     VaultInfo, VaultOptions, VaultState,
 };
 
+pub use crate::links::LinkOrigin;
 pub use crate::markdown::{
     BlockId, Callout, Fold, Frontmatter, Heading, Link, LinkKind, LinkTarget, NoteMetadata,
     PropertyLink, PropertyValue, Span, Tag, Task,

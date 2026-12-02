@@ -1,0 +1,1853 @@
+{
+ "vault": "sample",
+ "about": "Hand-written from Obsidian's behavior, read off the notes of the vault and not off the index. Tags: each note's tags (frontmatter, then inline) were listed by reading it; counts are occurrences, a nested tag counts under its parents and tags compare without case. Backlinks and unresolved links are the inverse and the unresolved part of expected-links.json (a link of a note to itself is not a backlink); a link is named as in that file, a property link by its key. Outlines, aliases, tasks and mentions were read off the notes. A mention is the name or an alias of a note written as plain text in another note, outside links, tags and properties; matching ignores case and needs whole words. Search: the set of notes whose name or text holds every word (as the start of a word, ignoring case and diacritics) or phrase.",
+ "tags": [
+  {
+   "name": "1",
+   "count": 1,
+   "notes": 1
+  },
+  {
+   "name": "1/a",
+   "count": 1,
+   "notes": 1
+  },
+  {
+   "name": "123abc",
+   "count": 1,
+   "notes": 1
+  },
+  {
+   "name": "1984y",
+   "count": 1,
+   "notes": 1
+  },
+  {
+   "name": "a",
+   "count": 1,
+   "notes": 1
+  },
+  {
+   "name": "a/b",
+   "count": 1,
+   "notes": 1
+  },
+  {
+   "name": "a/b/c",
+   "count": 1,
+   "notes": 1
+  },
+  {
+   "name": "a/b/c/d",
+   "count": 1,
+   "notes": 1
+  },
+  {
+   "name": "abc123",
+   "count": 1,
+   "notes": 1
+  },
+  {
+   "name": "after-html",
+   "count": 1,
+   "notes": 1
+  },
+  {
+   "name": "another",
+   "count": 1,
+   "notes": 1
+  },
+  {
+   "name": "another/task-tag",
+   "count": 1,
+   "notes": 1
+  },
+  {
+   "name": "archive",
+   "count": 1,
+   "notes": 1
+  },
+  {
+   "name": "birthday",
+   "count": 1,
+   "notes": 1
+  },
+  {
+   "name": "body-tag",
+   "count": 1,
+   "notes": 1
+  },
+  {
+   "name": "book",
+   "count": 1,
+   "notes": 1
+  },
+  {
+   "name": "café",
+   "count": 1,
+   "notes": 1
+  },
+  {
+   "name": "callout-tag",
+   "count": 1,
+   "notes": 1
+  },
+  {
+   "name": "callouts",
+   "count": 1,
+   "notes": 1
+  },
+  {
+   "name": "CamelCase",
+   "count": 1,
+   "notes": 1
+  },
+  {
+   "name": "comma",
+   "count": 1,
+   "notes": 1
+  },
+  {
+   "name": "compilers",
+   "count": 1,
+   "notes": 1
+  },
+  {
+   "name": "daily",
+   "count": 3,
+   "notes": 3
+  },
+  {
+   "name": "deeply",
+   "count": 1,
+   "notes": 1
+  },
+  {
+   "name": "deeply/nested",
+   "count": 1,
+   "notes": 1
+  },
+  {
+   "name": "deeply/nested/tag",
+   "count": 1,
+   "notes": 1
+  },
+  {
+   "name": "deeply/nested/tag/here",
+   "count": 1,
+   "notes": 1
+  },
+  {
+   "name": "design",
+   "count": 2,
+   "notes": 1
+  },
+  {
+   "name": "design/draft",
+   "count": 1,
+   "notes": 1
+  },
+  {
+   "name": "edge-cases",
+   "count": 1,
+   "notes": 1
+  },
+  {
+   "name": "embeds",
+   "count": 1,
+   "notes": 1
+  },
+  {
+   "name": "end",
+   "count": 1,
+   "notes": 1
+  },
+  {
+   "name": "follow-up",
+   "count": 1,
+   "notes": 1
+  },
+  {
+   "name": "food",
+   "count": 1,
+   "notes": 1
+  },
+  {
+   "name": "food/dessert",
+   "count": 1,
+   "notes": 1
+  },
+  {
+   "name": "footnote-tag",
+   "count": 1,
+   "notes": 1
+  },
+  {
+   "name": "habit",
+   "count": 1,
+   "notes": 1
+  },
+  {
+   "name": "heading-tag",
+   "count": 1,
+   "notes": 1
+  },
+  {
+   "name": "idea",
+   "count": 2,
+   "notes": 2
+  },
+  {
+   "name": "idea/parser",
+   "count": 1,
+   "notes": 1
+  },
+  {
+   "name": "inbox",
+   "count": 2,
+   "notes": 1
+  },
+  {
+   "name": "inbox/unsorted",
+   "count": 1,
+   "notes": 1
+  },
+  {
+   "name": "index",
+   "count": 2,
+   "notes": 1
+  },
+  {
+   "name": "journal",
+   "count": 1,
+   "notes": 1
+  },
+  {
+   "name": "journal/2026",
+   "count": 1,
+   "notes": 1
+  },
+  {
+   "name": "kebab-case",
+   "count": 1,
+   "notes": 1
+  },
+  {
+   "name": "launch-🎉",
+   "count": 1,
+   "notes": 1
+  },
+  {
+   "name": "list-tag",
+   "count": 1,
+   "notes": 1
+  },
+  {
+   "name": "markdown",
+   "count": 1,
+   "notes": 1
+  },
+  {
+   "name": "meeting",
+   "count": 4,
+   "notes": 3
+  },
+  {
+   "name": "meeting/weekly",
+   "count": 1,
+   "notes": 1
+  },
+  {
+   "name": "meta",
+   "count": 2,
+   "notes": 1
+  },
+  {
+   "name": "naïve",
+   "count": 1,
+   "notes": 1
+  },
+  {
+   "name": "nested",
+   "count": 2,
+   "notes": 1
+  },
+  {
+   "name": "nested/deeply",
+   "count": 1,
+   "notes": 1
+  },
+  {
+   "name": "nested/deeply/tagged",
+   "count": 1,
+   "notes": 1
+  },
+  {
+   "name": "nested/tag",
+   "count": 1,
+   "notes": 1
+  },
+  {
+   "name": "paren",
+   "count": 1,
+   "notes": 1
+  },
+  {
+   "name": "period",
+   "count": 1,
+   "notes": 1
+  },
+  {
+   "name": "person",
+   "count": 2,
+   "notes": 2
+  },
+  {
+   "name": "project",
+   "count": 8,
+   "notes": 5
+  },
+  {
+   "name": "project/robsidian",
+   "count": 3,
+   "notes": 2
+  },
+  {
+   "name": "project/robsidian/p0",
+   "count": 2,
+   "notes": 2
+  },
+  {
+   "name": "properties",
+   "count": 1,
+   "notes": 1
+  },
+  {
+   "name": "props",
+   "count": 1,
+   "notes": 1
+  },
+  {
+   "name": "reading",
+   "count": 2,
+   "notes": 2
+  },
+  {
+   "name": "reading/nonfiction",
+   "count": 1,
+   "notes": 1
+  },
+  {
+   "name": "real-tag",
+   "count": 1,
+   "notes": 1
+  },
+  {
+   "name": "reference",
+   "count": 7,
+   "notes": 7
+  },
+  {
+   "name": "retrospective",
+   "count": 1,
+   "notes": 1
+  },
+  {
+   "name": "risk",
+   "count": 1,
+   "notes": 1
+  },
+  {
+   "name": "showcase",
+   "count": 2,
+   "notes": 2
+  },
+  {
+   "name": "simple",
+   "count": 1,
+   "notes": 1
+  },
+  {
+   "name": "snake_case",
+   "count": 1,
+   "notes": 1
+  },
+  {
+   "name": "span-tag",
+   "count": 1,
+   "notes": 1
+  },
+  {
+   "name": "start-of-line",
+   "count": 1,
+   "notes": 1
+  },
+  {
+   "name": "table",
+   "count": 1,
+   "notes": 1
+  },
+  {
+   "name": "table-tag",
+   "count": 1,
+   "notes": 1
+  },
+  {
+   "name": "table/one",
+   "count": 1,
+   "notes": 1
+  },
+  {
+   "name": "tag-only-heading",
+   "count": 1,
+   "notes": 1
+  },
+  {
+   "name": "task-tag",
+   "count": 1,
+   "notes": 1
+  },
+  {
+   "name": "tasks",
+   "count": 1,
+   "notes": 1
+  },
+  {
+   "name": "trailing",
+   "count": 1,
+   "notes": 1
+  },
+  {
+   "name": "v1",
+   "count": 1,
+   "notes": 1
+  },
+  {
+   "name": "v2",
+   "count": 1,
+   "notes": 1
+  },
+  {
+   "name": "visible-tag",
+   "count": 1,
+   "notes": 1
+  },
+  {
+   "name": "with-dash",
+   "count": 1,
+   "notes": 1
+  },
+  {
+   "name": "with_underscore",
+   "count": 1,
+   "notes": 1
+  },
+  {
+   "name": "work",
+   "count": 2,
+   "notes": 1
+  },
+  {
+   "name": "work/urgent",
+   "count": 1,
+   "notes": 1
+  },
+  {
+   "name": "y1984",
+   "count": 1,
+   "notes": 1
+  },
+  {
+   "name": "важно",
+   "count": 1,
+   "notes": 1
+  },
+  {
+   "name": "заметки",
+   "count": 1,
+   "notes": 1
+  },
+  {
+   "name": "идеи",
+   "count": 1,
+   "notes": 1
+  },
+  {
+   "name": "идеи/проект",
+   "count": 1,
+   "notes": 1
+  },
+  {
+   "name": "идея",
+   "count": 2,
+   "notes": 2
+  },
+  {
+   "name": "日本語",
+   "count": 2,
+   "notes": 2
+  },
+  {
+   "name": "用事",
+   "count": 1,
+   "notes": 1
+  },
+  {
+   "name": "言語",
+   "count": 1,
+   "notes": 1
+  },
+  {
+   "name": "言語/日本語",
+   "count": 1,
+   "notes": 1
+  },
+  {
+   "name": "🚀",
+   "count": 2,
+   "notes": 2
+  }
+ ],
+ "filesWithTag": {
+  "project": [
+   "Projects/Archive/Old Project.md",
+   "Projects/Kanban Board.md",
+   "Projects/Robsidian Roadmap.md",
+   "Projects/Website Redesign.md",
+   "Reference/Tags Showcase.md"
+  ],
+  "#Project": [
+   "Projects/Archive/Old Project.md",
+   "Projects/Kanban Board.md",
+   "Projects/Robsidian Roadmap.md",
+   "Projects/Website Redesign.md",
+   "Reference/Tags Showcase.md"
+  ],
+  "meeting": [
+   "Daily/2026-12-01.md",
+   "Meetings/2026-11-28 Team Sync.md",
+   "Templates/Meeting Template.md"
+  ],
+  "reading": [
+   "Books/Deep Work.md",
+   "Inbox.md"
+  ],
+  "reference": [
+   "Reference/Block References.md",
+   "Reference/Callouts Showcase.md",
+   "Reference/Code and Edge Cases.md",
+   "Reference/Embeds.md",
+   "Reference/Markdown Syntax Tour.md",
+   "Reference/Tags Showcase.md",
+   "Reference/Tasks Showcase.md"
+  ],
+  "idea": [
+   "Daily/2026-11-30.md",
+   "Projects/Kanban Board.md"
+  ],
+  "inbox": [
+   "Inbox.md"
+  ],
+  "daily": [
+   "Daily/2026-11-30.md",
+   "Daily/2026-12-01.md",
+   "Templates/Daily Template.md"
+  ],
+  "идеи": [
+   "Notes/Заметки.md"
+  ],
+  "言語": [
+   "Notes/日本語のノート.md"
+  ],
+  "nested": [
+   "Reference/Tags Showcase.md"
+  ],
+  "a/b": [
+   "Reference/Code and Edge Cases.md"
+  ],
+  "1": [
+   "Reference/Tags Showcase.md"
+  ],
+  "food": [
+   "Notes/Ünïcode Café.md"
+  ],
+  "tasks": [
+   "Reference/Tasks Showcase.md"
+  ],
+  "nothing": []
+ },
+ "backlinks": {
+  "Welcome.md": [
+   {
+    "from": "Notes/Заметки.md",
+    "link": "[[Welcome]]"
+   },
+   {
+    "from": "Reference/Broken Frontmatter.md",
+    "link": "[[Welcome]]"
+   },
+   {
+    "from": "Reference/Callouts Showcase.md",
+    "link": "[[Welcome|link]]"
+   },
+   {
+    "from": "Reference/Embeds.md",
+    "link": "![[Welcome]]"
+   },
+   {
+    "from": "Reference/Embeds.md",
+    "link": "![[Welcome#Where to go next]]"
+   },
+   {
+    "from": "Reference/Links Showcase.md",
+    "link": "[[Welcome]]"
+   },
+   {
+    "from": "Reference/Links Showcase.md",
+    "link": "[[Welcome|the front page]]"
+   },
+   {
+    "from": "Reference/Links Showcase.md",
+    "link": "[[ Welcome ]]"
+   },
+   {
+    "from": "Reference/Links Showcase.md",
+    "link": "[[Welcome.md]]"
+   },
+   {
+    "from": "Reference/Links Showcase.md",
+    "link": "[[Welcome\\|escaped pipe]]"
+   },
+   {
+    "from": "Reference/Links Showcase.md",
+    "link": "[Reference style][ref]"
+   },
+   {
+    "from": "Reference/Links Showcase.md",
+    "link": "related:"
+   },
+   {
+    "from": "Reference/Markdown Syntax Tour.md",
+    "link": "[[Welcome|a link]]"
+   },
+   {
+    "from": "Reference/Markdown Syntax Tour.md",
+    "link": "[[Welcome]]"
+   },
+   {
+    "from": "Reference/Properties Showcase.md",
+    "link": "link:"
+   },
+   {
+    "from": "Reference/Tasks Showcase.md",
+    "link": "[[Welcome]]"
+   },
+   {
+    "from": "Resolution/Index.md",
+    "link": "[[../Welcome]]"
+   },
+   {
+    "from": "Resolution/Index.md",
+    "link": "[Up](../Welcome.md)"
+   }
+  ],
+  "Inbox.md": [
+   {
+    "from": "Books/Deep Work.md",
+    "link": "[[Inbox]]"
+   },
+   {
+    "from": "Books/Deep Work.md",
+    "link": "related:"
+   },
+   {
+    "from": "Projects/Website Redesign.md",
+    "link": "[[Inbox#Inbox]]"
+   },
+   {
+    "from": "Reference/Links Showcase.md",
+    "link": "[[Inbox\\|another]]"
+   },
+   {
+    "from": "Reference/Markdown Syntax Tour.md",
+    "link": "[[Inbox]]"
+   },
+   {
+    "from": "Reference/Properties Showcase.md",
+    "link": "links:"
+   }
+  ],
+  "People/Ada Lovelace.md": [
+   {
+    "from": "Meetings/2026-11-28 Team Sync.md",
+    "link": "[[Ada Lovelace]]"
+   },
+   {
+    "from": "Meetings/2026-11-28 Team Sync.md",
+    "link": "attendees:"
+   },
+   {
+    "from": "Projects/Robsidian Roadmap.md",
+    "link": "[[Ada Lovelace]]"
+   },
+   {
+    "from": "Projects/Robsidian Roadmap.md",
+    "link": "owner:"
+   },
+   {
+    "from": "Projects/Website Redesign.md",
+    "link": "[[Ada Lovelace]]"
+   },
+   {
+    "from": "Reference/Properties Showcase.md",
+    "link": "mixed:"
+   },
+   {
+    "from": "Welcome.md",
+    "link": "[[Ada Lovelace]]"
+   }
+  ],
+  "Resolution/Alpha/Twin.md": [
+   {
+    "from": "Resolution/Alpha/Sibling.md",
+    "link": "[[Twin]]"
+   },
+   {
+    "from": "Resolution/Alpha/Sibling.md",
+    "link": "[relative](Twin.md)"
+   },
+   {
+    "from": "Resolution/Index.md",
+    "link": "[[Twin]]"
+   },
+   {
+    "from": "Resolution/Index.md",
+    "link": "[[Alpha/Twin]]"
+   },
+   {
+    "from": "Resolution/Index.md",
+    "link": "[[Twin#Second]]"
+   },
+   {
+    "from": "Resolution/Index.md",
+    "link": "[[Twin#Third]]"
+   },
+   {
+    "from": "Resolution/Index.md",
+    "link": "[[Twin#^twin-block]]"
+   },
+   {
+    "from": "Resolution/Index.md",
+    "link": "[[Twin#^nope]]"
+   },
+   {
+    "from": "Resolution/Index.md",
+    "link": "![[Twin#Second]]"
+   },
+   {
+    "from": "Resolution/Index.md",
+    "link": "[Exact](Alpha/Twin.md)"
+   },
+   {
+    "from": "Resolution/Index.md",
+    "link": "[No extension](Alpha/Twin)"
+   },
+   {
+    "from": "Resolution/Index.md",
+    "link": "[Dot](./Alpha/Twin.md#Second)"
+   },
+   {
+    "from": "Resolution/Index.md",
+    "link": "[Bare](Twin.md)"
+   },
+   {
+    "from": "Resolution/Index.md",
+    "link": "[Block](Alpha/Twin.md#^twin-block)"
+   },
+   {
+    "from": "Resolution/Index.md",
+    "link": "related:"
+   }
+  ],
+  "Resolution/Beta/Deep/Twin.md": [
+   {
+    "from": "Resolution/Alpha/Sibling.md",
+    "link": "[deep](../Beta/Deep/Twin.md)"
+   },
+   {
+    "from": "Resolution/Alpha/Sibling.md",
+    "link": "[[Deep/Twin]]"
+   },
+   {
+    "from": "Resolution/Index.md",
+    "link": "[[Deep/Twin]]"
+   },
+   {
+    "from": "Resolution/Index.md",
+    "link": "[[Beta/Deep/Twin]]"
+   },
+   {
+    "from": "Resolution/Index.md",
+    "link": "[[Resolution/Beta/Deep/Twin]]"
+   }
+  ],
+  "Attachments/pixel.png": [
+   {
+    "from": "Books/Deep Work.md",
+    "link": "cover:"
+   },
+   {
+    "from": "Notes/Ünïcode Café.md",
+    "link": "![[pixel.png|2x2]]"
+   },
+   {
+    "from": "Projects/Website Redesign.md",
+    "link": "![[pixel.png]]"
+   },
+   {
+    "from": "Reference/Embeds.md",
+    "link": "![[pixel.png]]"
+   },
+   {
+    "from": "Reference/Embeds.md",
+    "link": "![[pixel.png|100]]"
+   },
+   {
+    "from": "Reference/Embeds.md",
+    "link": "![[pixel.png|100x50]]"
+   },
+   {
+    "from": "Reference/Embeds.md",
+    "link": "![[pixel.png|alt text]]"
+   },
+   {
+    "from": "Reference/Embeds.md",
+    "link": "![A pixel](Attachments/pixel.png)"
+   },
+   {
+    "from": "Welcome.md",
+    "link": "![[pixel.png|40]]"
+   }
+  ],
+  "Notes/日本語のノート.md": [
+   {
+    "from": "Notes/Ünïcode Café.md",
+    "link": "[[日本語のノート|日本語]]"
+   },
+   {
+    "from": "Reference/Embeds.md",
+    "link": "![[Notes/日本語のノート]]"
+   },
+   {
+    "from": "Reference/Links Showcase.md",
+    "link": "[Unicode](Notes/%E6%97%A5%E6%9C%AC%E8%AA%9E%E3%81%AE%E3%83%8E%E3%83%BC%E3%83%88.md)"
+   },
+   {
+    "from": "Welcome.md",
+    "link": "[[日本語のノート]]"
+   }
+  ],
+  "Projects/Robsidian Roadmap.md": [
+   {
+    "from": "People/Ada Lovelace.md",
+    "link": "[[Robsidian Roadmap]]"
+   },
+   {
+    "from": "Projects/Archive/Old Project.md",
+    "link": "[[Robsidian Roadmap]]"
+   },
+   {
+    "from": "Projects/Kanban Board.md",
+    "link": "[[Robsidian Roadmap]]"
+   },
+   {
+    "from": "Projects/Website Redesign.md",
+    "link": "[[Robsidian Roadmap]]"
+   },
+   {
+    "from": "Reference/Links Showcase.md",
+    "link": "[[Projects/Robsidian Roadmap]]"
+   },
+   {
+    "from": "Reference/Links Showcase.md",
+    "link": "[Roadmap](Projects/Robsidian%20Roadmap.md)"
+   },
+   {
+    "from": "Reference/Links Showcase.md",
+    "link": "[Roadmap, angle brackets](<Projects/Robsidian Roadmap.md>)"
+   },
+   {
+    "from": "Welcome.md",
+    "link": "[[Projects/Robsidian Roadmap|The roadmap]]"
+   }
+  ],
+  "Books/Deep Work.md": [
+   {
+    "from": "Inbox.md",
+    "link": "[[Deep Work]]"
+   },
+   {
+    "from": "Meetings/2026-11-28 Team Sync.md",
+    "link": "[[Deep Work]]"
+   },
+   {
+    "from": "Reference/Links Showcase.md",
+    "link": "sources:"
+   },
+   {
+    "from": "Reference/Properties Showcase.md",
+    "link": "links:"
+   }
+  ],
+  "Resolution/Index.md": [
+   {
+    "from": "Resolution/Alpha/Sibling.md",
+    "link": "[index](../Index.md)"
+   },
+   {
+    "from": "Resolution/Beta/Deep/Twin.md",
+    "link": "[[Index]]"
+   }
+  ],
+  "Reference/Links Showcase.md": [
+   {
+    "from": "Reference/Block References.md",
+    "link": "[[Links Showcase#^local-block]]"
+   },
+   {
+    "from": "Reference/Markdown Syntax Tour.md",
+    "link": "[[Links Showcase]]"
+   }
+  ],
+  "Notes/Empty.md": [],
+  "Resolution/Chart.PNG": [
+   {
+    "from": "Resolution/Index.md",
+    "link": "![[chart.png]]"
+   }
+  ]
+ },
+ "unresolved": [
+  {
+   "from": "Daily/2026-11-30.md",
+   "link": "[[2026-11-29]]"
+  },
+  {
+   "from": "Daily/2026-12-01.md",
+   "link": "[[2026-12-02]]"
+  },
+  {
+   "from": "People/Ada Lovelace.md",
+   "link": "[[Ada]]"
+  },
+  {
+   "from": "Projects/Robsidian Roadmap.md",
+   "link": "[[2027-01-15]]"
+  },
+  {
+   "from": "Reference/Embeds.md",
+   "link": "![Spaces](Attachments/my%20picture.png)"
+  },
+  {
+   "from": "Reference/Embeds.md",
+   "link": "[[escaped bang]]"
+  },
+  {
+   "from": "Reference/Links Showcase.md",
+   "link": "[[Does Not Exist]]"
+  },
+  {
+   "from": "Resolution/Index.md",
+   "link": "[[lpha/Twin]]"
+  },
+  {
+   "from": "Resolution/Index.md",
+   "link": "[[Resolver]]"
+  },
+  {
+   "from": "Resolution/Index.md",
+   "link": "[[Alpha]]"
+  },
+  {
+   "from": "Resolution/Index.md",
+   "link": "[[../../Welcome]]"
+  },
+  {
+   "from": "Resolution/Index.md",
+   "link": "![[missing.png]]"
+  },
+  {
+   "from": "Resolution/Index.md",
+   "link": "[Broken](Alpha/Nope.md)"
+  },
+  {
+   "from": "Templates/Daily Template.md",
+   "link": "[[{{yesterday}}]]"
+  },
+  {
+   "from": "Templates/Daily Template.md",
+   "link": "[[{{tomorrow}}]]"
+  }
+ ],
+ "aliases": [
+  {
+   "alias": "Ada",
+   "note": "People/Ada Lovelace.md"
+  },
+  {
+   "alias": "Amazing Grace",
+   "note": "People/Grace Hopper.md"
+  },
+  {
+   "alias": "Café",
+   "note": "Notes/Ünïcode Café.md"
+  },
+  {
+   "alias": "Countess of Lovelace",
+   "note": "People/Ada Lovelace.md"
+  },
+  {
+   "alias": "Crème brûlée",
+   "note": "Notes/Ünïcode Café.md"
+  },
+  {
+   "alias": "Grace",
+   "note": "People/Grace Hopper.md"
+  },
+  {
+   "alias": "Home",
+   "note": "Welcome.md"
+  },
+  {
+   "alias": "Plan",
+   "note": "Projects/Robsidian Roadmap.md"
+  },
+  {
+   "alias": "Props",
+   "note": "Reference/Properties Showcase.md"
+  },
+  {
+   "alias": "Redesign",
+   "note": "Projects/Website Redesign.md"
+  },
+  {
+   "alias": "Resolver",
+   "note": "Resolution/Index.md"
+  },
+  {
+   "alias": "Roadmap",
+   "note": "Projects/Robsidian Roadmap.md"
+  },
+  {
+   "alias": "Showcase",
+   "note": "Reference/Properties Showcase.md"
+  },
+  {
+   "alias": "Site refresh",
+   "note": "Projects/Website Redesign.md"
+  },
+  {
+   "alias": "Start here",
+   "note": "Welcome.md"
+  },
+  {
+   "alias": "Заметки",
+   "note": "Notes/Заметки.md"
+  },
+  {
+   "alias": "ノート",
+   "note": "Notes/日本語のノート.md"
+  },
+  {
+   "alias": "日本語",
+   "note": "Notes/日本語のノート.md"
+  }
+ ],
+ "outlines": {
+  "Welcome.md": [
+   {
+    "level": 1,
+    "text": "Welcome",
+    "line": 12
+   },
+   {
+    "level": 2,
+    "text": "Where to go next",
+    "line": 17
+   }
+  ],
+  "Meetings/2026-11-28 Team Sync.md": [
+   {
+    "level": 1,
+    "text": "Team Sync",
+    "line": 12
+   },
+   {
+    "level": 2,
+    "text": "Agenda",
+    "line": 14
+   },
+   {
+    "level": 2,
+    "text": "Decisions",
+    "line": 20
+   },
+   {
+    "level": 2,
+    "text": "Action items",
+    "line": 25
+   }
+  ],
+  "Reference/Markdown Syntax Tour.md": [
+   {
+    "level": 1,
+    "text": "Markdown Syntax Tour",
+    "line": 5
+   },
+   {
+    "level": 2,
+    "text": "Headings",
+    "line": 9
+   },
+   {
+    "level": 3,
+    "text": "Third level with code and a link",
+    "line": 11
+   },
+   {
+    "level": 4,
+    "text": "Fourth level with emphasis and strong text",
+    "line": 13
+   },
+   {
+    "level": 1,
+    "text": "Setext heading",
+    "line": 15
+   },
+   {
+    "level": 2,
+    "text": "Another setext",
+    "line": 18
+   },
+   {
+    "level": 2,
+    "text": "Inline formatting",
+    "line": 21
+   },
+   {
+    "level": 2,
+    "text": "Lists",
+    "line": 27
+   },
+   {
+    "level": 2,
+    "text": "Tables",
+    "line": 40
+   },
+   {
+    "level": 2,
+    "text": "Block elements",
+    "line": 47
+   },
+   {
+    "level": 2,
+    "text": "Math",
+    "line": 60
+   },
+   {
+    "level": 2,
+    "text": "HTML",
+    "line": 68
+   }
+  ],
+  "Reference/Code and Edge Cases.md": [
+   {
+    "level": 1,
+    "text": "Code and Edge Cases",
+    "line": 4
+   },
+   {
+    "level": 2,
+    "text": "Inline code",
+    "line": 8
+   },
+   {
+    "level": 2,
+    "text": "Fenced blocks",
+    "line": 12
+   },
+   {
+    "level": 2,
+    "text": "Tag rules",
+    "line": 24
+   },
+   {
+    "level": 2,
+    "text": "Escapes and odd links",
+    "line": 31
+   },
+   {
+    "level": 2,
+    "text": "Comments",
+    "line": 36
+   },
+   {
+    "level": 2,
+    "text": "Tasks that are not tasks",
+    "line": 45
+   },
+   {
+    "level": 2,
+    "text": "Real tasks, odd shapes",
+    "line": 52
+   },
+   {
+    "level": 2,
+    "text": "HTML comment",
+    "line": 60
+   }
+  ],
+  "Daily/2026-12-01.md": [
+   {
+    "level": 1,
+    "text": "2026-12-01",
+    "line": 8
+   },
+   {
+    "level": 2,
+    "text": "Plan",
+    "line": 10
+   },
+   {
+    "level": 2,
+    "text": "Log",
+    "line": 16
+   }
+  ],
+  "Resolution/Alpha/Twin.md": [
+   {
+    "level": 1,
+    "text": "Twin (Alpha)",
+    "line": 1
+   },
+   {
+    "level": 2,
+    "text": "Second",
+    "line": 5
+   }
+  ],
+  "Reference/Tasks Showcase.md": [
+   {
+    "level": 1,
+    "text": "Tasks Showcase",
+    "line": 4
+   },
+   {
+    "level": 2,
+    "text": "Statuses",
+    "line": 8
+   },
+   {
+    "level": 2,
+    "text": "Tasks plugin",
+    "line": 34
+   },
+   {
+    "level": 2,
+    "text": "Subtasks",
+    "line": 50
+   },
+   {
+    "level": 2,
+    "text": "Other shapes",
+    "line": 59
+   }
+  ],
+  "Notes/Ünïcode Café.md": [
+   {
+    "level": 1,
+    "text": "Ünïcode Café ☕",
+    "line": 8
+   }
+  ],
+  "Notes/Empty.md": []
+ },
+ "tasks": {
+  "Inbox.md": [
+   {
+    "line": 11,
+    "status": " ",
+    "depth": 0,
+    "text": "Sort this inbox 📅 2026-12-04"
+   },
+   {
+    "line": 12,
+    "status": " ",
+    "depth": 0,
+    "text": "Buy milk"
+   }
+  ],
+  "Daily/2026-12-01.md": [
+   {
+    "line": 12,
+    "status": " ",
+    "depth": 0,
+    "text": "Write the fixture vault 📅 2026-12-02"
+   },
+   {
+    "line": 13,
+    "status": "/",
+    "depth": 0,
+    "text": "Parser snapshot tests"
+   },
+   {
+    "line": 14,
+    "status": " ",
+    "depth": 0,
+    "text": "Standup at 10:00 #meeting"
+   }
+  ],
+  "Projects/Robsidian Roadmap.md": [
+   {
+    "line": 25,
+    "status": "x",
+    "depth": 0,
+    "text": "Scaffold the workspace ✅ 2026-11-20"
+   },
+   {
+    "line": 26,
+    "status": "x",
+    "depth": 0,
+    "text": "Pick the Markdown parser ✅ 2026-11-27"
+   },
+   {
+    "line": 27,
+    "status": "/",
+    "depth": 0,
+    "text": "Fixture vault #project/robsidian/p0"
+   },
+   {
+    "line": 28,
+    "status": "x",
+    "depth": 1,
+    "text": "Write the notes"
+   },
+   {
+    "line": 29,
+    "status": " ",
+    "depth": 1,
+    "text": "Review the snapshots"
+   },
+   {
+    "line": 30,
+    "status": " ",
+    "depth": 2,
+    "text": "Fix what the review finds"
+   },
+   {
+    "line": 31,
+    "status": " ",
+    "depth": 0,
+    "text": "Wasm build in CI ⏫ 📅 2026-12-10"
+   },
+   {
+    "line": 35,
+    "status": " ",
+    "depth": 0,
+    "text": "Editor shell 🔼 🛫 2026-12-15"
+   },
+   {
+    "line": 36,
+    "status": " ",
+    "depth": 0,
+    "text": "Import a vault"
+   },
+   {
+    "line": 37,
+    "status": " ",
+    "depth": 0,
+    "text": "Search"
+   }
+  ],
+  "Reference/Tasks Showcase.md": [
+   {
+    "line": 10,
+    "status": " ",
+    "depth": 0,
+    "text": "To do"
+   },
+   {
+    "line": 11,
+    "status": "x",
+    "depth": 0,
+    "text": "Done"
+   },
+   {
+    "line": 12,
+    "status": "X",
+    "depth": 0,
+    "text": "Done, upper case"
+   },
+   {
+    "line": 13,
+    "status": "/",
+    "depth": 0,
+    "text": "In progress"
+   },
+   {
+    "line": 14,
+    "status": "-",
+    "depth": 0,
+    "text": "Cancelled"
+   },
+   {
+    "line": 15,
+    "status": ">",
+    "depth": 0,
+    "text": "Forwarded"
+   },
+   {
+    "line": 16,
+    "status": "<",
+    "depth": 0,
+    "text": "Scheduled"
+   },
+   {
+    "line": 17,
+    "status": "?",
+    "depth": 0,
+    "text": "Question"
+   },
+   {
+    "line": 18,
+    "status": "!",
+    "depth": 0,
+    "text": "Important"
+   },
+   {
+    "line": 19,
+    "status": "*",
+    "depth": 0,
+    "text": "Star"
+   },
+   {
+    "line": 20,
+    "status": "\"",
+    "depth": 0,
+    "text": "Quote"
+   },
+   {
+    "line": 21,
+    "status": "l",
+    "depth": 0,
+    "text": "Location"
+   },
+   {
+    "line": 22,
+    "status": "b",
+    "depth": 0,
+    "text": "Bookmark"
+   },
+   {
+    "line": 23,
+    "status": "i",
+    "depth": 0,
+    "text": "Information"
+   },
+   {
+    "line": 24,
+    "status": "S",
+    "depth": 0,
+    "text": "Savings"
+   },
+   {
+    "line": 25,
+    "status": "I",
+    "depth": 0,
+    "text": "Idea"
+   },
+   {
+    "line": 26,
+    "status": "p",
+    "depth": 0,
+    "text": "Pro"
+   },
+   {
+    "line": 27,
+    "status": "c",
+    "depth": 0,
+    "text": "Con"
+   },
+   {
+    "line": 28,
+    "status": "f",
+    "depth": 0,
+    "text": "Fire"
+   },
+   {
+    "line": 29,
+    "status": "k",
+    "depth": 0,
+    "text": "Key"
+   },
+   {
+    "line": 30,
+    "status": "w",
+    "depth": 0,
+    "text": "Win"
+   },
+   {
+    "line": 31,
+    "status": "u",
+    "depth": 0,
+    "text": "Up"
+   },
+   {
+    "line": 32,
+    "status": "d",
+    "depth": 0,
+    "text": "Down"
+   },
+   {
+    "line": 36,
+    "status": " ",
+    "depth": 0,
+    "text": "Highest priority 🔺 📅 2026-12-05"
+   },
+   {
+    "line": 37,
+    "status": " ",
+    "depth": 0,
+    "text": "High priority ⏫ 📅 2026-12-06"
+   },
+   {
+    "line": 38,
+    "status": " ",
+    "depth": 0,
+    "text": "Medium priority 🔼"
+   },
+   {
+    "line": 39,
+    "status": " ",
+    "depth": 0,
+    "text": "Low priority 🔽"
+   },
+   {
+    "line": 40,
+    "status": " ",
+    "depth": 0,
+    "text": "Lowest priority ⏬"
+   },
+   {
+    "line": 41,
+    "status": " ",
+    "depth": 0,
+    "text": "Created ➕ 2026-12-01 🛫 2026-12-03 ⏳ 2026-12-04 📅 2026-12-05"
+   },
+   {
+    "line": 42,
+    "status": "x",
+    "depth": 0,
+    "text": "Completed ✅ 2026-12-01 📅 2026-11-30"
+   },
+   {
+    "line": 43,
+    "status": "-",
+    "depth": 0,
+    "text": "Cancelled ❌ 2026-12-01"
+   },
+   {
+    "line": 44,
+    "status": " ",
+    "depth": 0,
+    "text": "Recurring 🔁 every week on Sunday 📅 2026-12-06"
+   },
+   {
+    "line": 45,
+    "status": " ",
+    "depth": 0,
+    "text": "Recurring when done 🔁 every 2 days when done"
+   },
+   {
+    "line": 46,
+    "status": " ",
+    "depth": 0,
+    "text": "Blocked 🆔 abc123 ⛔ def456"
+   },
+   {
+    "line": 47,
+    "status": " ",
+    "depth": 0,
+    "text": "With tags #work #work/urgent and a link [[Welcome]]"
+   },
+   {
+    "line": 48,
+    "status": " ",
+    "depth": 0,
+    "text": "With dataview style [due:: 2026-12-10] and [priority:: high]"
+   },
+   {
+    "line": 52,
+    "status": " ",
+    "depth": 0,
+    "text": "Parent task"
+   },
+   {
+    "line": 53,
+    "status": "x",
+    "depth": 1,
+    "text": "Child task one"
+   },
+   {
+    "line": 54,
+    "status": " ",
+    "depth": 1,
+    "text": "Child task two"
+   },
+   {
+    "line": 55,
+    "status": " ",
+    "depth": 2,
+    "text": "Grandchild task"
+   },
+   {
+    "line": 57,
+    "status": " ",
+    "depth": 1,
+    "text": "Task under a plain item"
+   },
+   {
+    "line": 61,
+    "status": " ",
+    "depth": 0,
+    "text": "Numbered task"
+   },
+   {
+    "line": 62,
+    "status": "x",
+    "depth": 0,
+    "text": "Numbered done"
+   },
+   {
+    "line": 64,
+    "status": " ",
+    "depth": 0,
+    "text": "Task with a continuation line"
+   }
+  ],
+  "Notes/Empty.md": []
+ },
+ "mentions": {
+  "Projects/Robsidian Roadmap.md": [
+   {
+    "in": "Daily/2026-11-30.md",
+    "line": 7,
+    "name": "Plan",
+    "text": "Plan"
+   },
+   {
+    "in": "Daily/2026-12-01.md",
+    "line": 10,
+    "name": "Plan",
+    "text": "Plan"
+   },
+   {
+    "in": "Meetings/2026-11-28 Team Sync.md",
+    "line": 18,
+    "name": "Plan",
+    "text": "plan"
+   },
+   {
+    "in": "Templates/Daily Template.md",
+    "line": 7,
+    "name": "Plan",
+    "text": "Plan"
+   }
+  ],
+  "Welcome.md": [
+   {
+    "in": "Projects/Website Redesign.md",
+    "line": 14,
+    "name": "Home",
+    "text": "Home"
+   },
+   {
+    "in": "Projects/Website Redesign.md",
+    "line": 19,
+    "name": "Home",
+    "text": "home"
+   }
+  ],
+  "People/Grace Hopper.md": [],
+  "Inbox.md": []
+ },
+ "search": [
+  {
+   "query": "kanban",
+   "notes": [
+    "Projects/Kanban Board.md",
+    "Projects/Robsidian Roadmap.md",
+    "Welcome.md"
+   ]
+  },
+  {
+   "query": "cafe",
+   "notes": [
+    "Notes/Ünïcode Café.md",
+    "Notes/日本語のノート.md",
+    "Welcome.md"
+   ]
+  },
+  {
+   "query": "CAFÉ",
+   "notes": [
+    "Notes/Ünïcode Café.md",
+    "Notes/日本語のノート.md",
+    "Welcome.md"
+   ]
+  },
+  {
+   "query": "unicode",
+   "notes": [
+    "Notes/Ünïcode Café.md",
+    "Notes/日本語のノート.md",
+    "Reference/Links Showcase.md",
+    "Reference/Properties Showcase.md",
+    "Reference/Tags Showcase.md",
+    "Welcome.md"
+   ]
+  },
+  {
+   "query": "\"deep work\"",
+   "notes": [
+    "Books/Deep Work.md",
+    "Inbox.md",
+    "Meetings/2026-11-28 Team Sync.md",
+    "Reference/Links Showcase.md",
+    "Reference/Properties Showcase.md"
+   ]
+  },
+  {
+   "query": "\"work deep\"",
+   "notes": []
+  },
+  {
+   "query": "grace",
+   "notes": [
+    "Daily/2026-11-30.md",
+    "Inbox.md",
+    "Meetings/2026-11-28 Team Sync.md",
+    "People/Grace Hopper.md",
+    "Projects/Website Redesign.md",
+    "Welcome.md"
+   ]
+  },
+  {
+   "query": "gra",
+   "notes": [
+    "Daily/2026-11-30.md",
+    "Inbox.md",
+    "Meetings/2026-11-28 Team Sync.md",
+    "People/Grace Hopper.md",
+    "Projects/Website Redesign.md",
+    "Reference/Tasks Showcase.md",
+    "Welcome.md"
+   ]
+  },
+  {
+   "query": "grace compiler",
+   "notes": [
+    "Inbox.md",
+    "People/Grace Hopper.md"
+   ]
+  },
+  {
+   "query": "compiler grace",
+   "notes": [
+    "Inbox.md",
+    "People/Grace Hopper.md"
+   ]
+  },
+  {
+   "query": "\"release plan\"",
+   "notes": [
+    "Meetings/2026-11-28 Team Sync.md"
+   ]
+  },
+  {
+   "query": "empty",
+   "notes": [
+    "Notes/Empty.md",
+    "Reference/Code and Edge Cases.md",
+    "Reference/Links Showcase.md",
+    "Reference/Properties Showcase.md"
+   ]
+  },
+  {
+   "query": "日本語",
+   "notes": [
+    "Notes/Ünïcode Café.md",
+    "Notes/日本語のノート.md",
+    "Reference/Embeds.md",
+    "Reference/Properties Showcase.md",
+    "Reference/Tags Showcase.md",
+    "Welcome.md"
+   ]
+  },
+  {
+   "query": "ノート",
+   "notes": [
+    "Notes/Ünïcode Café.md",
+    "Notes/日本語のノート.md",
+    "Reference/Embeds.md",
+    "Welcome.md"
+   ]
+  },
+  {
+   "query": "用事",
+   "notes": [
+    "Notes/日本語のノート.md"
+   ]
+  },
+  {
+   "query": "grace 用事",
+   "notes": []
+  },
+  {
+   "query": "ノート welcome",
+   "notes": [
+    "Reference/Embeds.md",
+    "Welcome.md"
+   ]
+  },
+  {
+   "query": "compiler 日本語",
+   "notes": []
+  },
+  {
+   "query": "plugin",
+   "notes": [
+    "Projects/Kanban Board.md",
+    "Reference/Tasks Showcase.md"
+   ]
+  },
+  {
+   "query": "simple",
+   "notes": [
+    "Reference/Tags Showcase.md"
+   ]
+  },
+  {
+   "query": "nothing-like-this-anywhere",
+   "notes": []
+  },
+  {
+   "query": "",
+   "notes": []
+  },
+  {
+   "query": " - & \"\" ",
+   "notes": []
+  }
+ ]
+}
