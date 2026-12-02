@@ -544,8 +544,8 @@ impl Vault {
     ///
     /// # Errors
     ///
-    /// [`Error::Closed`]; [`Error::NotFound`] when there is no file at `path` (a folder
-    /// included); a storage error.
+    /// [`Error::Closed`]; [`Error::NotFound`] when there is no file at `path`;
+    /// [`Error::Invalid`] for a folder; a storage error.
     pub async fn read_file_range(&self, path: VaultPath, offset: u64, len: u32) -> Result<Vec<u8>> {
         self.inner.check_open()?;
         self.inner

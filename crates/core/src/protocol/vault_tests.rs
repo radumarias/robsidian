@@ -739,13 +739,14 @@ fn files_are_read_in_ranges_by_path() {
         ErrorKind::NotFound
     );
     // A folder is not a file.
-    assert!(
+    assert_eq!(
         f.err(Request::ReadFileRange {
             path: path(".obsidian"),
             offset: 0,
             len: 4,
         })
-        .0 != ErrorKind::Internal
+        .0,
+        ErrorKind::Invalid
     );
 }
 
