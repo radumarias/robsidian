@@ -11,7 +11,7 @@
     "lint": "eslint .",
     "preview": "vite preview",
     "test": "vitest run",
-    "e2e": "pnpm build && node e2e/layout-persist.mjs && node e2e/paste-note.mjs && node e2e/editor.mjs && node e2e/live-preview-snapshots.mjs && node e2e/live-preview-blocks.mjs",
+    "e2e": "pnpm build && node e2e/layout-persist.mjs && node e2e/paste-note.mjs && node e2e/editor.mjs && node e2e/live-preview-snapshots.mjs && node e2e/live-preview-blocks.mjs && node e2e/livepreview-math-mermaid.mjs",
     "e2e:snapshots:update": "UPDATE_SNAPSHOTS=1 node e2e/live-preview-snapshots.mjs"
   },
   "dependencies": {
@@ -26,6 +26,8 @@
     "@lezer/common": "1.5.7",
     "@lezer/highlight": "1.2.5",
     "@lezer/markdown": "1.8.3",
+    "katex": "0.19.1",
+    "pele": "1.13.0",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "turndown": "7.2.5",
@@ -33,6 +35,7 @@
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
+    "@types/katex": "0.16.8",
     "@types/node": "22.20.7",
     "@types/react": "19.3.3",
     "@types/react-dom": "19.3.0",
