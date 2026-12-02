@@ -275,6 +275,9 @@ pub struct VaultConfig {
 
 impl VaultConfig {
     pub fn new(files: Arc<dyn Storage>, state: StateStore, env: Arc<dyn Env>) -> Self;
+    /// Files and state in one SQLite database (the web): a note's write and its record
+    /// commit in one transaction, with no op-log row (P1-02b).
+    pub fn from_sqlite(vault: SqliteVault, env: Arc<dyn Env>) -> Self;
     pub fn with_options(self, options: VaultOptions) -> Self;
 }
 
@@ -365,7 +368,8 @@ impl Vault {
     pub fn subscribe(&self) -> Subscription;
 
     // Added by later rows in the same style:
-    // P1-04b, P1-06c: resolve_link, suggest_links, search, backlinks
+    // P1-03:         resolve_link, resolve_target, resolve_all_links (link-resolution.md)
+    // P1-04b, P1-06c: suggest_links, search, backlinks
     // P1-07, P1-09:   get_vault_data, set_vault_data
 }
 
@@ -377,18 +381,36 @@ pub fn parse_note(text: &str) -> NoteMetadata;
 Every method that takes a `FileId` first resolves it through the alias table, so an id
 that was replaced (see [FileId](#fileid)) keeps working.
 
-A note's text has one owner at a time: its Yjs document when one is loaded, the stored
-file otherwise. `read_text` returns the document's text when it is loaded. Edits made
-through a `DocSession` reach storage after `VaultOptions::write_debounce_ms` without
-further edits, and on `close`.
+A note's text is its Yjs document (document-model.md): the file follows it, behind by at
+most the write debounce, and a change made to the file outside the app is merged into the
+document before a read returns. `read_text` returns the document's text. Edits reach
+storage after `VaultOptions::write_debounce_ms` without further edits, and on `close`.
+A note whose file is not UTF-8 is held as bytes: `read_text` and writes to its text fail
+with `denied`/`notEditable` until a text file replaces it.
 
-`write_file` onto the path of a note whose document is loaded is treated like a change
-made outside the app: the new text is diffed into the document by P1-02a's rules, so
-open editors see an edit, not a replacement.
+`write_file` onto the path of a note is treated like a change made outside the app: the
+new text is diffed into the document by document-model.md's rules, so open editors see an
+edit, not a replacement. It reports `Local` (or `Agent`, when an agent tool calls it).
+
+`create_note`'s text is the note's genesis (document-model.md, "Genesis"): two devices
+that create a note with the same text at the same path end with one note.
 
 `rename` and `rename_folder` with `update_links: true` rewrite links in other notes
-(P1-08a). `rename_folder` and `delete_folder` act on everything under the folder as one
-operation, with one `Entry*` event per file and one `Folder*` event for the folder.
+(P1-08a; until then they fail with `unsupported`/`capability`). A folder rename is one
+write on the folder's entry in the path map, so what is under it moves with it; P1-08a
+still visits each note to rewrite links. Folders have an internal id that never crosses a
+boundary: folders cross as `VaultPath`. `rename_folder` and `delete_folder` act on
+everything under the folder as one operation; the events are one `Folder*` event for the
+folder, and no `Entry*` event for what the folder's event already covers.
+
+A local create, rename or restore onto a name a sibling holds is refused on every backend,
+as storage.md's collision rule says: the same name is `alreadyExists`, the same key only
+(case or Unicode normalization) is `invalid`/`nameCollision`. The entry itself does not
+count, so a case-only rename works.
+
+A delete of a note whose document this device does not hold yet (an attached vault
+before its first download) fails with `busy`, retryable, because the tombstone records
+the document's state vector. P4-12 gives it its own code, `syncPending`.
 
 `DeleteMode::Trash` moves into the vault's `.trash/` folder, as Obsidian's "move to
 Obsidian trash" setting does. `Permanent` removes.
@@ -497,12 +519,13 @@ impl Display for FileId { /* lowercase hyphenated */ }
 | Secrecy | A `FileId` is vault-secret metadata, like a path. It never leaves the device outside the encrypted envelope. The sync service addresses objects by separate random object ids or by an HMAC under a vault-derived key; P4-01 and P4-02 choose. It is not safe in an error report or a log |
 | Where it is stored | In the path map in the vault's `StateStore` (P1-02a). Never in the file: a vault opens unchanged in Obsidian |
 | Stability | Assigned the first time the core sees a file with no entry in the path map. Kept through edits, renames, moves and restarts. Never reused after a delete |
-| Replacement | The genesis rule (P1-02a) may find that another device already created the same file's history under another id. The local id is then replaced: an alias `old → new` is stored in the `StateStore` for good, every API entry resolves through it, `FileIdReplaced { old, new }` is sent, and open sessions on `old` get a `Reset` with the new id. The match is made by clients on the decrypted path map, never by the server. When replacement can happen is P1-02a's to state |
+| Replacement | Two cases, and never otherwise (document-model.md, "When a `FileId` is replaced"). In bulk when a device attaches to a synced vault: each local file matched by the genesis rule takes the shared id; those ids were never uploaded, and a local alias `old → new` is kept. At any later time, when two files created at one path are merged (the same daily note made offline on two devices): the loser's id may already be uploaded, and its tombstone in the path map is the synced alias. Every API entry resolves an id through both, `FileIdReplaced { old, new }` is sent, and open sessions on `old` get a `Reset` with the new id. The match is made by clients on the decrypted path map, never by the server |
 
 | Other id | Format | Scope |
 |---|---|---|
 | `VaultId` | Same as `FileId` | Local and permanent (see [Vaults](#vaults-creating-listing-deleting)). Vault-secret |
-| `LineageId` | Same as `FileId` | One Yjs history of one file. Defined by P1-02a |
+| `LineageId` | Same as `FileId` | One local Yjs history of one note: random, stored with the document, never synced, new only when the core replaces its document instead of merging into it (document-model.md, "Lineage"). The same after a leader change; the keeper's after a merge |
+| Yjs client id | 53 random bits from `Env::fill_random` | One writer of one loaded document. Drawn again each time a document is loaded and never stored; `Doc::new`, `ClientID::random` and `yrs::UndoManager::new` are not used in the core |
 | `ClientId` | 32 lowercase hex characters (16 random bytes) | One tab's connection to the core. Made by the tab's worker. Never stored |
 | `Epoch` | 16 lowercase hex characters (8 random bytes) | One running core instance. Never stored |
 | `SessionId(u32)` | Counter from 1 | One document session in one epoch |
@@ -663,11 +686,11 @@ unknown code as `other` and an unknown kind as `internal`.
 | `notFound` | `file`, `folder`, `session`, `subscription`, `vault`, `upload` | no |
 | `alreadyExists` | `file`, `folder`, `vault` | no |
 | `invalid` | `pathEmpty`, `pathSegment`, `pathNotUtf8`, `idMalformed`, `notANote`, `updateMalformed`, `badMessage`, `vaultMismatch`, and from storage `notADirectory`, `isADirectory`, `notEmpty`, `pathRejected`, `nameTooLong`, `nameCollision` | no |
-| `conflict` | `changedInStorage`, `lineageChanged` | no: the caller must refetch first |
+| `conflict` | `changedInStorage`, `lineageChanged`; in `Warning`s only: `conflictCopy`, `collisionRenamed`, `resurrected`, `massDeleteHeld` | no: the caller must refetch first |
 | `unsupported` | `unknownRequest`, `capability`, `protocolVersion` | no |
-| `denied` | `readOnlyVault` (a write on a vault opened read-only), `permissionLost` (the OS or browser revoked access; the UI asks the user to grant it again, then reopens), `permissionDenied` (the OS refused one file) | no |
+| `denied` | `readOnlyVault` (a write on a vault opened read-only), `permissionLost` (the OS or browser revoked access; the UI asks the user to grant it again, then reopens), `permissionDenied` (the OS refused one file), `notEditable` (a note held as bytes, its file not UTF-8; also sent in a `Warning` when a note turns into one) | no |
 | `closed` | `vaultClosed` | no |
-| `busy` | `vaultInUse` (natively another process has the vault open; on the web only `DeleteVault` of a vault open in another tab, since a second tab becomes a follower) | yes |
+| `busy` | `vaultInUse` (natively another process has the vault open; on the web only `DeleteVault` of a vault open in another tab, since a second tab becomes a follower; until P4-12 adds `syncPending`, also a delete of a note whose document is not here yet) | yes |
 | `interrupted` | `leaderChanged` (web only: the request may or may not have happened) | yes, after refetching |
 | `cancelled` | `cancelled` | no |
 | `storage` | `io`, `quotaExceeded`, `noSpace`, `locked` | `io` and `locked` yes |
@@ -742,6 +765,28 @@ impl Stream for Subscription { type Item = Event; /* ... */ }
 `Origin` is a tagged object (`{ "type": "agent" }`), not a bare string, so a later row
 can add fields (an agent run id, the device a sync change came from) without breaking
 clients.
+
+Origins of the document model's changes (P1-02b): a change made through the API reports
+`Local` (`Agent` once agent tools call the API); a change found in the files (the scan,
+an outside edit, a file found where a note was to be written, the op-log recovery at
+open) reports `Disk`; a received update, a repair (a clash or cycle resolved, twin notes
+merged) and attaching to sync report `Sync`.
+
+A folder event covers what is under the folder: an entry that moves only because its
+folder was renamed gets no `EntryRenamed`, and an entry deleted with its folder gets no
+`EntryDeleted`. The client applies the folder's event to everything under it. An entry
+created inside a new folder still gets its `EntryCreated`. A merged note's loser gets
+`FileIdReplaced` when it leaves the view, before the entry events of the same change.
+
+The `Warning`s the document model sends, each a `CoreError` with the target below:
+
+| Code | Kind | Target | Sent when |
+|---|---|---|---|
+| `collisionRenamed` | `conflict` | `path`: the entry's new path | A clash repair renamed an entry, on the device that wrote the repair and on each device that receives it; once per repair |
+| `conflictCopy` | `conflict` | `path`: the copy's path | An outside change could not be merged safely and was kept as a new note next to the original (one warning per copy). P1-02d's join sends one per join; its shape is P1-02d's to settle, since a `CoreError` holds one path |
+| `resurrected` | `conflict` | `fileId` | An edit past a delete brought the note back; once per delete |
+| `massDeleteHeld` | `conflict` | none | A scan would have trashed more files than the guard allows (more than 50 and more than 20 percent of the tracked files); the entries stay, with no file, until a later scan decides again |
+| `notEditable` | `denied` | `fileId` | A note's file turned into bytes that are not UTF-8; the note's flush is suspended until a text file replaces it |
 
 Delivery rules:
 
@@ -1228,7 +1273,7 @@ pinning.
 | `ts-rs` | 12.0.1, feature `indexmap-impl` under `ts` | TypeScript from Rust types | P0-03b |
 | `thiserror` | 2.0.21 | `Error`, `CoreError` | P0-03b |
 | `uuid` | 1.29.3, feature `std` only (ids serialize through `String`), no RNG feature | ids | P0-03b |
-| `async-lock` | 3.5.0 | core state | P1-02b (the skeleton holds no state across an `.await`) |
+| `async-lock` | 3.5.0 | the vault's model lock | P1-02b |
 | `async-channel` | 2.5.0 | subscriptions, doc event queues, `blocking` | P0-03b |
 | `futures-core` | 0.3.34 | `Stream` | P0-03b |
 | `futures-util` | 0.3.34 | combinators | the first row that needs one |
@@ -1237,6 +1282,9 @@ pinning.
 | `tracing` | 0.1.44 | logs, under the rule above | the first row that logs |
 | `comrak` | 1.2.0 | Markdown | P0-04 |
 | `yrs` | 0.28.2, default features | documents | P1-02b |
+| `similar` | 3.2.1, feature `unicode`; no deadline set (its `Instant::now()` panics on Wasm) | the diff of an outside change, merging by hunks | P1-02b |
+| `sha2` | 0.11.3 | genesis ids, file hashes | P1-02b |
+| `unicode-segmentation` | 1.13.3 | grapheme boundaries of the diff | P1-02b |
 | `rusqlite` | 0.43.0 | `StateStore`, index, browser files | P1-01b |
 | `sqlite-wasm-rs` | 0.6.3, feature `wasm-bindgen`, a direct dependency on Wasm | SQLite on Wasm | P1-01b |
 | `sqlite-wasm-vfs` | 0.3.0, feature `sahpool` | OPFS VFS on the web | P1-01b |
@@ -1289,12 +1337,40 @@ these points of this note. Each is applied above.
 | 9 | Each request "maps to one `Vault` method" | Also: each request has a class (`local`, `read`, `write`, `session`) and a reply type in `Request::CATALOGUE` | The relay and the epoch rules need them; the TypeScript gets them as `REQUESTS` |
 | 10 | `Reply::NoteMetadata { value: NoteMetadata }` | `value: Box<NoteMetadata>` in Rust; the wire shape is unchanged | It is far larger than every other reply |
 
+## Changes made by P1-02b
+
+P1-02b built the document model ([document-model.md](document-model.md),
+[the implementation plan](document-model-impl-plan.md)) and applied the changes
+document-model.md asks of this note. Each is applied above.
+
+| # | Was | Now | Why |
+|---|---|---|---|
+| 1 | "After a note's first upload its id never changes" (`FileIdReplaced`) | The two cases of [FileId](#fileid); the second can retire an id that was already uploaded | document-model.md, change 1 |
+| 2 | `LineageId` "defined by P1-02a" | Local, random, stored with the document, never synced, new only when the core replaces the document | Change 2 |
+| 3 | "Rename of a folder is a rename of each entry under it" | One write on the folder's entry; folders cross as `VaultPath` | Change 3 |
+| 4 | "A note's text has one owner at a time" | The document is the text, the file follows it, an outside change is merged before a read returns | Change 4 |
+| 5 | Yjs client ids unspecified | From `Env::fill_random`, never stored | Change 5 |
+| 6 | No document-model warnings | `collisionRenamed`, `conflictCopy`, `resurrected`, `massDeleteHeld` (`conflict`, only in `Warning`s) and `notEditable` (`denied`), with the targets in [Events](#events) | Change 6. A `conflictCopy` carries the copy's path |
+| 7 | Origins of model changes unspecified | Repairs, merges and attaching report `Sync`; `write_file` onto a note reports `Local` (or `Agent`) | Change 7 |
+| 8 | `create_note` | Its text is the genesis | Change 8 |
+| 9 | Open question 1, when an id is replaced | Answered: ids stay random, the genesis is content-addressed | Change 9. Where private state lives was already resolved (outside the vault folder) |
+| 10 | `syncPending` asked for | Not added. A delete of a note whose document is not here yet fails with `Error::Busy` (kind `busy`, retryable; its code is still `vaultInUse`). P4-12, which brings the first download, adds `syncPending` | Only an attached vault before its first download meets it; no row before P4-12 can make that happen outside tests |
+| 11 | "One `Entry*` event per file and one `Folder*` event for the folder" | A folder event covers what is under it: no `EntryRenamed` for entries moved by their folder's rename, no `EntryDeleted` for entries deleted with their folder | A folder of more than 1,024 files would otherwise overflow every subscription's queue on each rename. Proposed; the owner confirms |
+| 12 | `VaultConfig::new` only | Adds `VaultConfig::from_sqlite`: files and state in one SQLite database, a note's write and its record in one transaction | storage.md's colocated path (the web) |
+| 13 | `rename` and `rename_folder` with `update_links: true` | Fail with `unsupported`/`capability` until P1-08a | The split: rename semantics here, link rewriting in P1-08a |
+
+What the vault does now: `open` migrates the state store to version 2, loads the path map,
+recovers the op log, runs the after-change step once and starts the scan in the
+background; the tree, content, file and folder methods work, with `restore` inside the
+crate until a row adds the trash view. `open_doc` still returns `unsupported` until
+P1-05a, and the worker's dispatcher does not call the vault yet (a separate row wires
+`openVault` and the read and write requests).
+
 ## Open questions
 
-1. **When can a `FileId` be replaced?** This note assumes random ids and a permanent
-   alias. P1-02a states exactly when the genesis rule replaces an id (only before the
-   file's first upload, or also when two devices meet later) and how long the alias
-   table grows.
+1. **When can a `FileId` be replaced?** Answered by document-model.md (P1-02a): ids stay
+   random, and it is a note's genesis that is content-addressed. An id is replaced in
+   the two cases in [FileId](#fileid), and never otherwise.
 2. **The vault registry.** Where the list of vaults lives on the web (it must be
    readable by a tab that is not the leader of any vault) and natively. P1-01a decides.
 3. **Bookmarks and Obsidian.** Whether P1-09 imports `.obsidian/bookmarks.json` once,

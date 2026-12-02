@@ -812,7 +812,6 @@ input {
 .btn-danger {
   color: #d1453b;
 }
-
 /* Command palette and quick switcher */
 .picker-backdrop {
   position: fixed;

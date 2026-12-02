@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
-use super::SCHEMA_VERSION;
+use super::{FS_SCHEMA_VERSION, SCHEMA_VERSION};
 use crate::api::{VaultId, VaultPath};
 use crate::env::{Env, MaybeSend, blocking};
 use crate::storage::{StorageError, StorageErrorKind};
@@ -54,6 +54,33 @@ pub(super) struct Db {
     /// On Wasm, the vault's pool, paused at close so another tab can open it.
     #[cfg(target_family = "wasm")]
     pub(super) pool: Option<sqlite_wasm_vfs::sahpool::OpfsSAHPoolUtil>,
+    #[cfg(any(test, feature = "test-util"))]
+    pub(super) faults: Mutex<Faults>,
+}
+
+/// The state store's fault tools (feature `test-util`).
+#[cfg(any(test, feature = "test-util"))]
+#[derive(Default)]
+pub(super) struct Faults {
+    pub(super) crash: Option<crate::storage::CrashPoint>,
+    pub(super) fail_writes: usize,
+}
+
+#[cfg(any(test, feature = "test-util"))]
+impl Faults {
+    /// Whether a call fails: `changing` calls count towards the crash point.
+    fn fails(&mut self, changing: bool) -> bool {
+        if let Some(cp) = &self.crash
+            && (cp.crashed() || (changing && cp.tick()))
+        {
+            return true;
+        }
+        if changing && self.fail_writes > 0 {
+            self.fail_writes -= 1;
+            return true;
+        }
+        false
+    }
 }
 
 pub(super) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -110,6 +137,8 @@ impl Db {
             lock_file: Mutex::new(None),
             #[cfg(target_family = "wasm")]
             pool: None,
+            #[cfg(any(test, feature = "test-util"))]
+            faults: Mutex::new(Faults::default()),
         }
     }
 
@@ -130,6 +159,10 @@ impl Db {
         R: MaybeSend + 'static,
         E: From<StorageError> + MaybeSend + 'static,
     {
+        #[cfg(any(test, feature = "test-util"))]
+        if lock(&self.faults).fails(true) {
+            return Err(E::from(StorageErrorKind::Io.into()));
+        }
         let db = Arc::clone(self);
         let out = blocking(&*self.env, move || {
             let mut guard = lock(&db.writer);
@@ -156,6 +189,10 @@ impl Db {
         R: MaybeSend + 'static,
         E: From<StorageError> + MaybeSend + 'static,
     {
+        #[cfg(any(test, feature = "test-util"))]
+        if lock(&self.faults).fails(false) {
+            return Err(E::from(StorageErrorKind::Io.into()));
+        }
         let db = Arc::clone(self);
         let out = blocking(&*self.env, move || {
             let guard = lock(db.reader.as_ref().unwrap_or(&db.writer));
@@ -169,6 +206,24 @@ impl Db {
     }
 
     /// Closes the connections and releases the lock. Idempotent.
+    /// Runs each migration the database has not had, each with its `user_version` bump in
+    /// one transaction. `migrations[i]` takes the schema from version `i + 1` to `i + 2`.
+    pub(super) async fn migrate(
+        self: &Arc<Self>,
+        migrations: &'static [&'static str],
+    ) -> Result<(), StorageError> {
+        let db = Arc::clone(self);
+        let out = blocking(&*self.env, move || {
+            let mut guard = lock(&db.writer);
+            let conn = guard
+                .as_mut()
+                .ok_or_else(|| StorageError::new(StorageErrorKind::Closed))?;
+            run_migrations(conn, migrations)
+        })
+        .await;
+        out.unwrap_or_else(|e| Err(StorageError::with_source(StorageErrorKind::Io, e)))
+    }
+
     pub(super) fn close(&self) -> Result<(), StorageError> {
         let reader = self.reader.as_ref().and_then(|reader| lock(reader).take());
         if let Some(conn) = reader {
@@ -184,6 +239,20 @@ impl Db {
 }
 
 /// The Unicode tables that computed `name_key`: normalization's and case folding's.
+fn run_migrations(conn: &mut Connection, migrations: &[&str]) -> Result<(), StorageError> {
+    for (i, sql) in migrations.iter().enumerate() {
+        let target = FS_SCHEMA_VERSION + 1 + i64::try_from(i).unwrap_or(i64::MAX);
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let version: i64 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if version < target {
+            tx.execute_batch(sql)?;
+            tx.execute_batch(&format!("PRAGMA user_version = {target};"))?;
+        }
+        tx.commit()?;
+    }
+    Ok(())
+}
+
 fn unicode_version() -> String {
     let nfc = unicode_normalization::UNICODE_VERSION;
     let case = char::UNICODE_VERSION;
@@ -289,7 +358,7 @@ fn create_schema(conn: &Connection, env: &dyn Env, vault_id: VaultId) -> Result<
            ('next_version', 1), ('name_key_unicode', ?1), ('vault_id', ?2)",
         params![unicode_version(), vault_id.to_string()],
     )?;
-    tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
+    tx.execute_batch(&format!("PRAGMA user_version = {FS_SCHEMA_VERSION};"))?;
     tx.commit()?;
     Ok(())
 }

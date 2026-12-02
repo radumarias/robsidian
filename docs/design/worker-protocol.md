@@ -151,10 +151,12 @@ change fail with `interrupted`/`leaderChanged` (see [Leader change](#leader-chan
 | `unsubscribe` | `sub` | `unit` | session | | `Subscription::close` |
 
 The dispatcher answers every request but `parseMarkdown` with `unsupported`/`capability`
-until the row that fills in its `Vault` method wires it: the row each stub names (P1-02b,
-P1-05a, P1-08a, P1-08b), P1-01b for the registry, and P1-15b for `listFiles`,
-`readFileRange` and the uploads, which add their `Vault` methods then. `writeFile`'s
-`modified` is already on `Vault::write_file`.
+until a row wires it: P1-05a, P1-08a and P1-08b for the requests their `Vault` methods
+serve, P1-01b for the registry, and P1-15b for `listFiles`, `readFileRange` and the
+uploads, which add their `Vault` methods then. P1-02b filled in the tree, content, file
+and folder methods of `Vault` but does not wire them: a separate row wires `openVault`
+and the read and write requests to them. `writeFile`'s `modified` is already on
+`Vault::write_file`.
 
 `deleteVault` and `delete`/`deleteFolder` with mode `permanent` destroy user data: the UI
 asks the user first, and no agent tool may send `deleteVault` (core-api.md).

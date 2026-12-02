@@ -18,6 +18,11 @@ pub use state::{SqliteVault, StateStore};
 /// Content is stored in chunks of this many bytes. A note is usually one row.
 pub const CHUNK_BYTES: usize = 256 * 1024;
 
-/// The version of the `fs_` schema, kept in `PRAGMA user_version`. A core refuses a
-/// database whose version is newer than its own.
-pub const SCHEMA_VERSION: i64 = 1;
+/// The newest schema version this core knows, kept in `PRAGMA user_version`. A core
+/// refuses a database whose version is newer than its own. Version 1 is the `fs_` schema;
+/// version 2 adds the document model's tables (`vault::persist::MIGRATIONS`), which the
+/// vault runs through `StateStore::migrate` when it opens.
+pub const SCHEMA_VERSION: i64 = 2;
+
+/// The version a new database starts at: the `fs_` schema only.
+pub(crate) const FS_SCHEMA_VERSION: i64 = 1;

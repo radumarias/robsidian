@@ -19,6 +19,7 @@ test-util = ["dep:futures-executor"]
 
 [dependencies]
 async-channel = "=2.5.0"
+async-lock = "=3.5.0"
 comrak = { version = "=1.2.0", default-features = false }
 futures-core = "=0.3.34"
 indexmap = { version = "=2.14.2", features = ["serde"] }
@@ -26,10 +27,17 @@ rusqlite = "=0.43.0"
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_bytes = "=0.11.19"
 serde_yaml_ng = "=0.10.0"
+sha2 = "=0.11.3"
+# The diff of the document model. `TextDiffConfig::timeout` is never set: its
+# `Instant::now()` panics on Wasm.
+similar = { version = "=3.2.1", features = ["unicode"] }
 thiserror = "=2.0.21"
 ts-rs = { version = "=12.0.1", optional = true }
 unicode-normalization = "=0.1.26"
+unicode-segmentation = "=1.13.3"
 uuid = { version = "=1.29.3", default-features = false, features = ["std"] }
+# The CRDT (Yjs). The core never calls the constructors that draw from `fastrand`.
+yrs = "=0.28.2"
 
 # Natively SQLite is compiled in; on Wasm it comes from `sqlite-wasm-rs`, which must be a
 # direct dependency with its `wasm-bindgen` feature or linking fails.

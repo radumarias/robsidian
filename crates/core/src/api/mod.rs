@@ -24,6 +24,7 @@ pub use ids::{
     ClientId, Epoch, FileId, LineageId, RequestId, SessionId, SubscriptionId, Timestamp, UploadId,
     VaultId,
 };
+pub(crate) use path::fold;
 pub use path::{PathKey, PathWarning, VaultPath};
 pub use protocol::{
     ClientMessage, ControlMessage, FileList, ListedFile, Outcome, PROTOCOL_VERSION, Reply, Request,
