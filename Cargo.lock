@@ -699,6 +699,7 @@ dependencies = [
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "wasm-bindgen-test",
+ "yrs",
 ]
 
 [[package]]

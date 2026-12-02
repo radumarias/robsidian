@@ -6,6 +6,8 @@
 use wasm_bindgen::prelude::wasm_bindgen;
 
 pub mod codec;
+#[cfg(target_family = "wasm")]
+pub mod env;
 pub mod worker;
 
 pub use worker::CoreWorker;

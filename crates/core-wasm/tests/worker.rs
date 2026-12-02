@@ -137,3 +137,123 @@ async fn bad_messages_are_answered_or_counted_and_never_throw() {
     );
     assert_eq!(worker.dropped(), 3);
 }
+
+/// Resolves after `ms` milliseconds (vault work runs on timers and tasks).
+async fn sleep(ms: i32) {
+    let promise = Promise::new(&mut |resolve, _| {
+        let global = js_sys::global();
+        let set: Function = Reflect::get(&global, &"setTimeout".into())
+            .unwrap()
+            .unchecked_into();
+        set.call2(&global, &resolve, &ms.into()).unwrap();
+    });
+    JsFuture::from(promise).await.unwrap();
+}
+
+/// What `to` was sent, from the `from`th message on.
+fn sent(posted: &Posted, to: &str, from: usize) -> Vec<JsValue> {
+    posted.borrow()[from..]
+        .iter()
+        .filter(|(t, _, _)| t == to)
+        .map(|(_, m, _)| m.clone())
+        .collect()
+}
+
+#[wasm_bindgen_test]
+async fn two_clients_edit_one_note_and_only_the_other_hears_it() {
+    use yrs::updates::decoder::Decode;
+    use yrs::{ReadTxn, Text, Transact};
+
+    let (worker, posted, _post) = worker();
+    let notes = json(r#"[["a.md", "a\n"]]"#);
+    let entries = JsFuture::from(worker.open_scratch_vault(notes))
+        .await
+        .expect("scratch vault");
+    let id = text(&Array::from(&entries).get(0), &["id"]);
+
+    let open = |n: u32| {
+        json(&format!(
+            r#"{{"type":"request","id":{n},"request":{{"type":"openDoc","id":"{id}"}}}}"#
+        ))
+    };
+    worker.receive("t1".into(), &open(1));
+    worker.receive("t2".into(), &open(2));
+    sleep(20).await;
+    let snapshot = |to: &str| {
+        let reply = sent(&posted, to, 0).remove(0);
+        assert_eq!(text(&reply, &["outcome", "value", "type"]), "docSnapshot");
+        get(&reply, &["outcome", "value", "value"])
+    };
+    let (s1, s2) = (snapshot("t1"), snapshot("t2"));
+    assert_ne!(
+        get(&s1, &["session"]).as_f64(),
+        get(&s2, &["session"]).as_f64()
+    );
+
+    // t1's editor types "x" after "a".
+    let state = js_sys::Uint8Array::new(&get(&s1, &["update"])).to_vec();
+    let doc = yrs::Doc::with_client_id(77);
+    let markdown = doc.get_or_insert_text("markdown");
+    doc.transact_mut()
+        .apply_update(yrs::Update::decode_v1(&state).unwrap())
+        .unwrap();
+    let before = doc.transact().state_vector();
+    markdown.insert(&mut doc.transact_mut(), 1, "x");
+    let update = doc.transact().encode_diff_v1(&before);
+
+    let mark = posted.borrow().len();
+    let apply = json(r#"{"type":"request","id":3,"request":{"type":"applyUpdate"}}"#);
+    let request = get(&apply, &["request"]);
+    Reflect::set(&request, &"session".into(), &get(&s1, &["session"])).unwrap();
+    Reflect::set(&request, &"lineage".into(), &get(&s1, &["lineage"])).unwrap();
+    Reflect::set(
+        &request,
+        &"update".into(),
+        &js_sys::Uint8Array::from(update.as_slice()),
+    )
+    .unwrap();
+    worker.receive("t1".into(), &apply);
+    sleep(20).await;
+
+    let to_t1 = sent(&posted, "t1", mark);
+    assert_eq!(to_t1.len(), 1, "only the reply: no echo");
+    assert_eq!(text(&to_t1[0], &["outcome", "value", "type"]), "unit");
+    let to_t2 = sent(&posted, "t2", mark);
+    assert_eq!(to_t2.len(), 1);
+    assert_eq!(text(&to_t2[0], &["type"]), "doc");
+    assert_eq!(text(&to_t2[0], &["event", "type"]), "update");
+    assert_eq!(text(&to_t2[0], &["event", "origin", "type"]), "local");
+    let got = js_sys::Uint8Array::new(&get(&to_t2[0], &["event", "update"])).to_vec();
+    let other = yrs::Doc::with_client_id(78);
+    let theirs = other.get_or_insert_text("markdown");
+    other
+        .transact_mut()
+        .apply_update(yrs::Update::decode_v1(&state).unwrap())
+        .unwrap();
+    other
+        .transact_mut()
+        .apply_update(yrs::Update::decode_v1(&got).unwrap())
+        .unwrap();
+    assert_eq!(
+        yrs::GetString::get_string(&theirs, &other.transact()),
+        "ax\n"
+    );
+
+    // t2 goes away: its session ends, and nothing more is posted to it.
+    worker.client_gone("t2");
+    let mark = posted.borrow().len();
+    Reflect::set(&apply, &"id".into(), &4.into()).unwrap();
+    let before = doc.transact().state_vector();
+    markdown.insert(&mut doc.transact_mut(), 0, "# ");
+    let update = doc.transact().encode_diff_v1(&before);
+    Reflect::set(
+        &request,
+        &"update".into(),
+        &js_sys::Uint8Array::from(update.as_slice()),
+    )
+    .unwrap();
+    worker.receive("t1".into(), &apply);
+    sleep(20).await;
+    assert_eq!(sent(&posted, "t1", mark).len(), 1);
+    assert_eq!(sent(&posted, "t2", mark).len(), 0);
+}

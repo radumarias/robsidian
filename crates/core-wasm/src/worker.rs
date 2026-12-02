@@ -15,7 +15,7 @@ use std::rc::Rc;
 use js_sys::{Array, Function, Reflect, Uint8Array};
 use robsidian_core::Error;
 use robsidian_core::api::{
-    ClientMessage, CoreError, Epoch, ErrorCode, Outcome, RequestId, ServerMessage,
+    ClientMessage, CoreError, Epoch, ErrorCode, Outcome, Reply, RequestId, ServerMessage, SessionId,
 };
 use robsidian_core::protocol::{Decoded, Dispatcher};
 use wasm_bindgen::prelude::wasm_bindgen;
@@ -24,10 +24,10 @@ use wasm_bindgen::{JsCast, JsValue};
 use crate::codec::{decode, to_js};
 
 /// A random generator over `crypto.getRandomValues`, which a worker and Node both have.
-struct WebRandom;
+pub(crate) struct WebRandom;
 
 impl WebRandom {
-    fn fill(buf: &mut [u8]) {
+    pub(crate) fn fill(buf: &mut [u8]) {
         let global = js_sys::global();
         let filled = Reflect::get(&global, &"crypto".into())
             .ok()
@@ -152,8 +152,8 @@ fn install_panic_hook() {
 
 /// The core, running in a Web Worker.
 ///
-/// One per worker. It answers `hello` and `parseMarkdown`; every other request is answered
-/// `unsupported`/`capability` until the row that wires it lands.
+/// One per worker. It answers what the core's dispatcher answers (`hello`, `parseMarkdown`,
+/// the document requests) and posts each open session's events as `doc` messages.
 #[wasm_bindgen]
 pub struct CoreWorker {
     inner: Rc<Inner>,
@@ -187,9 +187,51 @@ impl CoreWorker {
         }
     }
 
-    /// The client's tab is gone: drop what the core holds for it.
+    /// The client's tab is gone: drop what the core holds for it (its document sessions).
     pub fn client_gone(&self, client: &str) {
         self.inner.clients.borrow_mut().remove(client);
+        self.inner.dispatcher.client_gone(client);
+    }
+
+    /// TEMPORARY, for development and the end-to-end tests until `openVault` with the
+    /// `memory` spec and `createNote` are wired (P1-01c): opens an in-memory vault, creates
+    /// `notes` (an array of `[path, text]` pairs, with their folders) in it, and makes it the
+    /// vault every request goes to. Resolves with the created `FileEntry`s, in order. Nothing is stored.
+    #[cfg(target_family = "wasm")]
+    #[wasm_bindgen(js_name = openScratchVault)]
+    pub fn open_scratch_vault(&self, notes: JsValue) -> js_sys::Promise {
+        use robsidian_core::api::{VaultOptions, VaultPath};
+        use robsidian_core::storage::SqliteVault;
+        use robsidian_core::{Vault, VaultConfig};
+
+        let inner = Rc::clone(&self.inner);
+        wasm_bindgen_futures::future_to_promise(async move {
+            let notes: Vec<(String, String)> = serde_wasm_bindgen::from_value(notes)
+                .map_err(|e| JsValue::from_str(&e.to_string()))?;
+            let failed = |e: Error| JsValue::from_str(&e.to_string());
+            let env: std::sync::Arc<dyn robsidian_core::env::Env> =
+                std::sync::Arc::new(crate::env::WebEnv);
+            let files = SqliteVault::memory(env.clone()).map_err(failed)?;
+            let config = VaultConfig::from_sqlite(files, env).with_options(VaultOptions::default());
+            let vault = Vault::open(config).await.map_err(failed)?;
+            let mut entries = Vec::new();
+            for (path, text) in notes {
+                let path = VaultPath::new(path).map_err(failed)?;
+                let mut parents = Vec::new();
+                let mut parent = path.parent();
+                while let Some(p) = parent {
+                    parent = p.parent();
+                    parents.push(p);
+                }
+                for folder in parents.into_iter().rev() {
+                    // A folder made for an earlier note is already there.
+                    let _ = vault.create_folder(folder).await;
+                }
+                entries.push(vault.create_note(path, text).await.map_err(failed)?);
+            }
+            inner.dispatcher.set_vault(Some(vault));
+            to_js(&entries).map_err(|e| JsValue::from_str(&e.to_string()))
+        })
     }
 
     /// This core instance's epoch: 16 lowercase hex characters.
@@ -206,13 +248,45 @@ impl CoreWorker {
 }
 
 impl CoreWorker {
-    /// Runs one message as its own task, so one request does not hold up the next.
+    /// Runs one message as its own task, so one request does not hold up the next. After
+    /// an `openDoc` reply, the session's events are posted to its client as `doc` messages
+    /// until the session closes.
     fn run(&self, client: String, message: ClientMessage) {
         let inner = Rc::clone(&self.inner);
         wasm_bindgen_futures::spawn_local(async move {
-            if let Some(answer) = inner.dispatcher.handle(message).await {
-                inner.post(&client, &answer);
+            let Some(answer) = inner.dispatcher.handle_from(&client, message).await else {
+                return;
+            };
+            let opened = match &answer {
+                ServerMessage::Reply {
+                    outcome:
+                        Outcome::Ok {
+                            value: Reply::DocSnapshot { value },
+                        },
+                    ..
+                } => Some(value.session),
+                _ => None,
+            };
+            inner.post(&client, &answer);
+            if let Some(session) = opened {
+                forward_doc_events(inner, client, session);
             }
         });
     }
+}
+
+/// Posts a session's events to its client, after its `docSnapshot` reply and until the
+/// session is closed (worker-protocol.md, ordering rules 4 and 7).
+fn forward_doc_events(inner: Rc<Inner>, client: String, session: SessionId) {
+    let Some(events) = inner.dispatcher.doc_events(session) else {
+        return;
+    };
+    wasm_bindgen_futures::spawn_local(async move {
+        while let Some(event) = events.next().await {
+            if !inner.dispatcher.has_session(session) {
+                return;
+            }
+            inner.post(&client, &ServerMessage::Doc { session, event });
+        }
+    });
 }

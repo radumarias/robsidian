@@ -22,6 +22,8 @@ wasm-bindgen-futures = "=0.4.80"
 [dev-dependencies]
 robsidian-core = { workspace = true, features = ["test-util"] }
 wasm-bindgen-test = "=0.3.80"
+# Makes the editor's updates in the document session test.
+yrs = "=0.28.2"
 
 [lints]
 workspace = true
