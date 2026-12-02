@@ -169,6 +169,8 @@ struct Tools {
     fail_after: Option<(usize, StorageErrorKind)>,
     crash_after: Option<usize>,
     crashed: bool,
+    #[cfg(any(test, feature = "test-util"))]
+    crash_point: Option<super::CrashPoint>,
     latency: Vec<(OpKind, Duration)>,
 }
 
@@ -243,6 +245,10 @@ impl MemoryStorage {
         let mut tree = lock(&self.shared.tree);
         tree.tools.crash_after = None;
         tree.tools.crashed = false;
+        #[cfg(any(test, feature = "test-util"))]
+        {
+            tree.tools.crash_point = None;
+        }
         drop(tree);
         Self {
             shared: Arc::clone(&self.shared),
@@ -287,6 +293,12 @@ impl MemoryStorage {
         let mut tree = lock(&self.shared.tree);
         let tools = &mut tree.tools;
         if tools.crashed {
+            return err(StorageErrorKind::Io);
+        }
+        #[cfg(any(test, feature = "test-util"))]
+        if let Some(cp) = &tools.crash_point
+            && (cp.crashed() || (op.mutates() && cp.tick()))
+        {
             return err(StorageErrorKind::Io);
         }
         tools.ops.push(OpRecord {
@@ -672,6 +684,12 @@ impl MemoryStorage {
         let mut tree = lock(&self.shared.tree);
         tree.tools.crash_after = Some(n);
         tree.tools.crashed = false;
+    }
+
+    /// Shares a [`CrashPoint`](super::CrashPoint) with a `StateStore`, so one count of
+    /// changing calls covers both stores. [`reopen`](Self::reopen) drops it.
+    pub fn crash_point(&self, point: Option<super::CrashPoint>) {
+        lock(&self.shared.tree).tools.crash_point = point;
     }
 
     /// Every later call of `op` first waits `delay` through [`Env::sleep`].

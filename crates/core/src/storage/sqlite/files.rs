@@ -547,10 +547,6 @@ impl SqliteStorage {
     /// # Errors
     ///
     /// As [`Storage::write`].
-    #[cfg_attr(
-        any(not(test), target_family = "wasm"),
-        expect(dead_code, reason = "the document model (P1-02b) calls it")
-    )]
     pub(crate) fn write_in(
         &self,
         tx: &Transaction<'_>,

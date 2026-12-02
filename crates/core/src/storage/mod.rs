@@ -29,6 +29,11 @@ mod sqlite;
 
 #[cfg(any(test, feature = "test-util"))]
 pub mod conformance;
+#[cfg(any(test, feature = "test-util"))]
+mod fault;
+
+#[cfg(any(test, feature = "test-util"))]
+pub use fault::CrashPoint;
 
 pub use memory::{MemoryOptions, MemoryStorage};
 #[cfg(any(test, feature = "test-util"))]

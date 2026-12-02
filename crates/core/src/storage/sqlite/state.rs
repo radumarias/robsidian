@@ -57,10 +57,6 @@ impl StateStore {
     }
 
     /// The files in the same database, when the store came from a [`SqliteVault`].
-    #[cfg_attr(
-        any(not(test), target_family = "wasm"),
-        expect(dead_code, reason = "the document model (P1-02b) calls it")
-    )]
     pub(crate) fn colocated_files(&self) -> Option<SqliteStorage> {
         self.db
             .colocated
@@ -68,10 +64,6 @@ impl StateStore {
     }
 
     /// One write transaction. Natively on `Env::spawn_blocking`; on Wasm inline.
-    #[cfg_attr(
-        any(not(test), target_family = "wasm"),
-        expect(dead_code, reason = "the document model (P1-02b) calls it")
-    )]
     pub(crate) async fn write<R, E>(
         &self,
         f: impl FnOnce(&Transaction<'_>) -> core::result::Result<R, E> + MaybeSend + 'static,
@@ -84,10 +76,6 @@ impl StateStore {
     }
 
     /// A read on the reader connection (natively) or the one connection (Wasm).
-    #[cfg_attr(
-        any(not(test), target_family = "wasm"),
-        expect(dead_code, reason = "the document model (P1-02b) calls it")
-    )]
     pub(crate) async fn read<R, E>(
         &self,
         f: impl FnOnce(&Connection) -> core::result::Result<R, E> + MaybeSend + 'static,
@@ -97,6 +85,34 @@ impl StateStore {
         E: From<StorageError> + MaybeSend + 'static,
     {
         self.db.read(f).await
+    }
+
+    /// Brings the schema up to the newest version: runs each of `migrations` the database
+    /// has not had, each in one transaction with its `user_version` bump. The vault passes
+    /// its own list, so this layer does not depend on the vault's tables.
+    pub(crate) async fn migrate(&self, migrations: &'static [&'static str]) -> Result<()> {
+        Ok(self.db.migrate(migrations).await?)
+    }
+
+    /// Shares a [`CrashPoint`](crate::storage::CrashPoint) with the vault's files
+    /// (feature `test-util`): each write transaction is one changing call; after the
+    /// crash, reads fail too.
+    #[cfg(any(test, feature = "test-util"))]
+    pub fn crash_point(&self, point: Option<crate::storage::CrashPoint>) {
+        super::db::lock(&self.db.faults).crash = point;
+    }
+
+    /// The next `n` write transactions fail with `Io` and change nothing (feature
+    /// `test-util`).
+    #[cfg(any(test, feature = "test-util"))]
+    pub fn fail_writes(&self, n: usize) {
+        super::db::lock(&self.db.faults).fail_writes = n;
+    }
+
+    /// Drops every fault: the restart after a crash (feature `test-util`).
+    #[cfg(any(test, feature = "test-util"))]
+    pub fn clear_faults(&self) {
+        *super::db::lock(&self.db.faults) = super::db::Faults::default();
     }
 
     /// Closes the connections and releases the lock (and, on Wasm, the OPFS pool, so
