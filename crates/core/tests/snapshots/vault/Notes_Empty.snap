@@ -6,13 +6,13 @@ input_file: fixtures/vaults/sample/Notes/Empty.md
   "frontmatter": null,
   "title": null,
   "aliases": [],
-  "frontmatter_tags": [],
+  "frontmatterTags": [],
   "tags": [],
   "links": [],
   "embeds": [],
-  "property_links": [],
+  "propertyLinks": [],
   "headings": [],
-  "block_ids": [],
+  "blockIds": [],
   "callouts": [],
   "tasks": []
 }

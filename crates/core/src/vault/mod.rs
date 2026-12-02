@@ -14,8 +14,8 @@ mod subscription;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::api::{
-    DeleteMode, DirListing, DocSnapshot, Event, FileEntry, FileId, RenameOptions, VaultInfo,
-    VaultOptions, VaultPath, VaultState,
+    DeleteMode, DirListing, DocSnapshot, Event, FileEntry, FileId, RenameOptions, Timestamp,
+    VaultInfo, VaultOptions, VaultPath, VaultState,
 };
 use crate::env::Env;
 use crate::error::{Error, Result};
@@ -215,6 +215,7 @@ impl Vault {
     }
 
     /// Writes a file. Onto a note whose document is loaded, the new text is diffed in.
+    /// `modified` is the file time to keep (imports); `None` means now.
     ///
     /// # Errors
     ///
@@ -224,6 +225,7 @@ impl Vault {
         _path: VaultPath,
         _bytes: Vec<u8>,
         _overwrite: bool,
+        _modified: Option<Timestamp>,
     ) -> Result<FileEntry> {
         self.not_yet()
     }
@@ -365,7 +367,7 @@ mod send_tests {
             assert_send(&v.read_text(id));
             assert_send(&v.read_bytes(id));
             assert_send(&v.create_note(p.clone(), String::new()));
-            assert_send(&v.write_file(p.clone(), Vec::new(), false));
+            assert_send(&v.write_file(p.clone(), Vec::new(), false, None));
             assert_send(&v.rename(id, p.clone(), options));
             assert_send(&v.delete(id, DeleteMode::Trash));
             assert_send(&v.create_folder(p.clone()));

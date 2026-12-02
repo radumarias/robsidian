@@ -12,7 +12,7 @@ input_file: fixtures/vaults/sample/Reference/Callouts Showcase.md
   },
   "title": null,
   "aliases": [],
-  "frontmatter_tags": ["reference", "callouts"],
+  "frontmatterTags": ["reference", "callouts"],
   "tags": [
     {
       "name": "callout-tag",
@@ -28,7 +28,7 @@ input_file: fixtures/vaults/sample/Reference/Callouts Showcase.md
     }
   ],
   "embeds": [],
-  "property_links": [],
+  "propertyLinks": [],
   "headings": [
     {
       "level": 1,
@@ -36,7 +36,7 @@ input_file: fixtures/vaults/sample/Reference/Callouts Showcase.md
       "span": {"start": 36, "end": 55, "line": 4}
     }
   ],
-  "block_ids": [
+  "blockIds": [
     {
       "id": "callout-block",
       "span": {"start": 652, "end": 666, "line": 38}

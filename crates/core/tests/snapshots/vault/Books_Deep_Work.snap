@@ -20,7 +20,7 @@ input_file: fixtures/vaults/sample/Books/Deep Work.md
   },
   "title": "Deep Work",
   "aliases": [],
-  "frontmatter_tags": ["book", "reading/nonfiction"],
+  "frontmatterTags": ["book", "reading/nonfiction"],
   "tags": [
     {
       "name": "habit",
@@ -36,7 +36,7 @@ input_file: fixtures/vaults/sample/Books/Deep Work.md
     }
   ],
   "embeds": [],
-  "property_links": [
+  "propertyLinks": [
     {
       "key": "cover",
       "target": {"path": "pixel.png", "heading": null, "block": null},
@@ -65,7 +65,7 @@ input_file: fixtures/vaults/sample/Books/Deep Work.md
       "span": {"start": 442, "end": 451, "line": 27}
     }
   ],
-  "block_ids": [
+  "blockIds": [
     {
       "id": "clarity",
       "span": {"start": 347, "end": 355, "line": 21}

@@ -13,7 +13,7 @@ input_file: fixtures/vaults/sample/Daily/2026-11-30.md
   },
   "title": null,
   "aliases": [],
-  "frontmatter_tags": ["daily"],
+  "frontmatterTags": ["daily"],
   "tags": [
     {
       "name": "idea/parser",
@@ -47,7 +47,7 @@ input_file: fixtures/vaults/sample/Daily/2026-11-30.md
     }
   ],
   "embeds": [],
-  "property_links": [],
+  "propertyLinks": [],
   "headings": [
     {
       "level": 1,
@@ -65,7 +65,7 @@ input_file: fixtures/vaults/sample/Daily/2026-11-30.md
       "span": {"start": 140, "end": 146, "line": 12}
     }
   ],
-  "block_ids": [],
+  "blockIds": [],
   "callouts": [],
   "tasks": [
     {

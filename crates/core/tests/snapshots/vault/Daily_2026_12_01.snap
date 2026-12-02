@@ -14,7 +14,7 @@ input_file: fixtures/vaults/sample/Daily/2026-12-01.md
   },
   "title": null,
   "aliases": [],
-  "frontmatter_tags": ["daily", "journal/2026"],
+  "frontmatterTags": ["daily", "journal/2026"],
   "tags": [
     {
       "name": "meeting",
@@ -49,7 +49,7 @@ input_file: fixtures/vaults/sample/Daily/2026-12-01.md
       "span": {"start": 247, "end": 285, "line": 18}
     }
   ],
-  "property_links": [],
+  "propertyLinks": [],
   "headings": [
     {
       "level": 1,
@@ -67,7 +67,7 @@ input_file: fixtures/vaults/sample/Daily/2026-12-01.md
       "span": {"start": 196, "end": 202, "line": 16}
     }
   ],
-  "block_ids": [
+  "blockIds": [
     {
       "id": "qotd",
       "span": {"start": 359, "end": 364, "line": 20}

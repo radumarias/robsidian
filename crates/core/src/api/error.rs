@@ -47,7 +47,7 @@ pub enum ErrorKind {
 ///
 /// | Kind | Codes |
 /// |---|---|
-/// | `notFound` | `file`, `folder`, `session`, `subscription`, `vault` |
+/// | `notFound` | `file`, `folder`, `session`, `subscription`, `vault`, `upload` |
 /// | `alreadyExists` | `file`, `folder`, `vault` |
 /// | `invalid` | `pathEmpty`, `pathSegment`, `pathNotUtf8`, `idMalformed`, `notANote`, `updateMalformed`, `badMessage`, `vaultMismatch`, `notADirectory`, `isADirectory`, `notEmpty`, `pathRejected`, `nameTooLong`, `nameCollision` |
 /// | `conflict` | `changedInStorage`, `lineageChanged` |
@@ -72,6 +72,8 @@ pub enum ErrorCode {
     Session,
     Subscription,
     Vault,
+    /// `notFound` only: an upload id that is unknown in this epoch.
+    Upload,
     // invalid
     PathEmpty,
     PathSegment,
@@ -131,6 +133,7 @@ impl ErrorCode {
             Self::Session => "session",
             Self::Subscription => "subscription",
             Self::Vault => "vault",
+            Self::Upload => "upload",
             Self::PathEmpty => "pathEmpty",
             Self::PathSegment => "pathSegment",
             Self::PathNotUtf8 => "pathNotUtf8",

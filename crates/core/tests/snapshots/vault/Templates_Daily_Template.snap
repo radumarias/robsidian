@@ -13,7 +13,7 @@ input_file: fixtures/vaults/sample/Templates/Daily Template.md
   },
   "title": null,
   "aliases": [],
-  "frontmatter_tags": ["daily"],
+  "frontmatterTags": ["daily"],
   "tags": [],
   "links": [
     {
@@ -30,7 +30,7 @@ input_file: fixtures/vaults/sample/Templates/Daily Template.md
     }
   ],
   "embeds": [],
-  "property_links": [],
+  "propertyLinks": [],
   "headings": [
     {
       "level": 1,
@@ -48,7 +48,7 @@ input_file: fixtures/vaults/sample/Templates/Daily Template.md
       "span": {"start": 90, "end": 96, "line": 11}
     }
   ],
-  "block_ids": [],
+  "blockIds": [],
   "callouts": [],
   "tasks": [
     {

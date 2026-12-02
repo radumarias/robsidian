@@ -15,11 +15,11 @@ input_file: fixtures/vaults/sample/Templates/Meeting Template.md
   },
   "title": "{{title}}",
   "aliases": [],
-  "frontmatter_tags": ["meeting"],
+  "frontmatterTags": ["meeting"],
   "tags": [],
   "links": [],
   "embeds": [],
-  "property_links": [],
+  "propertyLinks": [],
   "headings": [
     {
       "level": 1,
@@ -42,7 +42,7 @@ input_file: fixtures/vaults/sample/Templates/Meeting Template.md
       "span": {"start": 110, "end": 125, "line": 14}
     }
   ],
-  "block_ids": [],
+  "blockIds": [],
   "callouts": [],
   "tasks": [
     {

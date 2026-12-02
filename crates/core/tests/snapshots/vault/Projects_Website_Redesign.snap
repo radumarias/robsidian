@@ -14,7 +14,7 @@ input_file: fixtures/vaults/sample/Projects/Website Redesign.md
   },
   "title": null,
   "aliases": ["Redesign", "Site refresh"],
-  "frontmatter_tags": ["project", "design"],
+  "frontmatterTags": ["project", "design"],
   "tags": [
     {
       "name": "design/draft",
@@ -73,7 +73,7 @@ input_file: fixtures/vaults/sample/Projects/Website Redesign.md
       "span": {"start": 360, "end": 374, "line": 18}
     }
   ],
-  "property_links": [],
+  "propertyLinks": [],
   "headings": [
     {
       "level": 1,
@@ -81,7 +81,7 @@ input_file: fixtures/vaults/sample/Projects/Website Redesign.md
       "span": {"start": 88, "end": 106, "line": 8}
     }
   ],
-  "block_ids": [],
+  "blockIds": [],
   "callouts": [],
   "tasks": [
     {

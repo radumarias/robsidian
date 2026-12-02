@@ -96,8 +96,10 @@ pub trait Storage: MaybeSend + MaybeSync + 'static {
     }
 }
 
-/// What a path holds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+/// What a path holds. Crosses W, T and U inside [`ListedFile`](crate::api::ListedFile).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub enum EntryKind {
     /// A file.
