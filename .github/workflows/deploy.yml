@@ -1,0 +1,118 @@
+name: Deploy web
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: deploy-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    name: ${{ github.event_name == 'pull_request' && 'preview' || 'deploy' }}
+    runs-on: ubuntu-latest
+    # Forks have no secrets: skip them.
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      pull-requests: write
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - name: Check the Cloudflare secrets
+        id: secrets
+        run: |
+          if [ -n "$CLOUDFLARE_API_TOKEN" ] && [ -n "$CLOUDFLARE_ACCOUNT_ID" ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo "::notice title=Deploy skipped::CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID are not set (see docs/deploy.md)."
+          fi
+      - if: steps.secrets.outputs.present == 'true'
+        uses: actions/checkout@v7
+      - name: Install toolchain (with wasm32 target) from rust-toolchain.toml
+        if: steps.secrets.outputs.present == 'true'
+        run: rustup toolchain install
+      - if: steps.secrets.outputs.present == 'true'
+        uses: Swatinem/rust-cache@v2
+      # Must match the `wasm-bindgen` crate in Cargo.lock (see ci.yml).
+      - name: Cache wasm-bindgen-cli
+        if: steps.secrets.outputs.present == 'true'
+        id: wbg-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/wasm-bindgen*
+          key: wasm-bindgen-cli-0.2.130-${{ runner.os }}
+      - name: Install wasm-bindgen-cli 0.2.130
+        if: steps.secrets.outputs.present == 'true' && steps.wbg-cache.outputs.cache-hit != 'true'
+        run: cargo install --locked wasm-bindgen-cli --version 0.2.130
+      - if: steps.secrets.outputs.present == 'true'
+        uses: pnpm/action-setup@v6
+      - if: steps.secrets.outputs.present == 'true'
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+      - if: steps.secrets.outputs.present == 'true'
+        run: pnpm install --frozen-lockfile
+      # `pnpm build` builds the Wasm core first (scripts/build-core.mjs), then tsc and vite.
+      - name: Build
+        if: steps.secrets.outputs.present == 'true'
+        run: pnpm --filter web build
+
+      - name: Deploy to production
+        if: steps.secrets.outputs.present == 'true' && github.event_name == 'push'
+        uses: cloudflare/wrangler-action@v4.1.3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          workingDirectory: apps/web
+          packageManager: pnpm
+          command: deploy
+
+      - name: Upload preview version
+        id: preview
+        if: steps.secrets.outputs.present == 'true' && github.event_name == 'pull_request'
+        uses: cloudflare/wrangler-action@v4.1.3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          workingDirectory: apps/web
+          packageManager: pnpm
+          command: versions upload --preview-alias pr-${{ github.event.pull_request.number }} --message "PR ${{ github.event.pull_request.number }} ${{ github.event.pull_request.head.sha }}"
+
+      - name: Comment the preview URL
+        if: steps.secrets.outputs.present == 'true' && github.event_name == 'pull_request'
+        uses: actions/github-script@v9
+        env:
+          WRANGLER_OUTPUT: ${{ steps.preview.outputs.command-output }}
+          FALLBACK_URL: ${{ steps.preview.outputs.deployment-url }}
+        with:
+          script: |
+            const out = process.env.WRANGLER_OUTPUT || "";
+            const alias = /Version Preview Alias URL:\s*(https:\/\/\S+)/.exec(out)?.[1];
+            const version = /Version Preview URL:\s*(https:\/\/\S+)/.exec(out)?.[1];
+            const url = alias || version || process.env.FALLBACK_URL;
+            const marker = "<!-- robsidian-web-preview -->";
+            const sha = context.payload.pull_request.head.sha.slice(0, 7);
+            const body = url
+              ? `${marker}\nPreview for ${sha}: ${url}`
+              : `${marker}\nPreview for ${sha} was uploaded but its URL could not be read from the wrangler output. Check the "Upload preview version" step, and that Preview URLs are enabled on the worker (docs/deploy.md).`;
+            const { owner, repo } = context.repo;
+            const issue_number = context.payload.pull_request.number;
+            const comments = await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number });
+            const existing = comments.find((c) => c.body?.startsWith(marker));
+            if (existing) {
+              await github.rest.issues.updateComment({ owner, repo, comment_id: existing.id, body });
+            } else {
+              await github.rest.issues.createComment({ owner, repo, issue_number, body });
+            }
