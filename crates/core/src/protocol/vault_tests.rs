@@ -1,0 +1,757 @@
+//! The dispatcher's vault requests (P1-01c), natively, on a host that keeps the registry,
+//! the locks and every vault's storage (`MemoryStorage` and an in-memory `StateStore`) in
+//! memory.
+#![cfg_attr(
+    target_family = "wasm",
+    allow(clippy::arc_with_non_send_sync, reason = "single-threaded Wasm")
+)]
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use super::samples::{epoch, path};
+use super::{Dispatcher, Host, RegistryRow, RegistryStatus};
+use crate::api::{
+    ClientMessage, CoreError, DeleteMode, EntryKind, ErrorCode, ErrorKind, Event, FileEntry,
+    FileId, Outcome, RenameOptions, Reply, Request, RequestId, ServerMessage, StorageSpec,
+    SubscriptionId, Timestamp, VaultId, VaultOptions, VaultSummary,
+};
+use crate::env::{BoxFuture, Env, ManualEnv};
+use crate::error::{Error, Result};
+use crate::storage::{MemoryOptions, MemoryStorage, StateStore};
+use crate::vault::VaultConfig;
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[derive(Default)]
+struct State {
+    posted: Vec<(String, ServerMessage)>,
+    rows: BTreeMap<VaultId, RegistryRow>,
+    /// Locks this host holds.
+    held: BTreeSet<VaultId>,
+    /// Locks "another tab" holds.
+    elsewhere: BTreeSet<VaultId>,
+    /// Each vault's storage, kept across opens: the device's disk.
+    disks: BTreeMap<VaultId, (MemoryStorage, StateStore)>,
+    open: BTreeSet<VaultId>,
+}
+
+struct TestHost {
+    env: Arc<ManualEnv>,
+    state: Mutex<State>,
+}
+
+impl TestHost {
+    fn new() -> Arc<Self> {
+        let env = Arc::new(ManualEnv::new(11));
+        env.advance(core::time::Duration::from_secs(1_000));
+        Arc::new(Self {
+            env,
+            state: Mutex::default(),
+        })
+    }
+
+    fn state(&self) -> MutexGuard<'_, State> {
+        lock(&self.state)
+    }
+
+    fn take_posted(&self) -> Vec<(String, ServerMessage)> {
+        core::mem::take(&mut self.state().posted)
+    }
+}
+
+impl Host for TestHost {
+    fn env(&self) -> Arc<dyn Env> {
+        Arc::clone(&self.env) as Arc<dyn Env>
+    }
+
+    fn post(&self, client: &str, message: &ServerMessage) {
+        self.state()
+            .posted
+            .push((client.to_owned(), message.clone()));
+    }
+
+    fn registry_list(&self) -> BoxFuture<'_, Result<Vec<RegistryRow>>> {
+        let rows = self.state().rows.values().cloned().collect();
+        Box::pin(async move { Ok(rows) })
+    }
+
+    fn registry_put(&self, row: RegistryRow) -> BoxFuture<'_, Result<()>> {
+        self.state().rows.insert(row.vault_id, row);
+        Box::pin(async { Ok(()) })
+    }
+
+    fn registry_remove(&self, vault_id: VaultId) -> BoxFuture<'_, Result<()>> {
+        self.state().rows.remove(&vault_id);
+        Box::pin(async { Ok(()) })
+    }
+
+    fn lock_vault(&self, vault_id: VaultId, _wait_ms: u32) -> BoxFuture<'_, Result<bool>> {
+        let mut state = self.state();
+        let free = !state.held.contains(&vault_id) && !state.elsewhere.contains(&vault_id);
+        if free {
+            state.held.insert(vault_id);
+        }
+        Box::pin(async move { Ok(free) })
+    }
+
+    fn unlock_vault(&self, vault_id: VaultId) {
+        self.state().held.remove(&vault_id);
+    }
+
+    fn open_storage(&self, vault_id: VaultId) -> BoxFuture<'_, Result<VaultConfig>> {
+        let env = self.env();
+        let mut state = self.state();
+        assert!(state.held.contains(&vault_id), "opened without the lock");
+        let opened = match state.disks.get(&vault_id) {
+            Some((files, store)) => Ok((files.reopen(), store.clone())),
+            None => StateStore::memory_for(vault_id, Arc::clone(&env)).map(|store| {
+                let files = MemoryStorage::new(Arc::clone(&env), MemoryOptions::default());
+                state
+                    .disks
+                    .insert(vault_id, (files.reopen(), store.clone()));
+                (files, store)
+            }),
+        };
+        if opened.is_ok() {
+            state.open.insert(vault_id);
+        }
+        Box::pin(async move {
+            let (files, store) = opened?;
+            Ok(VaultConfig::new(Arc::new(files), store, env))
+        })
+    }
+
+    fn close_storage(&self, vault_id: VaultId) -> Result<()> {
+        self.state().open.remove(&vault_id);
+        Ok(())
+    }
+
+    fn delete_storage(&self, vault_id: VaultId) -> BoxFuture<'_, Result<()>> {
+        let mut state = self.state();
+        let result = if state.open.contains(&vault_id) {
+            Err(Error::Busy)
+        } else {
+            state.disks.remove(&vault_id);
+            Ok(())
+        };
+        Box::pin(async move { result })
+    }
+}
+
+struct Fixture {
+    host: Arc<TestHost>,
+    core: Dispatcher,
+    next: u32,
+}
+
+const TAB: &str = "tab-a";
+
+impl Fixture {
+    fn new() -> Self {
+        let host = TestHost::new();
+        let core = Dispatcher::with_host(epoch(), Arc::clone(&host) as Arc<dyn Host>);
+        Self {
+            host,
+            core,
+            next: 1,
+        }
+    }
+
+    fn run<F: Future>(&self, future: F) -> F::Output {
+        self.host
+            .env
+            .run_until(future, 100_000)
+            .expect("the request finishes")
+    }
+
+    /// One request from `client`, through `handle_from`, as the worker sends it.
+    fn send_from(
+        &mut self,
+        client: &str,
+        request: Request,
+    ) -> core::result::Result<Reply, CoreError> {
+        let id = RequestId(self.next);
+        self.next += 1;
+        let message = ClientMessage::Request { id, request };
+        let answer = self.run(self.core.handle_from(client, message));
+        let Some(ServerMessage::Reply { id: got, outcome }) = answer else {
+            panic!("expected a reply, got {answer:?}");
+        };
+        assert_eq!(got, id);
+        match outcome {
+            Outcome::Ok { value } => Ok(value),
+            Outcome::Err { error } => Err(error),
+        }
+    }
+
+    fn send(&mut self, request: Request) -> core::result::Result<Reply, CoreError> {
+        self.send_from(TAB, request)
+    }
+
+    fn ok(&mut self, request: Request) -> Reply {
+        let name = request.type_name();
+        self.send(request)
+            .unwrap_or_else(|e| panic!("{name} failed: {e:?}"))
+    }
+
+    fn err(&mut self, request: Request) -> (ErrorKind, ErrorCode) {
+        let name = request.type_name();
+        match self.send(request) {
+            Ok(reply) => panic!("{name} should fail, got {reply:?}"),
+            Err(error) => (error.kind(), error.fields().code),
+        }
+    }
+
+    fn create(&mut self, name: &str) -> VaultSummary {
+        match self.ok(Request::CreateVault { name: name.into() }) {
+            Reply::VaultSummary { value } => value,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn vaults(&mut self) -> Vec<VaultSummary> {
+        match self.ok(Request::ListVaults) {
+            Reply::VaultList { value } => value,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn open(&mut self, vault_id: VaultId) -> core::result::Result<Reply, CoreError> {
+        self.send(Request::OpenVault {
+            spec: StorageSpec::Browser { vault_id },
+            options: VaultOptions::default(),
+        })
+    }
+
+    fn entry(&mut self, request: Request) -> FileEntry {
+        match self.ok(request) {
+            Reply::FileEntry { value } => value,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn id_for(&mut self, p: &str) -> Option<FileId> {
+        match self.ok(Request::IdForPath { path: path(p) }) {
+            Reply::MaybeFileId { value } => value,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn text(&mut self, id: FileId) -> String {
+        match self.ok(Request::ReadText { id }) {
+            Reply::Text { value } => value,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn listing(&mut self, dir: Option<&str>) -> (Vec<String>, Vec<String>) {
+        match self.ok(Request::List { dir: dir.map(path) }) {
+            Reply::DirListing { value } => (
+                value
+                    .folders
+                    .iter()
+                    .map(|p| p.as_str().to_owned())
+                    .collect(),
+                value
+                    .files
+                    .iter()
+                    .map(|f| f.path.as_str().to_owned())
+                    .collect(),
+            ),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// The events posted since the last call, for `sub`.
+    fn events(&self, sub: SubscriptionId) -> Vec<Event> {
+        self.host
+            .take_posted()
+            .into_iter()
+            .filter_map(|(to, message)| match message {
+                ServerMessage::Event { sub: s, event } if s == sub => {
+                    assert_eq!(to, TAB);
+                    Some(event)
+                }
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+#[test]
+fn the_registry_creates_lists_orders_and_deletes_vaults() {
+    let mut f = Fixture::new();
+    assert_eq!(f.vaults(), Vec::<VaultSummary>::new());
+
+    let first = f.create("  My vault ");
+    assert_eq!(first.name, "My vault");
+    assert_eq!(first.last_opened_at, None);
+    assert_eq!(first.created_at, Timestamp::from_millis(1_000_000));
+    assert!(f.host.state().held.is_empty(), "creating releases the lock");
+    assert!(
+        f.host.state().open.is_empty(),
+        "creating closes the storage"
+    );
+    assert!(
+        f.host.state().disks.contains_key(&first.vault_id),
+        "the database is made"
+    );
+
+    f.host.env.advance(core::time::Duration::from_millis(5));
+    let second = f.create("Work");
+    assert_eq!(
+        f.vaults()
+            .iter()
+            .map(|v| v.name.as_str())
+            .collect::<Vec<_>>(),
+        ["Work", "My vault"],
+        "newest first while neither was opened"
+    );
+
+    // Opening one moves it to the top.
+    f.host.env.advance(core::time::Duration::from_millis(5));
+    f.open(first.vault_id).expect("opens");
+    let listed = f.vaults();
+    assert_eq!(listed[0].vault_id, first.vault_id);
+    assert_eq!(
+        listed[0].last_opened_at,
+        Some(Timestamp::from_millis(1_000_010))
+    );
+
+    // An open vault, here or in another tab, is not deleted.
+    let (kind, code) = f.err(Request::DeleteVault {
+        vault_id: first.vault_id,
+    });
+    assert_eq!((kind, code), (ErrorKind::Busy, ErrorCode::VaultInUse));
+    f.host.state().elsewhere.insert(second.vault_id);
+    let (kind, code) = f.err(Request::DeleteVault {
+        vault_id: second.vault_id,
+    });
+    assert_eq!((kind, code), (ErrorKind::Busy, ErrorCode::VaultInUse));
+    f.host.state().elsewhere.clear();
+
+    f.ok(Request::DeleteVault {
+        vault_id: second.vault_id,
+    });
+    assert_eq!(f.vaults().len(), 1);
+    assert!(!f.host.state().disks.contains_key(&second.vault_id));
+    let (kind, code) = f.err(Request::DeleteVault {
+        vault_id: second.vault_id,
+    });
+    assert_eq!((kind, code), (ErrorKind::NotFound, ErrorCode::Vault));
+
+    // Closed, it can be deleted.
+    f.ok(Request::CloseVault);
+    assert!(f.host.state().held.is_empty(), "closing releases the lock");
+    f.ok(Request::DeleteVault {
+        vault_id: first.vault_id,
+    });
+    assert_eq!(f.vaults(), Vec::<VaultSummary>::new());
+    assert!(f.host.state().disks.is_empty());
+}
+
+#[test]
+fn a_listing_finishes_what_a_crash_left() {
+    let mut f = Fixture::new();
+    let kept = f.create("Kept");
+    let env = f.host.env();
+    let crashed = VaultId::generate(&*env);
+    let busy = VaultId::generate(&*env);
+    for (vault_id, status) in [
+        (crashed, RegistryStatus::Creating),
+        (busy, RegistryStatus::Deleting),
+    ] {
+        f.host.state().rows.insert(
+            vault_id,
+            RegistryRow {
+                vault_id,
+                name: "half".into(),
+                created_at: env.now(),
+                last_opened_at: None,
+                status,
+            },
+        );
+    }
+    // Another tab is still deleting `busy`: its row stays.
+    f.host.state().elsewhere.insert(busy);
+    let listed = f.vaults();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].vault_id, kept.vault_id);
+    let rows: Vec<_> = f.host.state().rows.keys().copied().collect();
+    assert!(
+        !rows.contains(&crashed),
+        "a free half-made vault is removed"
+    );
+    assert!(rows.contains(&busy), "a locked one is left to its tab");
+    assert!(f.host.state().held.is_empty());
+}
+
+#[test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "one vault's whole life, step by step"
+)]
+fn an_open_vault_serves_the_tree_content_and_folders_and_survives_a_reopen() {
+    let mut f = Fixture::new();
+    let vault = f.create("My vault");
+    let Reply::VaultInfo { value: info } = f.open(vault.vault_id).expect("opens") else {
+        panic!()
+    };
+    assert_eq!(info.vault_id, vault.vault_id);
+    assert_eq!(info.name, "My vault");
+    assert!(f.host.state().held.contains(&vault.vault_id));
+
+    let Reply::Subscribed { value: sub } = f.ok(Request::Subscribe) else {
+        panic!()
+    };
+    f.events(sub);
+
+    // Folder and note; their events are posted before the reply.
+    f.ok(Request::CreateFolder {
+        path: path("Notes"),
+    });
+    assert!(
+        f.events(sub)
+            .iter()
+            .any(|e| matches!(e, Event::FolderCreated { path: p, .. } if p.as_str() == "Notes")),
+    );
+    let note = f.entry(Request::CreateNote {
+        path: path("Notes/Plan.md"),
+        text: "# Plan\n\nFirst draft.\n".into(),
+    });
+    assert!(
+        f.events(sub)
+            .iter()
+            .any(|e| matches!(e, Event::EntryCreated { entry, .. } if entry.id == note.id))
+    );
+    let other = f.entry(Request::CreateNote {
+        path: path("Ideas.md"),
+        text: String::new(),
+    });
+
+    assert_eq!(
+        f.listing(None),
+        (vec!["Notes".to_owned()], vec!["Ideas.md".to_owned()])
+    );
+    assert_eq!(
+        f.listing(Some("Notes")),
+        (vec![], vec!["Notes/Plan.md".to_owned()])
+    );
+    assert_eq!(f.id_for("Notes/Plan.md"), Some(note.id));
+    assert_eq!(f.id_for("Nope.md"), None);
+    assert_eq!(
+        f.entry(Request::Entry { id: note.id }).path.as_str(),
+        "Notes/Plan.md"
+    );
+    assert_eq!(f.text(note.id), "# Plan\n\nFirst draft.\n");
+
+    // An edit saved as a whole file.
+    let edited = "# Plan\n\nSecond draft with #tag.\n";
+    f.entry(Request::WriteFile {
+        path: path("Notes/Plan.md"),
+        bytes: edited.as_bytes().to_vec(),
+        overwrite: true,
+        modified: None,
+    });
+    assert_eq!(f.text(note.id), edited);
+    let Reply::Bytes { value: bytes } = f.ok(Request::ReadBytes { id: note.id }) else {
+        panic!()
+    };
+    assert_eq!(bytes, edited.as_bytes());
+    let Reply::NoteMetadata { value: meta } = f.ok(Request::Metadata { id: note.id }) else {
+        panic!()
+    };
+    assert_eq!(meta.headings[0].text, "Plan");
+    assert_eq!(meta.tags[0].name, "tag");
+
+    // Storage holds the note's file, the folder, and the empty note.
+    let Reply::FileList { value: files } = f.ok(Request::ListFiles {
+        dir: None,
+        recursive: true,
+    }) else {
+        panic!()
+    };
+    let listed: Vec<_> = files
+        .entries
+        .iter()
+        .map(|e| (e.path.as_str().to_owned(), e.kind))
+        .collect();
+    for want in [
+        ("Notes".to_owned(), EntryKind::Dir),
+        ("Notes/Plan.md".to_owned(), EntryKind::File),
+        ("Ideas.md".to_owned(), EntryKind::File),
+    ] {
+        assert!(listed.contains(&want), "{want:?} in {listed:?}");
+    }
+
+    // Rename a note and a folder; the note keeps its id.
+    let renamed = f.entry(Request::Rename {
+        id: note.id,
+        to: path("Notes/Roadmap.md"),
+        options: RenameOptions::default(),
+    });
+    assert_eq!(renamed.id, note.id);
+    assert!(f.events(sub).iter().any(|e| matches!(
+        e,
+        Event::EntryRenamed { entry, from, .. }
+            if entry.path.as_str() == "Notes/Roadmap.md" && from.as_str() == "Notes/Plan.md"
+    )));
+    f.ok(Request::RenameFolder {
+        from: path("Notes"),
+        to: path("Work"),
+        options: RenameOptions::default(),
+    });
+    assert_eq!(f.id_for("Work/Roadmap.md"), Some(note.id));
+    assert_eq!(f.id_for("Notes/Roadmap.md"), None);
+
+    // Delete a note, make and delete a folder.
+    f.ok(Request::Delete {
+        id: other.id,
+        mode: DeleteMode::Trash,
+    });
+    assert!(
+        f.events(sub)
+            .iter()
+            .any(|e| matches!(e, Event::EntryDeleted { id, .. } if *id == other.id))
+    );
+    assert_eq!(f.id_for("Ideas.md"), None);
+    f.ok(Request::CreateFolder { path: path("Old") });
+    f.ok(Request::DeleteFolder {
+        path: path("Old"),
+        mode: DeleteMode::Permanent,
+    });
+    let (folders, files) = f.listing(None);
+    assert_eq!(folders, ["Work"]);
+    assert!(files.is_empty(), "{files:?}");
+
+    // A note at a taken path is refused.
+    let (kind, _) = f.err(Request::CreateNote {
+        path: path("Work/Roadmap.md"),
+        text: String::new(),
+    });
+    assert_eq!(kind, ErrorKind::AlreadyExists);
+
+    // Close and open again: everything is still there.
+    f.ok(Request::Unsubscribe { sub });
+    f.ok(Request::CloseVault);
+    assert!(f.host.state().held.is_empty());
+    assert!(f.host.state().open.is_empty());
+    let (kind, code) = f.err(Request::List { dir: None });
+    assert_eq!((kind, code), (ErrorKind::Closed, ErrorCode::VaultClosed));
+    f.open(vault.vault_id).expect("opens again");
+    assert_eq!(f.listing(None).0, ["Work"]);
+    let id = f
+        .id_for("Work/Roadmap.md")
+        .expect("the note is still there");
+    assert_eq!(id, note.id);
+    assert_eq!(f.text(id), edited);
+}
+
+#[test]
+fn a_vault_open_elsewhere_is_busy_and_one_vault_is_served_at_a_time() {
+    let mut f = Fixture::new();
+    let a = f.create("A");
+    let b = f.create("B");
+
+    // Another tab leads `a`: this one is told so, and holds nothing.
+    f.host.state().elsewhere.insert(a.vault_id);
+    let error = f.open(a.vault_id).expect_err("busy");
+    assert_eq!(
+        (error.kind(), error.fields().code),
+        (ErrorKind::Busy, ErrorCode::VaultInUse)
+    );
+    assert!(error.fields().retryable);
+    assert!(f.host.state().held.is_empty());
+    f.host.state().elsewhere.clear();
+
+    // An unknown vault.
+    let env = f.host.env();
+    let error = f.open(VaultId::generate(&*env)).expect_err("unknown");
+    assert_eq!(
+        (error.kind(), error.fields().code),
+        (ErrorKind::NotFound, ErrorCode::Vault)
+    );
+
+    f.open(a.vault_id).expect("opens");
+    // A second client of the same vault attaches; another vault is a mismatch.
+    let Ok(Reply::VaultInfo { value }) = f.send_from(
+        "tab-b",
+        Request::OpenVault {
+            spec: StorageSpec::Browser {
+                vault_id: a.vault_id,
+            },
+            options: VaultOptions::default(),
+        },
+    ) else {
+        panic!()
+    };
+    assert_eq!(value.vault_id, a.vault_id);
+    let error = f.open(b.vault_id).expect_err("mismatch");
+    assert_eq!(
+        (error.kind(), error.fields().code),
+        (ErrorKind::Invalid, ErrorCode::VaultMismatch)
+    );
+
+    // Subscriptions belong to their client.
+    let Reply::Subscribed { value: sub } = f.ok(Request::Subscribe) else {
+        panic!()
+    };
+    let Err(error) = f.send_from("tab-b", Request::Unsubscribe { sub }) else {
+        panic!("another client's subscription")
+    };
+    assert_eq!(error.fields().code, ErrorCode::Subscription);
+
+    // The vault closes when its last client is gone, and the lock is released.
+    f.ok(Request::CloseVault);
+    assert!(
+        f.host.state().held.contains(&a.vault_id),
+        "tab-b is still attached"
+    );
+    let core = &f.core;
+    f.host
+        .env
+        .run_until(core.client_gone("tab-b"), 100_000)
+        .unwrap();
+    assert!(f.host.state().held.is_empty());
+    assert!(f.host.state().open.is_empty());
+    f.open(b.vault_id).expect("another vault opens now");
+}
+
+#[test]
+fn a_memory_vault_needs_no_registry() {
+    let mut f = Fixture::new();
+    let Ok(Reply::VaultInfo { value }) = f.send(Request::OpenVault {
+        spec: StorageSpec::Memory,
+        options: VaultOptions::default(),
+    }) else {
+        panic!()
+    };
+    assert_eq!(value.name, "");
+    let note = f.entry(Request::CreateNote {
+        path: path("Scratch.md"),
+        text: "hi".into(),
+    });
+    assert_eq!(f.text(note.id), "hi");
+    assert!(f.host.state().rows.is_empty());
+    assert!(f.host.state().held.is_empty());
+    f.ok(Request::CloseVault);
+    let (kind, code) = f.err(Request::OpenVault {
+        spec: StorageSpec::Folder {
+            path: "/tmp/vault".into(),
+        },
+        options: VaultOptions::default(),
+    });
+    assert_eq!(
+        (kind, code),
+        (ErrorKind::Unsupported, ErrorCode::Capability)
+    );
+}
+
+#[test]
+fn requests_left_to_later_rows_are_unsupported() {
+    let mut f = Fixture::new();
+    let vault = f.create("V");
+    f.open(vault.vault_id).unwrap();
+    let note = f.entry(Request::CreateNote {
+        path: path("a.md"),
+        text: String::new(),
+    });
+    assert_eq!(
+        f.err(Request::ReadFileRange {
+            path: path("a.md"),
+            offset: 0,
+            len: 4,
+        }),
+        (ErrorKind::Unsupported, ErrorCode::Capability)
+    );
+    // The document requests (P1-05a) reach the vault this dispatcher opened.
+    assert!(matches!(
+        f.ok(Request::OpenDoc { id: note.id }),
+        Reply::DocSnapshot { .. }
+    ));
+}
+
+#[test]
+fn document_sessions_follow_the_open_vault() {
+    use yrs::updates::decoder::Decode;
+    use yrs::{GetString, ReadTxn, Text, Transact, Update};
+
+    let mut f = Fixture::new();
+    let vault = f.create("V");
+    f.open(vault.vault_id).unwrap();
+    f.send_from(
+        "tab-b",
+        Request::OpenVault {
+            spec: StorageSpec::Browser {
+                vault_id: vault.vault_id,
+            },
+            options: VaultOptions::default(),
+        },
+    )
+    .expect("a second client attaches");
+    let note = f.entry(Request::CreateNote {
+        path: path("a.md"),
+        text: "a".into(),
+    });
+    let open_doc = |f: &mut Fixture, client: &str| {
+        let Ok(Reply::DocSnapshot { value }) =
+            f.send_from(client, Request::OpenDoc { id: note.id })
+        else {
+            panic!("a snapshot")
+        };
+        value
+    };
+    let (mine, theirs) = (open_doc(&mut f, TAB), open_doc(&mut f, "tab-b"));
+
+    // tab-b types; once answered, the edit is the vault's.
+    let doc = crate::model::client::new_doc("editor", yrs::ClientID::new(500));
+    doc.transact_mut()
+        .apply_update(Update::decode_v1(&theirs.update).unwrap())
+        .unwrap();
+    let text = doc.get_or_insert_text(crate::model::TEXT_ROOT);
+    let apply = |f: &mut Fixture, client: &str, s: &crate::api::DocSnapshot, at: u32, what| {
+        let before = doc.transact().state_vector();
+        text.insert(&mut doc.transact_mut(), at, what);
+        let update = doc.transact().encode_diff_v1(&before);
+        f.send_from(
+            client,
+            Request::ApplyUpdate {
+                session: s.session,
+                lineage: s.lineage,
+                update,
+            },
+        )
+    };
+    assert_eq!(apply(&mut f, "tab-b", &theirs, 1, "b"), Ok(Reply::Unit));
+    assert_eq!(text.get_string(&doc.transact()), "ab");
+
+    // TAB closes the vault: its session ends, tab-b's goes on.
+    f.ok(Request::CloseVault);
+    let Err(error) = f.send_from(
+        TAB,
+        Request::CloseDoc {
+            session: mine.session,
+        },
+    ) else {
+        panic!("TAB's session is gone")
+    };
+    assert_eq!(error.fields().code, ErrorCode::Session);
+    assert_eq!(apply(&mut f, "tab-b", &theirs, 2, "c"), Ok(Reply::Unit));
+
+    // tab-b goes too: the vault closes, and the edits are on its disk.
+    let core = &f.core;
+    f.host
+        .env
+        .run_until(core.client_gone("tab-b"), 100_000)
+        .unwrap();
+    assert!(f.host.state().held.is_empty());
+    assert!(
+        apply(&mut f, "tab-b", &theirs, 3, "d").is_err(),
+        "no session survives its vault"
+    );
+    f.open(vault.vault_id).unwrap();
+    assert_eq!(f.text(note.id), "abc");
+}

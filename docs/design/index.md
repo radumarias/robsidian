@@ -12,7 +12,7 @@ only its own rows." The budgets are in [Budgets](#budgets), the checks in
 |---|---|
 | The index: schema, `Index::apply`, the diff, link resolution | `crates/core/src/index/` |
 | The keys links are found by | `crates/core/src/index/keys.rs` |
-| The resolver seam and the stand-in resolver | `crates/core/src/index/resolve.rs` |
+| The resolver seam, and Obsidian's rules (P1-03's) behind it | `crates/core/src/index/resolve.rs` |
 | Scripts without spaces (the CJK table) | `crates/core/src/index/cjk.rs` |
 | The deterministic synthetic vault (feature `test-util`) | `crates/core/src/index/synthetic.rs` |
 | The bridge to the vault: pending files, the build, the after-change sync | `crates/core/src/vault/indexing.rs` |
@@ -38,9 +38,9 @@ only its own rows." The budgets are in [Budgets](#budgets), the checks in
    Korean, Thai, Lao, Khmer, Myanmar). Trigram on everything was measured and rejected:
    4.8 times slower to build and 2.5 times larger.
 5. **Links resolve through a seam.** The index finds the candidates (every file whose name
-   key equals the link's key) and a `LinkResolver` picks one. P1-03 owns Obsidian's rules;
-   until it lands, `BasenameResolver` stands in. Links are resolved again only under the
-   keys whose files appeared, moved or went, and for notes that moved.
+   key equals the link's key) and a `LinkResolver` picks one. The vault's resolver is
+   `ObsidianResolver`, P1-03's rules run over the candidates. Links are resolved again
+   only under the keys whose files appeared, moved or went, and for notes that moved.
 6. **The vault keeps it in step at one place**: the after-change step, plus the two flows
    that change a note's text without one (a local edit, an outside merge). Each runs the
    pending files through one `Index::apply` and sends one `IndexUpdated`.
@@ -171,13 +171,17 @@ pub trait LinkResolver: MaybeSend + MaybeSync + 'static {
 
 - A resolver must be a pure function of its arguments.
 - `[[#Heading]]` (an empty target) resolves to its own note without the resolver.
-- **Stand-in until P1-03** (`BasenameResolver`): a target with a folder part matches a file
-  whose path ends with it; a bare name takes a file in the linking note's folder, then
-  the shortest path, then the first in order. P1-03 plugs its `resolve_link` in behind the
-  trait: the vault builds its `Index` with `BasenameResolver` in `vault/open.rs`, the one
-  line to change.
-- On the fixture vault the stand-in resolves 101 of 110 links; the 9 others name nothing
-  in the vault (`[[Does Not Exist]]`, template placeholders, a missing picture).
+- **`ObsidianResolver`** runs P1-03's rules (`links::LinkIndex`,
+  [link-resolution.md](link-resolution.md)) over the candidates only. Every file those
+  rules can return for a target has the target's last segment as its file name, so it is
+  among the candidates, and the answer is the one the whole vault gives. The exception is
+  a target ending in `.` or `..` (`[[..]]`), which names a folder's note through the
+  folder's name: such a link stays unresolved in the index. The vault builds its `Index`
+  with `ObsidianResolver` in `vault/open.rs`.
+- On the fixture vault the index resolves all 155 links of `expected-links.json` as
+  written there (140 to a file, 15 unresolved), on the three test backends:
+  `links::tests::fixture::the_index_resolves_the_fixture_as_obsidian_does`. Fragments are
+  not indexed, so they are not compared.
 
 Resolved again, writing only the `dst`s that differ:
 
@@ -247,13 +251,16 @@ failed batch is warned about and retried once at the end.
 The reference machine for these numbers is the container the row was built on (four
 cores, Linux), Chromium headless for the web. P1-16b measures them on the reference
 laptop and on phones. Each budget leaves about 1.5 to 2 times the measured value.
+The native build went from 0.94–1.0 s to 1.2–1.3 s when P1-03's rules replaced the
+first stand-in resolver (`LinkIndex` is built over the candidates for each link); that
+leaves less than the usual margin natively, still under the budget.
 
 | Measure, 5,000-note synthetic vault (13 MB of text) | Web budget | Web measured | Native budget | Native measured |
 |---|---|---|---|---|
-| Build the index from the notes' texts | **3 s** | 1.6 to 2.0 s | 1.5 s | 0.94 to 1.0 s |
+| Build the index from the notes' texts | **3 s** | 1.6 to 2.0 s | 1.5 s | 1.2 to 1.3 s |
 | Index phase of a reopen: documents decoded from state and the index built (after the scan) | **5 s** | 2.3 to 3.3 s (OPFS) | | |
-| Whole reopen of the vault to `Ready` (scan included) | | 7.4 to 12.2 s (OPFS) | 3 s | 1.8 s (memory) |
-| One edit of a 20 KB note: parse, diff, write | **8 ms** | 2.4 to 4.2 ms | 4 ms | 1.7 to 2.0 ms |
+| Whole reopen of the vault to `Ready` (scan included) | | 7.4 to 12.2 s (OPFS) | 3 s | 1.7 to 1.8 s (memory) |
+| One edit of a 20 KB note: parse, diff, write | **8 ms** | 2.4 to 4.5 ms | 4 ms | 1.7 to 2.3 ms |
 | Index in memory | | | | 33 MB |
 
 The synthetic vault (`synthetic_vault(5_000, 42)`): 50 folders; 40 percent of notes with
@@ -263,7 +270,7 @@ ten unresolved; Markdown links; embeds of 250 attachments; inline tags; tasks. I
 66,085 links, 19,327 tags, 4,066 aliases, 22,577 headings and 14,575 tasks. Notes average
 2.6 KB, larger than most real vaults.
 
-### A finding for P1-15a and P1-16b
+### A finding for P1-15a
 
 On OPFS, a SQLite statement outside an explicit transaction costs about a millisecond
 (journal mode `delete` on sahpool: each one is a transaction of its own). Reading the
@@ -272,16 +279,17 @@ took 2.6 s with the same queries, and one query per batch (`persist::load_note_u
 is what the build uses. The scan of an unchanged vault has the same cost today: 4.8 to
 9.6 s of the reopen above is the scan's per-file `stat`, which is P1-01b's and P1-02b's
 code. Running each scan batch in one read transaction should bring it near the index's
-numbers. It is not changed here.
+numbers. It is not changed here; it is P1-15a's.
 
 ## How it is checked
 
 | Check | Command |
 |---|---|
 | Rows, diff, renames, removals, attachments, CJK and diacritics, the fixture vault | `cargo test -p robsidian-core --lib index::` |
+| The fixture's expected links hold through the index | `cargo test -p robsidian-core --lib the_index_resolves_the_fixture` |
 | The vault keeps the index in step: edits, creates, renames, deletes, outside changes, sync, a reopen rebuilding the same rows, on both backends | `cargo test -p robsidian-core --lib vault::tests::index` |
 | An edit writes only its own rows: temporary triggers log every row write by note (`Index::log_writes`, `take_writes`), and a dump of every other note's rows is unchanged (`Index::dump`) | `index::tests::an_edit_writes_only_its_own_rows`, and in the vault and browser tests |
-| The native budgets (timing tests, run alone) | `cargo test --release -p robsidian-core --lib -- --ignored --test-threads=1 five_thousand --nocapture` |
+| The native budgets (timing tests, run alone) | `cargo test --release -p robsidian-core --lib -- --test-threads=1 five_thousand --nocapture` |
 | The web budgets in Chromium, in a dedicated worker | `scripts/test-wasm-browser.sh --release --test index_browser -- --nocapture` (a debug build checks the rows and reports the times without asserting them) |
 
 ## What P1-04b gets
@@ -308,8 +316,8 @@ numbers. It is not changed here.
 
 1. Persist the index (P2-05 natively, the web after P1-16b)? See
    [Persisted or rebuilt](#persisted-or-rebuilt-the-open-decision).
-2. P1-03's resolver replaces the stand-in. If its rules need more than the candidates
-   under one key, the trait grows a method.
+2. `[[..]]` and `[[.]]` stay unresolved in the index. If they matter, the index looks
+   them up by folder name, outside the candidates.
 3. Editor updates are indexed one by one. If P1-05a sends an update per keystroke, the
    index of a very long note (200 KB) costs about ten times the 20 KB numbers per
    keystroke; a short coalescing delay in `apply_local_update` would fix it.

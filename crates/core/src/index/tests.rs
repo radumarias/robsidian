@@ -20,7 +20,7 @@ struct Fixture {
 impl Fixture {
     fn new() -> Self {
         Self {
-            index: Index::memory(Arc::new(BasenameResolver)).unwrap(),
+            index: Index::memory(Arc::new(ObsidianResolver)).unwrap(),
             env: ManualEnv::new(7),
             ids: BTreeMap::new(),
         }
@@ -305,7 +305,7 @@ fn attachments_are_link_targets_without_text() {
 
 /// The budgets of docs/design/index.md, natively: a 5,000-note vault indexes within
 /// `NATIVE_BUILD_MS`, an edit of a 20 KB note within `NATIVE_EDIT_MS`. A timing test: run
-/// alone, optimized (`cargo test --release -p robsidian-core --lib -- --ignored
+/// alone, optimized (`cargo test --release -p robsidian-core --lib --
 /// --test-threads=1 five_thousand`).
 #[cfg(not(target_family = "wasm"))]
 #[test]
@@ -380,8 +380,9 @@ fn five_thousand_notes_index_within_the_budget() {
     assert!(edit.as_millis() <= NATIVE_EDIT_MS, "edit took {edit:?}");
 }
 
-/// The fixture vault indexes: every note, and every link that names a file in the
-/// vault resolves (P1-04b checks the rows against the fixture's expected results).
+/// The fixture vault indexes: every note and every kind of row. Each link's file is
+/// checked against `expected-links.json` in
+/// `links::tests::fixture::the_index_resolves_the_fixture_as_obsidian_does`.
 #[cfg(not(target_family = "wasm"))]
 #[test]
 fn the_fixture_vault_indexes() {

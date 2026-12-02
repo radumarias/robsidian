@@ -1,15 +1,12 @@
 //! The lookup keys of the index: names compared as Obsidian compares them, without case
 //! and in NFC.
 
-use unicode_normalization::UnicodeNormalization;
-
 use crate::api::VaultPath;
 
-/// `s` in NFC, lower-cased, in NFC again (as `VaultPath::key` folds).
+/// `s` in NFC, lower-cased, in NFC again (as `VaultPath::key` and link resolution fold).
 #[must_use]
 pub fn text_key(s: &str) -> String {
-    let folded: String = s.nfc().flat_map(char::to_lowercase).collect();
-    folded.nfc().collect()
+    crate::api::fold(s)
 }
 
 fn strip_md(key: &str) -> &str {
@@ -30,10 +27,11 @@ pub fn name_key(path: &VaultPath) -> String {
 
 /// The key a link target is looked up by: its last segment, folded as [`name_key`] folds,
 /// with a trailing `.md` removed. Every file whose [`name_key`] equals it is a candidate.
-/// An empty target (a link into the same note) has the empty key.
+/// A blank target (a link into the same note) has the empty key.
 #[must_use]
 pub fn link_key(target: &str) -> String {
     let last = target
+        .trim()
         .trim_end_matches('/')
         .rsplit('/')
         .next()

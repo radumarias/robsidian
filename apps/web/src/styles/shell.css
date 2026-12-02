@@ -902,3 +902,102 @@ input {
 .btn-danger {
   color: #d1453b;
 }
+
+/* Vault picker */
+.vault-picker {
+  display: grid;
+  place-items: start center;
+  min-height: 100vh;
+  padding: 12vh 16px 32px;
+  background: var(--bg-secondary);
+  color: var(--text);
+  font-family: var(--font-ui);
+}
+.vault-card {
+  width: min(460px, 100%);
+  padding: 20px 22px;
+  background: var(--bg-primary);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+.vault-card h1 {
+  margin: 0 0 14px;
+  font-size: 1.3em;
+}
+.vault-state h2 {
+  margin: 0 0 8px;
+  font-size: 1.05em;
+}
+.vault-list {
+  margin: 0 0 16px;
+  padding: 0;
+  list-style: none;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.vault-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+}
+.vault-row + .vault-row {
+  border-top: 1px solid var(--border);
+}
+.vault-open {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: flex-start;
+  padding: 4px 6px;
+  background: none;
+  border: none;
+  border-radius: 6px;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.vault-open:hover {
+  background: var(--bg-hover);
+}
+.vault-name {
+  font-weight: 600;
+}
+.vault-when,
+.vault-hint {
+  color: var(--text-muted);
+  font-size: 0.85em;
+}
+.vault-create label {
+  display: block;
+  margin-bottom: 6px;
+}
+.vault-create-row {
+  display: flex;
+  gap: 8px;
+}
+.vault-create-row input {
+  flex: 1;
+  min-width: 0;
+  padding: 4px 8px;
+  background: var(--bg-secondary);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font: inherit;
+}
+.vault-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.vault-problem {
+  color: #d1453b;
+}
+.vault-switch {
+  max-width: 16em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

@@ -25,7 +25,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 pub use keys::{link_key, name_key, tag_key, text_key};
-pub use resolve::{BasenameResolver, LinkResolver};
+pub use resolve::{LinkResolver, ObsidianResolver};
 
 use crate::api::{FileId, VaultPath};
 use crate::error::Result;
@@ -378,7 +378,7 @@ impl Run<'_> {
         let mut links = Vec::with_capacity(rows.links.len());
         for pending in rows.links {
             let mut link = pending.row;
-            let dst = if pending.target.is_empty() {
+            let dst = if pending.target.trim().is_empty() {
                 Some(row)
             } else {
                 self.resolve(path, &pending.target)?
@@ -477,7 +477,7 @@ impl Run<'_> {
         }
         let by_note = "SELECT link.rowid, link.note, link.target, link.dst, file.path
                        FROM link JOIN file ON file.id = link.note
-                       WHERE link.note = ?1 AND link.target != ''";
+                       WHERE link.note = ?1 AND trim(link.target) != ''";
         for note in core::mem::take(&mut self.moved) {
             if self.fresh.contains(&note) {
                 continue;

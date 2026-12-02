@@ -11,6 +11,7 @@ import { SettingsDialog } from "./SettingsDialog.tsx";
 import { Sidebar } from "./Sidebar.tsx";
 import { CommandPalette } from "./CommandPalette.tsx";
 import { QuickSwitcher } from "./QuickSwitcher.tsx";
+import { useVaultSession } from "../vault/instance.ts";
 
 registerBuiltinPanels();
 installSingleFileSource();
@@ -32,6 +33,7 @@ export function Shell() {
   const overlay = useOverlay((s) => s.open);
   const closeOverlay = useOverlay((s) => s.close);
   const theme = useShell((s) => s.settings.theme);
+  const vault = useVaultSession((s) => s.phase);
 
   // Single files do not survive a reload, so tabs restored for them would be empty.
   useEffect(() => {
@@ -59,6 +61,15 @@ export function Shell() {
       <header className="titlebar">
         <span className="app-name">Robsidian</span>
         <div className="titlebar-actions">
+          {vault.phase === "open" ? (
+            <button type="button" className="btn vault-switch" title="Switch vault" data-testid="switch-vault" onClick={() => void runCommand("vault:switch")}>
+              {vault.info.name || "Vault"}
+            </button>
+          ) : (
+            <span className="vault-switch" title="The sample vault is kept in memory: nothing is saved." data-testid="sample-vault">
+              Sample vault
+            </span>
+          )}
           <button type="button" className="btn" title={`Open file… (${formatHotkey("Mod-Shift-o")})`} data-testid="open-file" onClick={() => void runCommand("app:open-file")}>
             Open file…
           </button>

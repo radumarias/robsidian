@@ -1,30 +1,27 @@
 //! Keeping the index (`crate::index`, docs/design/index.md) in step with the vault.
 //!
 //! Every note-document commit and every view change marks the files it touched as
-//! pending ([`Model::index_pending`]). Once the index is built, the after-change step and
+//! pending (`Tracking::index_pending`). Once the index is built, the after-change step and
 //! a local edit apply the pending files at once ([`sync`]) and send `IndexUpdated`. Until
 //! then, [`build`] works through them in batches, yielding between batches, and the
 //! vault turns `Ready` after it.
 
 use std::collections::BTreeSet;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use yrs::ClientID;
 
 use super::VaultInner;
 use super::model::Model;
 use super::persist;
-use crate::api::{Event, FileId, FileKind};
-use crate::error::Result;
+use crate::api::{Event, FileId, FileKind, INDEX_UPDATED_MAX_IDS};
+use crate::error::{Error, Result};
 use crate::index::Change;
 use crate::model::client::{self, new_doc, text_of};
 use crate::model::view::View;
 
 /// Notes per build batch: one lock hold, one state read and one index transaction each.
 pub(crate) const BATCH: usize = 200;
-
-/// The most ids an `IndexUpdated` names; above it the event says `all`.
-pub(crate) const EVENT_IDS: usize = 256;
 
 /// Marks the files whose path changed between `old` and the model's view, appeared or
 /// went.
@@ -36,7 +33,7 @@ pub(crate) fn view_changed(m: &mut Model, old: &View) {
         .map(|(id, _)| *id)
         .collect();
     ids.extend(old.files.keys().filter(|id| !new.contains_key(id)));
-    m.index_pending.extend(ids);
+    m.track.index_pending.extend(ids);
 }
 
 /// Whether `id` is a note held as text here.
@@ -117,20 +114,20 @@ async fn apply(
     .await;
     if result.is_err() {
         // Nothing was applied: they stay pending for the next change.
-        m.index_pending.extend(ids);
+        m.track.index_pending.extend(ids);
     }
     result
 }
 
 /// Applies every pending file once the index is built, and tells subscribers.
 pub(crate) async fn sync(cx: &Arc<VaultInner>, m: &mut Model) -> Result<()> {
-    if !m.index_built || m.index_pending.is_empty() {
+    if !m.track.index_built || m.track.index_pending.is_empty() {
         return Ok(());
     }
-    let ids = core::mem::take(&mut m.index_pending);
+    let ids = core::mem::take(&mut m.track.index_pending);
     let changed = apply(cx, m, ids).await?;
     if !changed.is_empty() {
-        let all = changed.len() > EVENT_IDS;
+        let all = changed.len() > INDEX_UPDATED_MAX_IDS;
         cx.emit(&Event::IndexUpdated {
             ids: if all {
                 Vec::new()
@@ -145,11 +142,19 @@ pub(crate) async fn sync(cx: &Arc<VaultInner>, m: &mut Model) -> Result<()> {
 
 /// The first build, after the scan: every visible file's path in one transaction, so
 /// links resolve against the whole vault from the first note on; then the pending files
-/// in batches, with a yield between batches. A failed batch is warned about and the
-/// build goes on; its files stay pending.
-pub(crate) async fn build(cx: &Arc<VaultInner>) -> Result<()> {
+/// in batches, with a yield between batches. Like the scan it holds the vault weakly
+/// between batches, so dropping every handle or closing stops it (`Error::Closed`). A
+/// failed batch is warned about and the build goes on; its files stay pending and are
+/// tried once more at the end.
+pub(crate) async fn build_weak(weak: &Weak<VaultInner>) -> Result<()> {
+    let upgrade = || -> Result<Arc<VaultInner>> {
+        let cx = weak.upgrade().ok_or(Error::Closed)?;
+        cx.check_open()?;
+        Ok(cx)
+    };
     {
-        let mut m = cx.model.lock().await;
+        let cx = upgrade()?;
+        let mut m = cx.lock_model().await;
         let paths: Vec<Change> = m
             .vault
             .view
@@ -162,16 +167,18 @@ pub(crate) async fn build(cx: &Arc<VaultInner>) -> Result<()> {
             })
             .collect();
         let ids: Vec<FileId> = m.vault.view.files.keys().copied().collect();
-        m.index_pending.extend(ids);
+        m.track.index_pending.extend(ids);
         let index = cx.index.clone();
         crate::env::blocking(cx.env(), move || index.apply(paths)).await??;
+        cx.env().yield_now().await;
     }
-    cx.env().yield_now().await;
     let mut failed = BTreeSet::new();
     loop {
+        let cx = upgrade()?;
         {
-            let mut m = cx.model.lock().await;
+            let mut m = cx.lock_model().await;
             let batch: BTreeSet<FileId> = m
+                .track
                 .index_pending
                 .iter()
                 .filter(|id| !failed.contains(*id))
@@ -179,13 +186,13 @@ pub(crate) async fn build(cx: &Arc<VaultInner>) -> Result<()> {
                 .copied()
                 .collect();
             if batch.is_empty() {
-                m.index_built = true;
-                return sync(cx, &mut m).await;
+                m.track.index_built = true;
+                return sync(&cx, &mut m).await;
             }
             for id in &batch {
-                m.index_pending.remove(id);
+                m.track.index_pending.remove(id);
             }
-            if let Err(error) = apply(cx, &mut m, batch.clone()).await {
+            if let Err(error) = apply(&cx, &mut m, batch.clone()).await {
                 cx.warn(&error);
                 failed.extend(batch);
             }

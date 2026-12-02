@@ -33,7 +33,20 @@ impl StateStore {
     /// When SQLite cannot open or set up the database.
     pub fn memory(env: Arc<dyn Env>) -> Result<StateStore> {
         Ok(Self {
-            db: Arc::new(open_memory(env, false)?),
+            db: Arc::new(open_memory(env, false, None)?),
+        })
+    }
+
+    /// SQLite in memory for the vault `vault_id` (feature `test-util`): a test host that
+    /// keeps registered vaults in memory.
+    ///
+    /// # Errors
+    ///
+    /// When SQLite cannot open or set up the database.
+    #[cfg(any(test, feature = "test-util"))]
+    pub fn memory_for(vault_id: VaultId, env: Arc<dyn Env>) -> Result<StateStore> {
+        Ok(Self {
+            db: Arc::new(open_memory(env, false, Some(vault_id))?),
         })
     }
 
@@ -106,7 +119,18 @@ impl StateStore {
     /// `test-util`).
     #[cfg(any(test, feature = "test-util"))]
     pub fn fail_writes(&self, n: usize) {
-        super::db::lock(&self.db.faults).fail_writes = n;
+        let mut faults = super::db::lock(&self.db.faults);
+        faults.skip_writes = 0;
+        faults.fail_writes = n;
+    }
+
+    /// After `skip` more write transactions succeed, the next `n` fail with `Io` and
+    /// change nothing (feature `test-util`): a failure part way through a flow.
+    #[cfg(any(test, feature = "test-util"))]
+    pub fn fail_writes_after(&self, skip: usize, n: usize) {
+        let mut faults = super::db::lock(&self.db.faults);
+        faults.skip_writes = skip;
+        faults.fail_writes = n;
     }
 
     /// Drops every fault: the restart after a crash (feature `test-util`).
@@ -164,7 +188,7 @@ impl SqliteVault {
         )
     )]
     pub fn memory(env: Arc<dyn Env>) -> Result<SqliteVault> {
-        Ok(Self::from_db(Arc::new(open_memory(env, true)?)))
+        Ok(Self::from_db(Arc::new(open_memory(env, true, None)?)))
     }
 
     /// Both in the file `vault.sqlite3` in `dir`, locked by the sibling `vault.lock`.
@@ -238,9 +262,13 @@ impl fmt::Debug for SqliteVault {
     }
 }
 
-fn open_memory(env: Arc<dyn Env>, colocated: bool) -> core::result::Result<Db, StorageError> {
+fn open_memory(
+    env: Arc<dyn Env>,
+    colocated: bool,
+    want: Option<VaultId>,
+) -> core::result::Result<Db, StorageError> {
     let conn = Connection::open_in_memory()?;
-    let opened = db::init(conn, Flavour::Memory, &*env, None)?;
+    let opened = db::init(conn, Flavour::Memory, &*env, want)?;
     Ok(Db::new(env, Flavour::Memory, opened, None, colocated))
 }
 

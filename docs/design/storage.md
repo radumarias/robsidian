@@ -223,9 +223,9 @@ pub(crate) enum FileOp {
    the new text. This is the only commit that must be durable before step 2.
 2. **Change the file** through `Storage`. Keep the returned `FileStat`.
 3. **Record the result:** the path map, the file's `{ hash, version, identity }`, and the
-   op-log entry removed (the in-memory index follows in the after-change step). This does not need its own durable commit:
-   it is folded into the next state transaction or a lazy flush, because recovery can
-   redo it from the file alone. It takes effect in memory as soon as step 2 returns;
+   op-log entry removed (the in-memory index follows in the after-change step). This does
+   not need its own durable commit: it is folded into the next state transaction or a
+   lazy flush, because recovery can redo it from the file alone. It takes effect in memory as soon as step 2 returns;
    only its commit may be lazy (P1-02b commits it at once).
 
 Hashes are computed by the core over the bytes, never by storage: SHA-256, for notes and
@@ -240,7 +240,11 @@ any rename. That prefix belongs to the core; backends never create, remove or re
 commit that holds it. A crash can then lose only what never left.
 
 Recovery runs at open, before the scan, for each op-log entry left over. "Content" means
-the bytes now at the path, hashed.
+the bytes now at the path, hashed. The same recovery runs in session for an entry whose
+step 3 commit failed after step 2 succeeded, before anything else touches the path
+(document-model-impl-plan.md, "Diff review"). For an attachment, step 3 also holds the
+entry's new `blob`; a new attachment's entry commits with step 1, and when its file never
+arrived the entry is deleted.
 
 `Write`:
 
@@ -1231,8 +1235,8 @@ The lock, channel and pool names are the core API's, unchanged.
 
 1. **Exact names in the browser.** This note stores names exactly and refuses new
    collisions everywhere, as the advisor recommended. The owner confirms.
-2. **The state schema.** Path map, op-log columns, documents and index tables are
-   P1-02a's and P1-04a's; this note fixes the `FileOp` operations, their recovery rules,
+2. **The state schema.** Path map, op-log columns and documents are P1-02a's and
+   P1-02b's (the index is not in state: P1-04a); this note fixes the `FileOp` operations, their recovery rules,
    and the `fs_` tables. Version 2 (P1-02b) is in
    [the implementation plan](document-model-impl-plan.md#persistence).
 3. **Power loss in the browser.** P0-S1 killed processes but did not cut power. Nothing
@@ -1271,6 +1275,7 @@ or was silent. Each change is applied above.
 Not done in P1-01b, and still open: Firefox and WebKit runs (open question 4), the list of
 browsers without sync access handles in private windows (open question 5), the web
 registry in IndexedDB, and the Web Lock and channels of the opening sequence (worker side).
+P1-01c built the registry and the Web Lock; the channels are still open.
 
 ## Changes made by P1-02b
 
@@ -1288,13 +1293,27 @@ asks of this note, and changed these points. Each is applied above.
 | 7 | No temporary names but the backends' | `.robsidian-move-` is the core's; backends never touch it | A swap of two paths needs one; it must not collide with a backend's `.rbs-` files |
 | 8 | `RemoveDir` in `FileOp` | Not written by P1-02b: `delete_folder` deletes each entry as a single delete (each its own `Rename` to the trash or `Remove`), then removes each folder that is empty, so a file the core does not know about stays with its folder. The `files` column is created for a later row | The same guarantee with the operations already tested |
 
+## Changes made by P1-01c
+
+P1-01c wired the web registry and the opening sequence through the worker
+([worker-protocol.md](worker-protocol.md#what-p1-01c-wired)). Changes to this note:
+
+| # | Was | Now | Why |
+|---|---|---|---|
+| 1 | `CreateVault`: add the `creating` row, then take the vault lock; the creating tab is the leader | Take the lock, add the row, make the database, release, mark `ready`; the client then sends `OpenVault` | A listing between the row and the lock would take the row for a crash's leftover and delete it; one open path for every vault |
+| 2 | Step 1, ask for the Web Lock | `OpenVault` waits for it up to 2 s and then answers `busy`/`vaultInUse` | A reloaded tab's old worker may hold it for a moment; followers are not built yet |
+| 3 | The registry steps in the worker, unspecified between Rust and TypeScript | IndexedDB and the Web Locks in the worker glue (`apps/web/src/core/vaultHost.ts`); the steps in the core's dispatcher through `protocol::Host` | Browser APIs stay in the glue; the steps are tested natively |
+| 4 | "At start, a tab ... finishes the delete" | Done by every `ListVaults` | The picker lists vaults at start |
+
+Not done: the memory-vault fallback when sync access handles are missing (the UI shows the
+error), `navigator.storage.estimate()` in settings, and the background `quick_check`.
+
 ## Changes made by P1-04a
 
 | # | Was | Now | Why |
 |---|---|---|---|
 | 1 | The index lives in the `StateStore` and its rows commit with the note on the web (`index::update` in the colocated write) | An in-memory database of its own, rebuilt at open and kept current after every change; nothing of the index is in state | Derived data needs no durability; edits stay off the OPFS commit path ([index.md](index.md), "Where the index lives") |
 | 2 | P1-04a appends state schema version 3 | No version 3: `SCHEMA_VERSION` stays 2 | The index is not in state |
-| 3 | | Finding: on OPFS a statement outside an explicit transaction costs about 1 ms; the scan's per-file `stat` of an unchanged 5,000-note vault takes 4.8 to 9.6 s | Measured by P1-04a's browser test; for P1-15a and P1-16b ([index.md](index.md), "A finding") |
 
 ## Advisor review
 

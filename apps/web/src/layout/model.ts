@@ -49,7 +49,8 @@ export type LayoutAction =
   | { type: "closeTab"; paneId: string; tabId: string }
   | { type: "activateTab"; paneId: string; tabId: string }
   | { type: "focusPane"; paneId: string }
-  | { type: "splitPane"; paneId: string; direction: SplitDirection; moveActiveTab?: boolean }
+  /** `copyActiveTab` opens the active note in the new pane too: one note in two editors. */
+  | { type: "splitPane"; paneId: string; direction: SplitDirection; moveActiveTab?: boolean; copyActiveTab?: boolean }
   | { type: "closePane"; paneId: string }
   | { type: "resize"; splitId: string; index: number; delta: number }
   /** A file or folder moved: tabs for `from` (or inside it) follow it to `to`, and take the new title. */
@@ -172,6 +173,9 @@ export function layoutReducer(state: LayoutState, action: LayoutAction): LayoutS
         };
         source.activeTabId = source.tabs[0]?.id ?? null;
         fresh = { ...fresh, tabs: [active], activeTabId: active.id };
+      } else if (action.copyActiveTab && active) {
+        const copy: Tab = { ...active, id: `tab-${nextId++}` };
+        fresh = { ...fresh, tabs: [copy], activeTabId: copy.id };
       }
       const splitId = `split-${nextId++}`;
       const replace = (): LayoutNode => ({

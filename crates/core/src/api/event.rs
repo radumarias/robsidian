@@ -96,7 +96,7 @@ pub enum Event {
         /// The id to use from now on.
         new: FileId,
     },
-    /// The index changed for these files.
+    /// The index changed for these files: their own rows, or their backlinks (P1-04a).
     IndexUpdated {
         /// At most [`INDEX_UPDATED_MAX_IDS`] ids; empty when `all` is true.
         ids: Vec<FileId>,

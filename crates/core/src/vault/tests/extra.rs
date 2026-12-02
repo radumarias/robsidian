@@ -103,20 +103,34 @@ fn first_text_on_received_update() {
 
 #[test]
 fn first_text_on_twin_merge() {
-    let env = env(105);
-    let a = Device::new(&env, Backend::Memory);
-    let b = Device::new(&env, Backend::Memory);
-    let da = note(&a, "d.md", "T\n");
-    let db = note(&b, "d.md", "T\n");
-    b.append(db, "b\n");
-    b.settle();
-    // A's note is at its genesis until B's edits are merged into it (or into B's).
-    send(&b, &a, false);
-    let keeper = a.run(async { a.vault.inner().model.lock().await.vault.view.resolve(db) });
-    let keeper = if keeper == db { db } else { da };
-    assert_eq!(a.text(keeper), "T\nb\n");
-    if keeper == da {
-        assert_eq!(a.first_text(da).as_deref(), Some("T\n"));
+    // The keeper is the entry with the lower rev: a folder made first raises the other
+    // device's, so each case is fixed.
+    for a_keeps in [true, false] {
+        let env = env(105);
+        let a = Device::new(&env, Backend::Memory);
+        let b = Device::new(&env, Backend::Memory);
+        let loser_side = if a_keeps { &b } else { &a };
+        loser_side
+            .run(loser_side.vault.create_folder(Device::path("Other")))
+            .unwrap();
+        let da = note(&a, "d.md", "T\n");
+        let db = note(&b, "d.md", "T\n");
+        b.append(db, "b\n");
+        b.settle();
+        // A's note is at its genesis until B's edits are merged into it (or into B's).
+        send(&b, &a, false);
+        let keeper = a.run(async { a.vault.inner().model.lock().await.vault.view.resolve(da) });
+        assert_eq!(keeper, if a_keeps { da } else { db });
+        assert_eq!(a.doc_text(keeper), "T\nb\n");
+        assert_eq!(a.text(keeper), "T\nb\n");
+        if a_keeps {
+            // B's edit took A's own note from its genesis: A's first text.
+            assert_eq!(a.first_text(da).as_deref(), Some("T\n"));
+        } else {
+            // B's note came to A already edited: it never held its genesis on A.
+            assert_eq!(a.first_text(db), None);
+            assert_eq!(a.first_text(da), None);
+        }
     }
 }
 
@@ -135,6 +149,8 @@ fn first_text_on_recovery() {
     assert_eq!(b.file("a.md").as_deref(), Some("a\n"));
     b.write_outside("a.md", b"a\nc\n");
     b.restart();
+    // The recovery merged the file: the model holds it before any read merges again.
+    assert_eq!(b.doc_text(id), "a\nc\n");
     assert_eq!(b.text(id), "a\nc\n");
     assert_eq!(b.first_text(id).as_deref(), Some("a\n"));
 }
@@ -283,20 +299,21 @@ fn move_onto_an_untracked_file_imports_it() {
 // device restarts and settles, and the result is the uncrashed run's.
 
 /// What a device ends with: the view and every file.
-fn outcome(d: &Device) -> Outcome {
+pub(super) fn outcome(d: &Device) -> Outcome {
     (d.view(), d.tree())
 }
 
 /// Runs `op` on a fresh setup with a crash after `n` changing calls of the device, then
 /// restarts it. A call that failed before it took effect is made again, as the user
 /// would. Returns whether the crash point was reached.
-fn crash_run<S>(
+fn crash_run<S, O: PartialEq>(
     setup: &impl Fn() -> S,
     device: &impl Fn(&mut S) -> &mut Device,
     op: &impl Fn(&S),
     after: &impl Fn(&S),
+    look: &impl Fn(&Device) -> O,
     n: Option<usize>,
-    before: Option<&Outcome>,
+    before: Option<&O>,
 ) -> (S, bool) {
     let mut s = setup();
     if let Some(n) = n {
@@ -306,7 +323,7 @@ fn crash_run<S>(
     let crashed = device(&mut s).crash.crashed();
     restarted(&mut s, device, after);
     // A crash before the op took effect: the user does it again.
-    if before.is_some_and(|b| outcome(device(&mut s)) == *b) {
+    if before.is_some_and(|b| look(device(&mut s)) == *b) {
         op(&s);
         restarted(&mut s, device, after);
     }
@@ -323,7 +340,7 @@ fn restarted<S>(s: &mut S, device: &impl Fn(&mut S) -> &mut Device, after: &impl
     after(s);
 }
 
-type Outcome = (BTreeMap<FileId, String>, BTreeMap<String, Vec<u8>>);
+pub(super) type Outcome = (BTreeMap<FileId, String>, BTreeMap<String, Vec<u8>>);
 
 fn crash_sweep<S>(
     setup: impl Fn() -> S,
@@ -332,26 +349,40 @@ fn crash_sweep<S>(
     after: impl Fn(&S),
     markers: &[&str],
 ) {
+    crash_sweep_by(setup, device, op, after, markers, outcome);
+}
+
+/// The sweep, comparing what `look` sees of the device after each crash with what it
+/// sees after the run with no crash. Each marker shows at most once in every note, in
+/// the model's text and in the text a read gives.
+pub(super) fn crash_sweep_by<S, O: PartialEq + core::fmt::Debug>(
+    setup: impl Fn() -> S,
+    device: impl Fn(&mut S) -> &mut Device,
+    op: impl Fn(&S),
+    after: impl Fn(&S),
+    markers: &[&str],
+    look: impl Fn(&Device) -> O,
+) {
     let mut start = setup();
     device(&mut start).settle();
-    let before = outcome(device(&mut start));
-    let (mut reference, _) = crash_run(&setup, &device, &op, &after, None, None);
-    let want = outcome(device(&mut reference));
+    let before = look(device(&mut start));
+    let (mut reference, _) = crash_run(&setup, &device, &op, &after, &look, None, None);
+    let want = look(device(&mut reference));
     for n in 0..200 {
-        let (mut s, crashed) = crash_run(&setup, &device, &op, &after, Some(n), Some(&before));
+        let (mut s, crashed) =
+            crash_run(&setup, &device, &op, &after, &look, Some(n), Some(&before));
         let d = device(&mut s);
-        let got = outcome(d);
-        assert_eq!(got.0, want.0, "the view after a crash at {n}");
-        assert_eq!(got.1, want.1, "the files after a crash at {n}");
+        assert_eq!(look(d), want, "after a crash at {n}");
         assert_eq!(d.op_rows(), 0, "op-log rows left after a crash at {n}");
-        for (id, path) in &got.0 {
+        for (id, path) in &d.view() {
             if path.to_ascii_lowercase().ends_with(".md") {
-                let text = d.text(*id);
-                for marker in markers {
-                    assert!(
-                        text.matches(marker).count() <= 1,
-                        "{marker} twice at {n}: {text:?}"
-                    );
+                for text in [d.doc_text(*id), d.text(*id)] {
+                    for marker in markers {
+                        assert!(
+                            text.matches(marker).count() <= 1,
+                            "{marker} twice at {n}: {text:?}"
+                        );
+                    }
                 }
             }
         }
@@ -557,7 +588,7 @@ fn out_of_order_note_updates_survive_a_restart() {
     let updates: Vec<Vec<u8>> = core::iter::from_fn(|| listener.try_recv().ok())
         .filter_map(|s| match s {
             NoteSignal::Update { update, .. } => Some(update),
-            NoteSignal::Reloaded { .. } => None,
+            NoteSignal::Reloaded { .. } | NoteSignal::Retarget => None,
         })
         .collect();
     assert_eq!(updates.len(), 3);

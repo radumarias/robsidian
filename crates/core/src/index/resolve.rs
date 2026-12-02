@@ -1,12 +1,13 @@
 //! Link resolution as the index sees it: the index finds the candidates, a
 //! [`LinkResolver`] picks one.
 //!
-//! P1-03 owns Obsidian's resolution rules. Until it lands, [`BasenameResolver`] stands in:
-//! it matches by file name, then by the path written in the link.
+//! The vault's resolver is [`ObsidianResolver`], P1-03's rules
+//! ([`LinkIndex`](crate::links::LinkIndex), docs/design/link-resolution.md) run over the
+//! candidates.
 
-use super::keys::text_key;
 use crate::api::VaultPath;
 use crate::env::{MaybeSend, MaybeSync};
+use crate::links::LinkIndex;
 
 /// Picks the file a link points to.
 ///
@@ -17,51 +18,26 @@ use crate::env::{MaybeSend, MaybeSync};
 pub trait LinkResolver: MaybeSend + MaybeSync + 'static {
     /// The index into `candidates` of the file `target` points to from the note at
     /// `from`, or `None` for an unresolved link. `target` is the link's path part as
-    /// written, never empty. `candidates` is sorted by path and never empty.
+    /// written, never blank. `candidates` is sorted by path and never empty.
     fn resolve(&self, from: &VaultPath, target: &str, candidates: &[&VaultPath]) -> Option<usize>;
 }
 
-/// The stand-in until P1-03's rules: a target with a folder part matches a file whose
-/// path ends with it; a bare name prefers a file in the linking note's folder, then the
-/// shortest path, then the first path in order.
+/// Obsidian's rules, as P1-03 wrote them in [`LinkIndex`].
+///
+/// Every file `LinkIndex::resolve` can return for a target has the target's last segment
+/// as its file name, `.md` added or not, so it is among the candidates under the target's
+/// key; running the rules over the candidates alone gives the same answer as over the
+/// whole vault. The one exception is a target whose last segment is `.` or `..` (`[[..]]`),
+/// which names a folder's note through the folder's name; such a link stays unresolved
+/// in the index.
 #[derive(Clone, Copy, Debug, Default)]
-pub struct BasenameResolver;
+pub struct ObsidianResolver;
 
-/// `path` folded for comparison, a note's `.md` removed.
-fn folded(path: &VaultPath) -> String {
-    let key = text_key(path.as_str());
-    if path.is_note() {
-        key[..key.len() - 3].to_owned()
-    } else {
-        key
-    }
-}
-
-impl LinkResolver for BasenameResolver {
+impl LinkResolver for ObsidianResolver {
     fn resolve(&self, from: &VaultPath, target: &str, candidates: &[&VaultPath]) -> Option<usize> {
-        let target = target.trim_start_matches("./").trim_start_matches('/');
-        if candidates.len() == 1 && !target.contains('/') {
-            // The key matched and there is no folder part to check.
-            return Some(0);
-        }
-        let want = text_key(target);
-        let want = want.strip_suffix(".md").unwrap_or(&want);
-        if want.contains('/') {
-            let suffix = format!("/{want}");
-            return candidates.iter().position(|c| {
-                let f = folded(c);
-                f == want || f.ends_with(&suffix)
-            });
-        }
-        let here = from.parent();
-        if let Some(i) = candidates.iter().position(|c| c.parent() == here) {
-            return Some(i);
-        }
-        candidates
-            .iter()
-            .enumerate()
-            .min_by_key(|(_, c)| c.as_str().matches('/').count())
-            .map(|(i, _)| i)
+        let index = LinkIndex::new(candidates.iter().copied());
+        let found = index.resolve(from, target)?;
+        candidates.iter().position(|c| *c == found)
     }
 }
 
@@ -74,18 +50,28 @@ mod tests {
     }
 
     #[test]
-    fn basename_resolver_prefers_the_folder_then_the_shortest_path() {
-        let r = BasenameResolver;
+    fn the_obsidian_rules_pick_among_the_candidates() {
+        let r = ObsidianResolver;
         let a = p("A/Note.md");
         let b = p("B/C/Note.md");
         let root = p("Note.md");
         let from_b = p("B/C/Other.md");
         let from_x = p("X/Other.md");
+        // The note's own folder, then the vault root, then the shortest path.
         assert_eq!(r.resolve(&from_b, "Note", &[&a, &b, &root]), Some(1));
         assert_eq!(r.resolve(&from_x, "note", &[&a, &b, &root]), Some(2));
         assert_eq!(r.resolve(&from_x, "note", &[&a, &b]), Some(0));
+        // A folder part matches the end of a path.
         assert_eq!(r.resolve(&from_x, "C/Note", &[&a, &b, &root]), Some(1));
         assert_eq!(r.resolve(&from_x, "B/C/Note.md", &[&a, &b]), Some(1));
         assert_eq!(r.resolve(&from_x, "D/Note", &[&a, &b]), None);
+        // Relative and rooted paths match exactly.
+        assert_eq!(r.resolve(&from_b, "../../A/Note", &[&a, &b]), Some(0));
+        assert_eq!(r.resolve(&from_b, "/Note", &[&a, &b, &root]), Some(2));
+        // `x.md` names a note, not an attachment called `x`.
+        let bare = p("x");
+        let note = p("x.md");
+        assert_eq!(r.resolve(&from_x, "x.md", &[&bare]), None);
+        assert_eq!(r.resolve(&from_x, "x.md", &[&bare, &note]), Some(1));
     }
 }

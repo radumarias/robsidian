@@ -22,7 +22,9 @@ use crate::model::view::{self, LocalFacts, View};
 const PASSES: usize = 4;
 
 /// Computes the view from the snapshot and this device's facts, and returns the repairs
-/// that take it to its fixed point.
+/// that take it to its fixed point. A trashed or deleted note whose stored document cannot
+/// be read counts as not edited past its delete, with a `corrupt` warning once: one bad
+/// document does not keep the vault from opening.
 pub(crate) async fn compute_view(m: &mut Model) -> Result<Vec<Repair>> {
     let gone: Vec<(FileId, FileRec)> = m
         .vault
@@ -34,8 +36,12 @@ pub(crate) async fn compute_view(m: &mut Model) -> Result<Vec<Repair>> {
         .collect();
     let mut past_gone = BTreeSet::new();
     for (id, rec) in gone {
-        if super::outside::past_gone(m, id, &rec).await? {
-            past_gone.insert(id);
+        match super::outside::past_gone(m, id, &rec).await {
+            Ok(true) => {
+                past_gone.insert(id);
+            }
+            Ok(false) => {}
+            Err(error) => unreadable(m, id, error),
         }
     }
     let facts = LocalFacts {
@@ -47,18 +53,47 @@ pub(crate) async fn compute_view(m: &mut Model) -> Result<Vec<Repair>> {
     Ok(repairs)
 }
 
+/// A note whose stored document could not be loaded: warned about once, as `corrupt`.
+fn unreadable(m: &mut Model, id: FileId, error: Error) {
+    if m.track.unreadable.insert(id) {
+        m.track.warnings.push(match error {
+            Error::Corrupt { .. } => error,
+            other => Error::Corrupt {
+                code: ErrorCode::YjsUpdate,
+                target: Target::File(id),
+                source: Some(Box::new(other)),
+            },
+        });
+    }
+}
+
+/// A loaded note's state vector; `None` (with the warning) when its document cannot be
+/// read.
+async fn sv_or_warn(m: &mut Model, id: FileId) -> Option<yrs::StateVector> {
+    match m.note_sv(id).await {
+        Ok(sv) => Some(sv),
+        Err(error) => {
+            unreadable(m, id, error);
+            None
+        }
+    }
+}
+
 /// Whether this device may write `repair` now. A note merge needs both documents here,
-/// with the keeper holding all of the loser's state.
-async fn writable(m: &mut Model, repair: &Repair) -> Result<bool> {
+/// readable, with the keeper holding all of the loser's state.
+async fn writable(m: &mut Model, repair: &Repair) -> bool {
     let Repair::NoteMerge { loser, keeper } = repair else {
-        return Ok(true);
+        return true;
     };
     if !(m.stored.contains(loser) && m.stored.contains(keeper)) {
-        return Ok(false);
+        return false;
     }
-    let keeper_sv = m.note_sv(*keeper).await?;
-    let loser_sv = m.note_sv(*loser).await?;
-    Ok(covers(&keeper_sv, &loser_sv))
+    let (Some(keeper_sv), Some(loser_sv)) =
+        (sv_or_warn(m, *keeper).await, sv_or_warn(m, *loser).await)
+    else {
+        return false;
+    };
+    covers(&keeper_sv, &loser_sv)
 }
 
 /// The step itself. `origin` is the change's, for the events.
@@ -67,7 +102,9 @@ pub(crate) async fn after_change(
     m: &mut Model,
     origin: Origin,
 ) -> Result<()> {
-    let old = m.vault.view.clone();
+    // The view the last events went out for: a step that failed half way, after the view
+    // moved and before its events, has them sent now.
+    let old = m.track.emitted.clone();
     let mut repairs = Vec::new();
     for _ in 0..PASSES {
         repairs = compute_view(m).await?;
@@ -77,9 +114,17 @@ pub(crate) async fn after_change(
         }
     }
     for event in super::events::diff(m, &old, &origin) {
+        if let crate::api::Event::FileIdReplaced { old, .. } = &event {
+            // Sessions on the old id may now belong on the keeper's document.
+            m.signal(*old, &super::model::NoteSignal::Retarget);
+        }
         cx.emit(&event);
     }
     report(cx, m, &old, &repairs);
+    m.track.emitted = m.vault.view.clone();
+    for warning in core::mem::take(&mut m.track.warnings) {
+        cx.warn(&warning);
+    }
     super::indexing::view_changed(m, &old);
     if let Err(error) = super::indexing::sync(cx, m).await {
         // The index is derived: a failed update is reported, and its files stay pending.
@@ -87,7 +132,7 @@ pub(crate) async fn after_change(
     }
     let mut pending = false;
     for repair in &repairs {
-        if writable(m, repair).await? {
+        if writable(m, repair).await {
             pending = true;
             break;
         }
@@ -182,7 +227,10 @@ async fn twin_merges(m: &mut Model) -> Result<()> {
         })
         .collect();
     for (loser, keeper) in pairs {
-        let keeper_sv = m.note_sv(keeper).await?;
+        let (Some(keeper_sv), Some(_)) = (sv_or_warn(m, keeper).await, sv_or_warn(m, loser).await)
+        else {
+            continue;
+        };
         let diff = m
             .note(loser)
             .await?
@@ -228,7 +276,7 @@ pub(crate) async fn write_repairs(cx: &Arc<VaultInner>, m: &mut Model) -> Result
     let repairs = compute_view(m).await?;
     let mut write = Vec::new();
     for repair in repairs {
-        if writable(m, &repair).await? {
+        if writable(m, &repair).await {
             write.push(repair);
         }
     }

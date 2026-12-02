@@ -92,6 +92,8 @@ async fn current_envelope(
 /// Writes a note's current text to its file, through the op log, or in one transaction
 /// with its record when the files are colocated.
 pub(crate) async fn write_note(cx: &Arc<VaultInner>, m: &mut Model, id: FileId) -> Result<Written> {
+    // An earlier write whose closing commit failed is recovered first.
+    super::heal(cx, m).await;
     let record = m.files.get(&id).cloned();
     let Some(path) = target(m, id, record.as_ref()) else {
         return Ok(Written::Skipped);
@@ -291,8 +293,13 @@ pub(crate) fn pending(m: &Model) -> bool {
 }
 
 /// Writes every dirty note that can be written. A dirty note with nowhere to go (not
-/// visible and no file here) only moves its base.
+/// visible and no file here) only moves its base. A note whose flush fails is warned
+/// about once, until a flush of it succeeds.
 pub(crate) async fn flush_all(cx: &Arc<VaultInner>, m: &mut Model) -> Result<()> {
+    // A read-only vault writes nothing; the edits stay in state.
+    if cx.config.options.read_only || m.read_only {
+        return Ok(());
+    }
     let mut imported = false;
     let mut first_error = None;
     for id in m.dirty.clone() {
@@ -326,9 +333,15 @@ pub(crate) async fn flush_all(cx: &Arc<VaultInner>, m: &mut Model) -> Result<()>
             Ok(false)
         };
         match result {
-            Ok(changed) => imported |= changed,
+            Ok(changed) => {
+                imported |= changed;
+                m.track.flush_failing.remove(&id);
+            }
             Err(e) => {
-                cx.warn(&e);
+                // Once per note until a flush of it succeeds.
+                if m.track.flush_failing.insert(id) {
+                    cx.warn(&e);
+                }
                 first_error.get_or_insert(e);
             }
         }

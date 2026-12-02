@@ -25,6 +25,13 @@ impl Subscription {
         self.receiver.recv().await.ok()
     }
 
+    /// The next event if one is queued now, without waiting. The worker protocol uses it
+    /// to post the events a request caused before the request's reply.
+    #[must_use]
+    pub fn try_next(&self) -> Option<Event> {
+        self.receiver.try_recv().ok()
+    }
+
     /// Ends the subscription. Events already queued are dropped.
     pub fn close(&self) {
         self.receiver.close();

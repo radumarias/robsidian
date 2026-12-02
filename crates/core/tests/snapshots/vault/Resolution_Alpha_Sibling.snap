@@ -1,0 +1,68 @@
+---
+source: crates/core/tests/markdown_fixture.rs
+input_file: fixtures/vaults/sample/Resolution/Alpha/Sibling.md
+---
+{
+  "frontmatter": null,
+  "title": null,
+  "aliases": [],
+  "frontmatterTags": [],
+  "tags": [],
+  "links": [
+    {
+      "kind": "wiki",
+      "target": {"path": "Twin", "heading": null, "block": null},
+      "alias": null,
+      "span": {"start": 72, "end": 80, "line": 5}
+    },
+    {
+      "kind": "markdown",
+      "target": {"path": "Twin.md", "heading": null, "block": null},
+      "alias": "relative",
+      "span": {"start": 106, "end": 125, "line": 6}
+    },
+    {
+      "kind": "markdown",
+      "target": {"path": "../Index.md", "heading": null, "block": null},
+      "alias": "index",
+      "span": {"start": 136, "end": 156, "line": 7}
+    },
+    {
+      "kind": "markdown",
+      "target": {"path": "../Beta/Deep/Twin.md", "heading": null, "block": null},
+      "alias": "deep",
+      "span": {"start": 175, "end": 203, "line": 8}
+    },
+    {
+      "kind": "wiki",
+      "target": {"path": "Deep/Twin", "heading": null, "block": null},
+      "alias": null,
+      "span": {"start": 221, "end": 234, "line": 9}
+    },
+    {
+      "kind": "wiki",
+      "target": {"path": "Name with spaces", "heading": null, "block": null},
+      "alias": null,
+      "span": {"start": 285, "end": 305, "line": 11}
+    }
+  ],
+  "embeds": [
+    {
+      "kind": "wiki",
+      "target": {"path": "diagram.png", "heading": null, "block": null},
+      "alias": null,
+      "span": {"start": 258, "end": 274, "line": 10}
+    }
+  ],
+  "propertyLinks": [],
+  "headings": [
+    {
+      "level": 1,
+      "text": "Sibling",
+      "span": {"start": 0, "end": 9, "line": 1}
+    }
+  ],
+  "blockIds": [],
+  "callouts": [],
+  "tasks": []
+}

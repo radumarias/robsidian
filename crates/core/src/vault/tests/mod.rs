@@ -11,6 +11,8 @@ mod extra;
 mod index;
 mod outside;
 mod path_map;
+mod review;
+mod sessions;
 
 use std::sync::Arc;
 

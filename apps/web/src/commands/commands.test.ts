@@ -16,6 +16,8 @@ import { useOverlay } from "./overlay.ts";
 import { allCommands, isAvailable, recentCommandIds, registerCommand, runCommand, setRecentStorage, type Command } from "./registry.ts";
 import { searchCommands } from "./search.ts";
 import { createMemoryStorage } from "../storage/storage.ts";
+import type { VaultInfo } from "../core/protocol.gen.ts";
+import { vaultSession } from "../vault/instance.ts";
 
 const key = (init: KeyboardEventInit & { key: string }) => new KeyboardEvent("keydown", init);
 
@@ -134,6 +136,8 @@ describe("every command is reachable from the palette", () => {
   /** Make a command's `when` true where the situation above is not enough. */
   const moreTabs = () => useShell.getState().dispatch({ type: "openTab", path: singlePath(), title: "Second" });
   const prepare: Record<string, () => void> = {
+    // Closing goes back to the picker; with no worker in jsdom the core requests just fail.
+    "vault:switch": () => vaultSession.use.setState({ phase: { phase: "open", info: { name: "V" } as VaultInfo } }),
     "app:next-tab": moreTabs,
     "app:previous-tab": moreTabs,
     "app:unbookmark-note": () => {

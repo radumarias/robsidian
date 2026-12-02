@@ -19,7 +19,7 @@ use std::time::Duration;
 use robsidian_core::api::{Event, FileId, Timestamp, VaultId, VaultPath, VaultState};
 use robsidian_core::env::{BlockingTask, BoxFuture, Env};
 use robsidian_core::index::synthetic::{SyntheticVault, synthetic_vault};
-use robsidian_core::index::{BasenameResolver, Change, Index};
+use robsidian_core::index::{Change, Index, ObsidianResolver};
 use robsidian_core::storage::{BatchOp, SqliteVault, Storage, WriteCondition};
 use robsidian_core::{Vault, VaultConfig};
 use wasm_bindgen::prelude::*;
@@ -113,7 +113,7 @@ fn env() -> Arc<dyn Env> {
 fn five_thousand_notes_index_within_the_budget() {
     let env = env();
     let vault = synthetic_vault(5_000, 42);
-    let index = Index::memory(Arc::new(BasenameResolver)).unwrap();
+    let index = Index::memory(Arc::new(ObsidianResolver)).unwrap();
     let mut ids: BTreeMap<VaultPath, FileId> = BTreeMap::new();
     let mut id = |p: &VaultPath| {
         *ids.entry(p.clone())

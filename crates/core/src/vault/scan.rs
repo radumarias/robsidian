@@ -8,7 +8,7 @@
 //! batch, through [`merge_with_fetch`], which never awaits the fetch under the lock.
 
 use std::collections::BTreeSet;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use super::VaultInner;
 use super::model::{DiskRecord, Model};
@@ -31,65 +31,78 @@ pub(crate) const MASS_DELETE_FILES: usize = 50;
 /// ... and more than this share of the tracked files (in percent) are held, not trashed.
 pub(crate) const MASS_DELETE_PERCENT: usize = 20;
 
-/// The paths an op-log row left in state is changing.
+/// When every tracked file of more than this many is gone, they are held too.
+pub(crate) const MASS_DELETE_FEW: usize = 3;
+
+/// The paths an op-log row left in state is changing (only `op_log` is read).
 async fn in_flight(m: &Model) -> Result<BTreeSet<VaultPath>> {
-    let ops = m
-        .state
-        .read(|conn| persist::load(conn).map(|l| l.ops))
-        .await?;
+    let ops = m.state.read(persist::load_ops).await?;
     Ok(ops
         .iter()
         .flat_map(|(_, op): &(i64, FileOp)| op.paths().into_iter().cloned())
         .collect())
 }
 
+/// The entry whose disk record is at `path`, by key when storage ignores case.
 fn tracked(m: &Model, path: &VaultPath) -> Option<FileId> {
-    m.files
-        .iter()
-        .find(|(_, r)| r.path.as_ref() == Some(path))
-        .map(|(id, _)| *id)
+    m.record_at(path)
 }
 
 /// The whole scan.
 pub(crate) async fn scan(cx: &Arc<VaultInner>) -> Result<()> {
-    {
-        let m = cx.model.lock().await;
-        if cx.config.options.read_only || m.read_only {
-            return Ok(());
+    scan_weak(&Arc::downgrade(cx)).await
+}
+
+/// The scan, holding the vault only for each step: a vault that is closing or dropped
+/// stops it (`Closed`) between steps.
+pub(crate) async fn scan_weak(weak: &Weak<VaultInner>) -> Result<()> {
+    let upgrade = || -> Result<Arc<VaultInner>> {
+        let cx = weak.upgrade().ok_or(Error::Closed)?;
+        cx.check_open()?;
+        Ok(cx)
+    };
+    let (files, listed, listed_dirs) = {
+        let cx = upgrade()?;
+        {
+            let m = cx.model.lock().await;
+            if cx.config.options.read_only || m.read_only {
+                return Ok(());
+            }
         }
-    }
-    let entries = cx.files().list(None, true).await?;
-    let mut dirs = Vec::new();
-    let mut files = Vec::new();
-    for entry in entries {
-        if entry.path.is_hidden() {
-            continue;
+        let entries = cx.files().list(None, true).await?;
+        let mut dirs = Vec::new();
+        let mut files = Vec::new();
+        for entry in entries {
+            if entry.path.is_hidden() {
+                continue;
+            }
+            match entry.stat.kind {
+                EntryKind::Dir => dirs.push(entry.path),
+                _ => files.push(entry.path),
+            }
         }
-        match entry.stat.kind {
-            EntryKind::Dir => dirs.push(entry.path),
-            _ => files.push(entry.path),
-        }
-    }
-    dirs.sort_by_key(|p| p.as_str().matches('/').count());
-    files.sort();
-    let listed: BTreeSet<VaultPath> = files.iter().cloned().collect();
-    let listed_dirs: BTreeSet<VaultPath> = dirs.iter().cloned().collect();
-    let total = u32::try_from(files.len()).unwrap_or(u32::MAX);
-    {
-        let mut m = cx.model.lock().await;
+        dirs.sort_by_key(|p| p.as_str().matches('/').count());
+        files.sort();
+        let listed: BTreeSet<VaultPath> = files.iter().cloned().collect();
+        let listed_dirs: BTreeSet<VaultPath> = dirs.iter().cloned().collect();
+        let mut m = cx.lock_model().await;
+        let known: BTreeSet<String> = m.folders.values().map(|p| m.path_key(p)).collect();
         let new: Vec<VaultPath> = dirs
             .into_iter()
-            .filter(|d| !m.folders.values().any(|p| p == d))
+            .filter(|d| !known.contains(&m.path_key(d)))
             .collect();
         if !new.is_empty() {
-            import_paths(cx, &mut m, new).await?;
-            super::after::after_change(cx, &mut m, Origin::Disk).await?;
+            import_paths(&cx, &mut m, new).await?;
+            super::after::after_change(&cx, &mut m, Origin::Disk).await?;
         }
-    }
+        (files, listed, listed_dirs)
+    };
+    let total = u32::try_from(files.len()).unwrap_or(u32::MAX);
     let mut done = 0u32;
     for batch in files.chunks(BATCH) {
+        let cx = upgrade()?;
         let fetch = {
-            let mut m = cx.model.lock().await;
+            let mut m = cx.lock_model().await;
             let busy = in_flight(&m).await?;
             let mut new = Vec::new();
             let mut fetch = Vec::new();
@@ -97,7 +110,7 @@ pub(crate) async fn scan(cx: &Arc<VaultInner>) -> Result<()> {
                 if busy.contains(path) {
                     continue;
                 }
-                match look_at(cx, &mut m, path).await {
+                match look_at(&cx, &mut m, path).await {
                     Ok(Found::New) => new.push(path.clone()),
                     Ok(Found::NeedFetch(id)) => fetch.push(id),
                     Ok(Found::Done) => {}
@@ -105,22 +118,26 @@ pub(crate) async fn scan(cx: &Arc<VaultInner>) -> Result<()> {
                 }
             }
             if !new.is_empty() {
-                import_paths(cx, &mut m, new).await?;
+                import_paths(&cx, &mut m, new).await?;
             }
-            super::after::after_change(cx, &mut m, Origin::Disk).await?;
+            super::after::after_change(&cx, &mut m, Origin::Disk).await?;
             fetch
         };
         for id in fetch {
-            if let Err(error) = merge_with_fetch(cx, id, Source::Disk).await {
+            if let Err(error) = merge_with_fetch(&cx, id, Source::Disk).await {
                 cx.warn(&error);
             }
         }
         done = done.saturating_add(u32::try_from(batch.len()).unwrap_or(u32::MAX));
         cx.emit(&Event::ScanProgress { done, total });
-        cx.env().yield_now().await;
+        let env = Arc::clone(&cx.config.env);
+        drop(cx);
+        env.yield_now().await;
     }
-    let mut m = cx.model.lock().await;
-    vanished(cx, &mut m, &listed, &listed_dirs).await
+    let cx = upgrade()?;
+    let mut m = cx.lock_model().await;
+    let empty = listed.is_empty() && listed_dirs.is_empty();
+    vanished(&cx, &mut m, &listed, &listed_dirs, empty).await
 }
 
 enum Found {
@@ -138,6 +155,9 @@ async fn look_at(cx: &Arc<VaultInner>, m: &mut Model, path: &VaultPath) -> Resul
         return Ok(Found::Done);
     }
     if let Some(id) = tracked(m, path) {
+        if m.files.get(&id).and_then(|r| r.path.as_ref()) != Some(path) {
+            respell(m, id, path).await?;
+        }
         return merge_tracked(cx, m, id).await;
     }
     // An entry held with no file (the guard) whose file is back: reattached and merged.
@@ -160,6 +180,39 @@ async fn look_at(cx: &Arc<VaultInner>, m: &mut Model, path: &VaultPath) -> Resul
         return merge_tracked(cx, m, id).await;
     }
     Ok(Found::New)
+}
+
+/// A tracked file listed under another spelling of its path: storage ignores case and the
+/// file was renamed outside, by case only. The record takes the listed spelling, and the
+/// entry the listed name, as for a rename made in the app.
+async fn respell(m: &mut Model, id: FileId, path: &VaultPath) -> Result<()> {
+    let Some(record) = m.files.get(&id).cloned() else {
+        return Ok(());
+    };
+    let mut rows = Vec::new();
+    let name = path.file_name().to_owned();
+    let renamed = m
+        .vault
+        .view
+        .files
+        .get(&id)
+        .is_some_and(|p| p.file_name() != name);
+    if renamed && let Some(rec) = m.vault.snapshot.files.get(&id).cloned() {
+        let rev = m.vault.snapshot.max_rev() + 1;
+        let commit = m.change_vault(Source::Disk, |vd, txn| {
+            vd.set_file_name(txn, id, &Reg::user(name, rev, rec.name.rev));
+        });
+        rows.extend(commit.map(Row::Commit));
+    }
+    rows.push(Row::PutFile(
+        id,
+        DiskRecord {
+            path: Some(path.clone()),
+            ..record
+        },
+    ));
+    m.commit(rows).await?;
+    Ok(())
 }
 
 async fn merge_tracked(cx: &Arc<VaultInner>, m: &mut Model, id: FileId) -> Result<Found> {
@@ -193,7 +246,7 @@ pub(crate) async fn merge_with_fetch(
     let mut fetched = false;
     for _ in 0..4 {
         let outcome = {
-            let mut m = cx.model.lock().await;
+            let mut m = cx.lock_model().await;
             let outcome = outside::merge_file(cx, &mut m, id, source, fetched).await?;
             match outcome {
                 Outcome::Merged { write: true } => {
@@ -216,7 +269,7 @@ pub(crate) async fn merge_with_fetch(
             continue;
         };
         let items = fetch.fetch(id).await;
-        let mut m = cx.model.lock().await;
+        let mut m = cx.lock_model().await;
         super::replica::apply_items(cx, &mut m, items).await?;
         fetched = true;
     }
@@ -352,15 +405,18 @@ async fn gone_here(m: &mut Model, id: FileId) -> Result<Vec<u8>> {
 }
 
 /// Tracked files and folders the listing did not show, each confirmed gone with a fresh
-/// `stat`. A dirty note's file is written again. The rest is trashed, unless that is more
-/// than [`MASS_DELETE_FILES`] files and more than [`MASS_DELETE_PERCENT`] percent of the
-/// tracked ones: then the entries stay live with no file (`dm_file.path` NULL), a
-/// `Warning` (`massDeleteHeld`) is sent, and the next scan decides again.
+/// `stat`. A dirty note's file is written again. The rest is trashed, unless the guard
+/// holds them: more than [`MASS_DELETE_FILES`] files and more than
+/// [`MASS_DELETE_PERCENT`] percent of the tracked ones, or every tracked file of more than
+/// [`MASS_DELETE_FEW`], or anything at all when the whole listing came back empty
+/// (`empty`). Held entries stay live with no file (`dm_file.path` NULL), a `Warning`
+/// (`massDeleteHeld`) is sent, and the next scan decides again.
 async fn vanished(
     cx: &Arc<VaultInner>,
     m: &mut Model,
     listed: &BTreeSet<VaultPath>,
     listed_dirs: &BTreeSet<VaultPath>,
+    empty: bool,
 ) -> Result<()> {
     let busy = in_flight(m).await?;
     let mut gone: Vec<FileId> = Vec::new();
@@ -391,7 +447,10 @@ async fn vanished(
         gone.push(id);
     }
     let tracked = m.files.values().filter(|r| r.trash_path.is_none()).count();
-    let held = gone.len() > MASS_DELETE_FILES && gone.len() * 100 > tracked * MASS_DELETE_PERCENT;
+    let held = !gone.is_empty()
+        && ((gone.len() > MASS_DELETE_FILES && gone.len() * 100 > tracked * MASS_DELETE_PERCENT)
+            || (gone.len() >= tracked && tracked > MASS_DELETE_FEW)
+            || empty);
     if held {
         let rows = gone
             .iter()
@@ -458,7 +517,7 @@ pub(crate) async fn check_path(cx: &Arc<VaultInner>, path: &VaultPath) -> Result
         return Ok(());
     }
     let fetch = {
-        let mut m = cx.model.lock().await;
+        let mut m = cx.lock_model().await;
         if cx.config.options.read_only || m.read_only {
             return Ok(());
         }
@@ -476,14 +535,22 @@ pub(crate) async fn check_path(cx: &Arc<VaultInner>, path: &VaultPath) -> Result
                 Found::Done => None,
             }
         } else {
-            let dirs: BTreeSet<VaultPath> =
-                m.folders.values().filter(|p| *p != path).cloned().collect();
-            if tracked(&m, path).is_some() || m.folders.values().any(|p| p == path) {
+            let key = m.path_key(path);
+            let dirs: BTreeSet<VaultPath> = m
+                .folders
+                .values()
+                .filter(|p| m.path_key(p) != key)
+                .cloned()
+                .collect();
+            if tracked(&m, path).is_some() || dirs.len() < m.folders.len() {
                 // Only this path is looked at: everything else counts as listed.
-                let mut others: BTreeSet<VaultPath> =
-                    m.files.values().filter_map(|r| r.path.clone()).collect();
-                others.remove(path);
-                vanished(cx, &mut m, &others, &dirs).await?;
+                let others: BTreeSet<VaultPath> = m
+                    .files
+                    .values()
+                    .filter_map(|r| r.path.clone())
+                    .filter(|p| m.path_key(p) != key)
+                    .collect();
+                vanished(cx, &mut m, &others, &dirs, false).await?;
             }
             None
         }
