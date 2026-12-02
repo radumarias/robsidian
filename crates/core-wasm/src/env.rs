@@ -2,11 +2,15 @@
 //! loop: tasks are `spawn_local`, time is `Date.now()`, sleeping is `setTimeout`, and random
 //! bytes come from `crypto.getRandomValues`.
 
+use core::cell::RefCell;
 use core::time::Duration;
+use std::collections::VecDeque;
+use std::rc::Rc;
 
 use js_sys::{Function, Promise, Reflect, Uint8Array};
 use robsidian_core::api::Timestamp;
 use robsidian_core::env::{BlockingTask, BoxFuture, Env};
+use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
 
@@ -39,13 +43,90 @@ impl Env for WebEnv {
         })
     }
 
-    /// A macrotask (`setTimeout(0)`), so queued messages are handled in between.
+    /// A macrotask, so queued messages are handled in between: a message on a
+    /// `MessageChannel` in a worker, `setTimeout(0)` elsewhere (Node, for the tests).
+    ///
+    /// Not `setTimeout(0)` in the worker: browsers clamp a timer set from a timer's own
+    /// callback, five deep or more, to 4 ms. The core yields after every SQLite call, and
+    /// while requests overlap (an editor sends each edit at once) every yield ran inside
+    /// another's timer callback, so each cost 4 ms and an `applyUpdate` took tens of
+    /// milliseconds of waiting; edits queued in the worker for up to seconds, and a killed
+    /// tab lost them (P1-15a).
     fn yield_now(&self) -> BoxFuture<'static, ()> {
-        self.sleep(Duration::ZERO)
+        let Some(promise) = YIELDER.with(|y| y.as_ref().map(Yielder::next)) else {
+            return self.sleep(Duration::ZERO);
+        };
+        Box::pin(async move {
+            let _ = JsFuture::from(promise).await;
+        })
     }
 
     fn fill_random(&self, buf: &mut [u8]) {
         fill_random(buf);
+    }
+}
+
+thread_local! {
+    /// The worker's one yield channel; `None` outside a browser worker.
+    static YIELDER: Option<Yielder> = Yielder::new();
+}
+
+/// One `MessageChannel` for every yield: each yield posts a message to itself and waits
+/// for it. Its resolvers wait in a queue, answered in order, one per message. Only in a
+/// browser worker: in Node an open port with a listener keeps the process alive.
+struct Yielder {
+    port: JsValue,
+    post: Function,
+    waiting: Rc<RefCell<VecDeque<Function>>>,
+    _deliver: Closure<dyn FnMut()>,
+}
+
+impl Yielder {
+    fn new() -> Option<Self> {
+        let global = js_sys::global();
+        let in_worker = Reflect::get(&global, &"WorkerGlobalScope".into())
+            .is_ok_and(|scope| scope.is_function());
+        if !in_worker {
+            return None;
+        }
+        let class: Function = Reflect::get(&global, &"MessageChannel".into())
+            .ok()?
+            .dyn_into()
+            .ok()?;
+        let channel = Reflect::construct(&class, &js_sys::Array::new()).ok()?;
+        let receiving = Reflect::get(&channel, &"port1".into()).ok()?;
+        let port = Reflect::get(&channel, &"port2".into()).ok()?;
+        let send: Function = Reflect::get(&port, &"postMessage".into())
+            .ok()?
+            .dyn_into()
+            .ok()?;
+        let waiting: Rc<RefCell<VecDeque<Function>>> = Rc::default();
+        let queue = Rc::clone(&waiting);
+        let deliver = Closure::<dyn FnMut()>::new(move || {
+            let next = queue.borrow_mut().pop_front();
+            if let Some(resolve) = next {
+                let _ = resolve.call0(&JsValue::NULL);
+            }
+        });
+        Reflect::set(&receiving, &"onmessage".into(), deliver.as_ref()).ok()?;
+        Some(Self {
+            port,
+            post: send,
+            waiting,
+            _deliver: deliver,
+        })
+    }
+
+    /// A promise that resolves on the next turn of the event loop.
+    fn next(&self) -> Promise {
+        Promise::new(&mut |resolve, _reject| {
+            self.waiting.borrow_mut().push_back(resolve);
+            if self.post.call1(&self.port, &JsValue::NULL).is_err()
+                && let Some(resolve) = self.waiting.borrow_mut().pop_back()
+            {
+                let _ = resolve.call0(&JsValue::NULL);
+            }
+        })
     }
 }
 
