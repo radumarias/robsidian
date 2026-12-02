@@ -9,11 +9,11 @@
 //   to snapshots/__failures__/ (not committed). Starts `vite preview` itself unless E2E_URL is set.
 import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
-import { baselineDir, launchOptions } from "./lib/snapshot-env.mjs";
+import { baselineDir, launchOptions, mayWriteMissing } from "./lib/snapshot-env.mjs";
 
 const require = createRequire(import.meta.url);
 const { chromium } = require("playwright");
@@ -128,10 +128,9 @@ try {
     }
     const png = await page.locator(".cm-editor").screenshot({ animations: "disabled" });
     const file = join(dir, `livepreview-${name}.png`);
-    if (update || !existsSync(file)) {
+    if (update || mayWriteMissing(file)) {
       writeFileSync(file, png);
       console.log(`wrote ${file}`);
-      console.log(`TMPPNG ${file.split("/").pop()} ${png.toString("base64")} ENDPNG`);
     } else {
       const want = PNG.sync.read(readFileSync(file));
       const got = PNG.sync.read(png);

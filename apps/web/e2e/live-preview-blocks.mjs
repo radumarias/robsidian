@@ -7,11 +7,11 @@
 // than 0.5% of the pixels differ. Starts `vite preview` itself unless E2E_URL is set.
 import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
-import { baselineDir, launchOptions } from "./lib/snapshot-env.mjs";
+import { baselineDir, launchOptions, mayWriteMissing } from "./lib/snapshot-env.mjs";
 
 const { chromium } = createRequire(import.meta.url)("playwright");
 const PORT = 4178;
@@ -111,10 +111,9 @@ try {
     const shoot = async (name) => {
       const png = await el.screenshot({ animations: "disabled" });
       const file = join(dir, `live-preview-blocks-${name}-${scheme}.png`);
-      if (update || !existsSync(file)) {
+      if (update || mayWriteMissing(file)) {
         writeFileSync(file, png);
         console.log(`wrote ${file}`);
-        console.log(`TMPPNG ${file.split("/").pop()} ${png.toString("base64")} ENDPNG`);
         return;
       }
       const base = readFileSync(file);

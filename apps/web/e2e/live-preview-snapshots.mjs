@@ -16,11 +16,11 @@
 // Baselines are rendered on Linux with DejaVu installed; regenerate them on another platform.
 import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 import assert from "node:assert/strict";
-import { baselineDir, launchOptions } from "./lib/snapshot-env.mjs";
+import { baselineDir, launchOptions, mayWriteMissing } from "./lib/snapshot-env.mjs";
 
 const require = createRequire(import.meta.url);
 const { chromium } = require("playwright");
@@ -176,7 +176,7 @@ try {
     await setNote(scene.doc, scene.at, scene.offset, scene.theme);
     const actual = await page.screenshot({ clip: await noteBox() });
     const file = path.join(baselines, `${scene.name}.png`);
-    if (UPDATE || !existsSync(file)) {
+    if (UPDATE || mayWriteMissing(file)) {
       if (!UPDATE) {
         console.log(`FAIL ${scene.name}: no baseline; run with UPDATE_SNAPSHOTS=1 to write it`);
         failed++;
