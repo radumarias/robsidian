@@ -367,6 +367,19 @@ pub(super) fn init(
          PRAGMA foreign_keys = ON;
          PRAGMA temp_store = MEMORY;"
     ))?;
+    // In OPFS the one connection keeps its lock between transactions (P1-15a). Without it
+    // every statement outside a transaction is a transaction of its own that takes and
+    // drops the lock and checks the database again, about a millisecond on sahpool: the
+    // scan of an unchanged 5,000-note vault took 8 s. With it the page cache stays valid,
+    // and the journal is kept with a zeroed header after each commit instead of being
+    // deleted and made again (still crash-safe: a zeroed header is not a hot journal).
+    // Nothing else can open the file anyway: the pool's access handles are exclusive, and
+    // the vault's Web Lock keeps other tabs out. Natively the reader connection needs the
+    // lock released (WAL), so this is the browser's only.
+    #[cfg(target_family = "wasm")]
+    if flavour == Flavour::Browser {
+        conn.execute_batch("PRAGMA locking_mode = EXCLUSIVE;")?;
+    }
     let vault_id = if fresh {
         let vault_id = want.unwrap_or_else(|| VaultId::generate(env));
         create_schema(&conn, env, vault_id)?;
