@@ -189,7 +189,7 @@ describe("a locked vault (P1-18)", () => {
     expect(await session.fingerprint()).toBe("fp");
     await session.lock();
     expect(sent.slice(-2).map((r) => r.type)).toEqual(["unsubscribe", "closeVault"]);
-    expect(session.use.getState().phase).toEqual({ phase: "locked", vaultId: "v1", name: "My vault", record });
+    expect(session.use.getState().phase).toEqual({ phase: "locked", vaultId: "v1", name: "My vault", record, userLocked: true });
     expect(session.use.getState().unlocked).toBe(false);
     expect(key.wiped).toBe(true);
     expect(onLock).toHaveBeenCalledOnce();

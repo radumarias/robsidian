@@ -35,6 +35,9 @@ const TIMEOUT_MS = 120_000;
 
 const currentHost = (): string => globalThis.location?.hostname ?? "";
 
+/** WebAuthn exists here (a browser with `PublicKeyCredential`); it does not say a passkey will work. */
+export const passkeysSupported = (): boolean => typeof globalThis.PublicKeyCredential !== "undefined" && !!globalThis.navigator?.credentials;
+
 function credentials(): CredentialsContainer {
   if (typeof globalThis.PublicKeyCredential === "undefined" || !globalThis.navigator?.credentials)
     throw new PrfUnsupportedError("This browser does not support passkeys.");
@@ -63,7 +66,12 @@ function exact32(out: Uint8Array<ArrayBuffer> | null): Uint8Array<ArrayBuffer> {
 }
 
 /** The PRF output of the credential for `prfSalt`, with user verification. */
-export async function evaluatePrf(rpId: string, credentialId: Uint8Array<ArrayBuffer>, prfSalt: Uint8Array<ArrayBuffer>): Promise<Uint8Array<ArrayBuffer>> {
+export async function evaluatePrf(
+  rpId: string,
+  credentialId: Uint8Array<ArrayBuffer>,
+  prfSalt: Uint8Array<ArrayBuffer>,
+  signal?: AbortSignal,
+): Promise<Uint8Array<ArrayBuffer>> {
   if (rpId !== currentHost()) throw new RpMismatchError(rpId);
   let cred: PublicKeyCredential | null;
   try {
@@ -76,6 +84,7 @@ export async function evaluatePrf(rpId: string, credentialId: Uint8Array<ArrayBu
         timeout: TIMEOUT_MS,
         extensions: { prf: { eval: { first: prfSalt } } },
       },
+      signal,
     })) as PublicKeyCredential | null;
   } catch (e) {
     throw mapError(e);
