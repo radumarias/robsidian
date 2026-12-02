@@ -298,6 +298,69 @@ input {
   border: 1px solid var(--border);
   border-radius: 6px;
 }
+.palette-picker {
+  margin: 0 0 14px;
+  padding: 0;
+  border: 0;
+}
+.palette-picker legend {
+  padding: 0;
+  margin-bottom: 4px;
+}
+.palette-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.palette-option {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  min-width: 56px;
+  font-size: 0.85em;
+  cursor: pointer;
+}
+.palette-option input {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  z-index: 1;
+  opacity: 0;
+  cursor: pointer;
+}
+.palette-swatch {
+  position: relative;
+  display: block;
+  width: 44px;
+  height: 32px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
+}
+.palette-swatch i {
+  position: absolute;
+  bottom: 5px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+}
+.palette-swatch i:first-child {
+  left: 6px;
+}
+.palette-swatch i:last-child {
+  right: 6px;
+}
+.palette-option input:checked + .palette-swatch {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.palette-option input:focus-visible + .palette-swatch {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 4px var(--accent-soft);
+}
 .dialog-actions {
   display: flex;
   justify-content: flex-end;

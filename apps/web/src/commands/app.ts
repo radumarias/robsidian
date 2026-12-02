@@ -10,6 +10,7 @@ import { search } from "../search/instance.ts";
 import { saveSingleFile, isSingleFilePath, openFileDialog } from "../singlefile/index.ts";
 import { confirmClose } from "../singlefile/close.ts";
 import { useShell } from "../state/index.ts";
+import { PALETTES } from "../state/palettes.ts";
 import type { ThemeSetting } from "../state/shell.ts";
 import { useBookmarks, useProjects } from "../state/vaultData.ts";
 import { vaultSession } from "../vault/instance.ts";
@@ -340,6 +341,13 @@ export function registerAppCommands(): void {
     name: "Settings: Cycle theme (system, light, dark)",
     run: () => useShell.getState().updateSettings({ theme: NEXT_THEME[useShell.getState().settings.theme] }),
   });
+  for (const p of PALETTES) {
+    registerCommand({
+      id: `app:palette:${p.id}`,
+      name: `Theme: Use ${p.name} colours`,
+      run: () => useShell.getState().updateSettings({ palette: p.id }),
+    });
+  }
   registerCommand({
     id: "app:open-paste-note",
     name: "View: Open Paste a note",

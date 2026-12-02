@@ -2,6 +2,7 @@ import { create } from "zustand";
 import { layoutReducer, initialLayout, type LayoutAction, type LayoutState } from "../layout/model.ts";
 import { sanitizeLayout } from "../layout/sanitize.ts";
 import type { KeyValueStorage } from "../storage/storage.ts";
+import { DEFAULT_PALETTE, parsePalette, type PaletteId } from "./palettes.ts";
 
 export type ThemeSetting = "system" | "light" | "dark";
 export type SidebarSide = "left" | "right";
@@ -14,6 +15,8 @@ export interface SidebarState {
 
 export interface Settings {
   theme: ThemeSetting;
+  /** Colour palette, chosen independently of light/dark. Stored per device with the theme. */
+  palette: PaletteId;
   fontSize: number;
 }
 
@@ -46,7 +49,7 @@ export const defaultSidebars = (): Record<SidebarSide, SidebarState> => ({
   right: { width: 260, collapsed: true, activePanelId: "outline" },
 });
 
-export const defaultSettings = (): Settings => ({ theme: "system", fontSize: 15 });
+export const defaultSettings = (): Settings => ({ theme: "system", palette: DEFAULT_PALETTE, fontSize: 15 });
 
 type Persisted = Pick<ShellState, "layout" | "sidebars" | "settings" | "expandedFolders">;
 
@@ -79,11 +82,12 @@ export function loadShell(storage: KeyValueStorage): Persisted {
   const sb = isObj(data["sidebars"]) ? data["sidebars"] : {};
   const st = isObj(data["settings"]) ? data["settings"] : {};
   const theme = st["theme"] === "light" || st["theme"] === "dark" || st["theme"] === "system" ? st["theme"] : "system";
+  const palette = parsePalette(st["palette"]);
   const fontSize = typeof st["fontSize"] === "number" ? Math.min(24, Math.max(11, st["fontSize"])) : 15;
   return {
     layout: sanitizeLayout(data["layout"]),
     sidebars: { left: sidebar(sb["left"], fresh.sidebars.left), right: sidebar(sb["right"], fresh.sidebars.right) },
-    settings: { theme, fontSize },
+    settings: { theme, palette, fontSize },
     expandedFolders: Array.isArray(data["expandedFolders"])
       ? (data["expandedFolders"] as unknown[]).filter((p): p is string => typeof p === "string")
       : [],

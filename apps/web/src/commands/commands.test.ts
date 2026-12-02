@@ -129,7 +129,7 @@ describe("every command is reachable from the palette", () => {
     const d = useShell.getState().dispatch;
     d({ type: "splitPane", paneId: "pane-1", direction: "row" });
     d({ type: "openTab", path: singlePath(), title: "Test" });
-    useShell.getState().updateSettings({ theme: "system" });
+    useShell.getState().updateSettings({ theme: "system", palette: "default" });
     useBookmarks.setState({ doc: emptyBookmarks() });
     useProjects.setState({ projects: [], activeId: null, nextId: initialNextId });
     useProjects.getState().create("Alpha");
@@ -170,7 +170,7 @@ describe("every command is reachable from the palette", () => {
     const ids = allCommands().map((c) => c.id);
     for (const id of [
       "app:command-palette", "app:quick-switcher", "app:open-file", "app:save-file", "app:toggle-left-sidebar", "app:toggle-right-sidebar",
-      "app:open-settings", "app:cycle-theme", "app:split-right", "app:split-down", "app:close-pane", "app:close-tab", "app:open-paste-note",
+      "app:open-settings", "app:cycle-theme", "app:palette:default", "app:palette:rust", "app:palette:ocean", "app:palette:forest", "app:palette:rose", "app:split-right", "app:split-down", "app:close-pane", "app:close-tab", "app:open-paste-note",
       "app:bookmark-note", "app:unbookmark-note", "app:new-bookmark-group", "app:new-project", "app:project-show-all", "app:project-add-note",
       "editor:toggle-bold", "editor:toggle-live-preview", "table:add-row-below", "app:show-panel:files", "files:new-note", "files:new-folder", "files:rename", "files:delete", "files:reveal",
       "search:focus", "search:selection",
@@ -220,6 +220,9 @@ describe("every command is reachable from the palette", () => {
     expect(useShell.getState().sidebars.left.collapsed).toBe(!left);
     await runCommand("app:cycle-theme");
     expect(useShell.getState().settings.theme).toBe("light");
+    await runCommand("app:palette:rust");
+    expect(useShell.getState().settings.palette).toBe("rust");
+    expect(allCommands().find((c) => c.id === "app:palette:rust")?.name).toBe("Theme: Use Rust colours");
     await runCommand("app:bookmark-note");
     const path = findFirstTab()!.tabs[0]!.path;
     expect(isBookmarked(useBookmarks.getState().doc, path)).toBe(true);

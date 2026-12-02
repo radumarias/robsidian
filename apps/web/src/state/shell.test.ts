@@ -14,7 +14,7 @@ describe("shell store persistence", () => {
     setSidebarWidth("left", 333);
     setActivePanel("left", "search");
     toggleSidebar("right");
-    updateSettings({ theme: "dark", fontSize: 18 });
+    updateSettings({ theme: "dark", palette: "rust", fontSize: 18 });
     a.flush();
 
     const b = createShellStore(storage);
@@ -24,7 +24,7 @@ describe("shell store persistence", () => {
     expect(sidebars).toEqual(before.sidebars);
     expect(sidebars.left).toMatchObject({ width: 333, activePanelId: "search" });
     expect(sidebars.right.collapsed).toBe(false);
-    expect(settings).toEqual({ theme: "dark", fontSize: 18 });
+    expect(settings).toEqual({ theme: "dark", palette: "rust", fontSize: 18 });
   });
 
   it("debounces writes", () => {
@@ -52,7 +52,30 @@ describe("shell store persistence", () => {
     const raw = JSON.stringify({ v: 1, sidebars: { left: { width: 99999 } }, settings: { theme: "neon", fontSize: 500 } });
     const { store } = createShellStore(createMemoryStorage({ [STORAGE_KEY]: raw }));
     expect(store.getState().sidebars.left.width).toBe(600);
-    expect(store.getState().settings).toEqual({ theme: "system", fontSize: 24 });
+    expect(store.getState().settings).toEqual({ theme: "system", palette: "default", fontSize: 24 });
+  });
+});
+
+describe("palette setting", () => {
+  const load = (settings: unknown) =>
+    createShellStore(createMemoryStorage({ [STORAGE_KEY]: JSON.stringify({ v: 1, settings }) })).store.getState().settings;
+
+  it("migrates settings stored before palettes existed to the default palette", () => {
+    expect(load({ theme: "dark", fontSize: 16 })).toEqual({ theme: "dark", palette: "default", fontSize: 16 });
+  });
+
+  it("restores a known palette and falls back to the default for anything else", () => {
+    expect(load({ palette: "ocean" }).palette).toBe("ocean");
+    for (const bad of ["neon", "", 3, null, {}, ["rust"]]) expect(load({ palette: bad }).palette, JSON.stringify(bad)).toBe("default");
+  });
+
+  it("persists the palette next to the theme in the same stored object", () => {
+    const storage = createMemoryStorage();
+    const { store, flush } = createShellStore(storage);
+    store.getState().updateSettings({ palette: "forest" });
+    flush();
+    expect(JSON.parse(storage.getItem(STORAGE_KEY) ?? "{}").settings).toEqual({ theme: "system", palette: "forest", fontSize: 15 });
+    expect(createShellStore(storage).store.getState().settings.palette).toBe("forest");
   });
 });
 

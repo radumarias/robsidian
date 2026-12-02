@@ -2,6 +2,8 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import App from "./App.tsx";
 import { getCore } from "./core/index.ts";
+import { useShell } from "./state/index.ts";
+import { applyAppearance } from "./state/appearance.ts";
 import { vaultSession } from "./vault/index.ts";
 import "./styles/theme.css";
 import "./styles/shell.css";
@@ -16,6 +18,10 @@ if (new URLSearchParams(location.search).has("e2e")) {
   // open. It never reads the lock record. Remove or re-review it in P4-05a, when the key encrypts.
   w["__robsidianLockFingerprint"] = () => vaultSession.fingerprint();
 }
+
+// Theme, palette and font size go on the page before React renders, so a reload does not flash
+// the default colours first.
+applyAppearance(document.documentElement, useShell.getState().settings);
 
 const root = document.getElementById("root");
 if (!root) throw new Error("missing #root element");
