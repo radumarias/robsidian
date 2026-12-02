@@ -207,12 +207,31 @@ impl Device {
         id: FileId,
         f: impl FnOnce(&yrs::TextRef, &mut yrs::TransactionMut<'_>),
     ) {
-        let (state, sv) = self.run(async {
+        self.try_edit(id, |t, txn| {
+            f(t, txn);
+            true
+        })
+        .expect("apply_local_update");
+    }
+
+    /// [`Device::edit`] that reports failures. `f` returns whether it changed anything;
+    /// when it did not, nothing is sent. Returns the note whose document the edit went
+    /// to, when one was sent.
+    pub(crate) fn try_edit(
+        &self,
+        id: FileId,
+        f: impl FnOnce(&yrs::TextRef, &mut yrs::TransactionMut<'_>) -> bool,
+    ) -> crate::error::Result<Option<FileId>> {
+        let (target, state, sv) = self.run(async {
             let mut m = self.vault.inner().model.lock().await;
             let target = super::ops::resolve_for_doc(&m, id);
-            let note = m.note(target).await.expect("note");
-            (full_state(&note.doc), note.doc.transact().state_vector())
-        });
+            let note = m.note(target).await?;
+            Ok::<_, crate::error::Error>((
+                target,
+                full_state(&note.doc),
+                note.doc.transact().state_vector(),
+            ))
+        })?;
         let doc = new_doc("editor", fresh_client(&*self.env, &sv));
         {
             let mut txn = doc.transact_mut();
@@ -221,13 +240,16 @@ impl Device {
         }
         let before: StateVector = doc.transact().state_vector();
         let text = doc.get_or_insert_text(TEXT_ROOT);
-        {
+        let changed = {
             let mut txn = doc.transact_mut();
-            f(&text, &mut txn);
+            f(&text, &mut txn)
+        };
+        if !changed {
+            return Ok(None);
         }
         let update = doc.transact().encode_diff_v1(&before);
-        self.run(self.vault.apply_local_update(id, update))
-            .expect("apply_local_update");
+        self.run(self.vault.apply_local_update(id, update))?;
+        Ok(Some(target))
     }
 
     /// Inserts `s` at UTF-16 `index`.
@@ -329,6 +351,56 @@ impl Device {
             }
         }
         out
+    }
+
+    /// The text of every note document in private state: tombstones and merged twins
+    /// included.
+    pub(crate) fn doc_texts(&self) -> crate::error::Result<BTreeMap<FileId, String>> {
+        self.run(async {
+            let mut m = self.vault.inner().model.lock().await;
+            let ids: Vec<FileId> = m.stored.iter().copied().collect();
+            let mut out = BTreeMap::new();
+            for id in ids {
+                let note = m.note(id).await?;
+                out.insert(id, crate::model::client::text_of(&note.doc));
+            }
+            Ok(out)
+        })
+    }
+
+    /// The entry whose file this device keeps at `path` (its disk record), if any.
+    pub(crate) fn disk_id(&self, path: &str) -> Option<FileId> {
+        let path = Self::path(path);
+        self.run(async {
+            let m = self.vault.inner().model.lock().await;
+            m.files
+                .iter()
+                .find(|(_, r)| r.path.as_ref() == Some(&path))
+                .map(|(id, _)| *id)
+        })
+    }
+
+    /// The vault document as plain Rust, and the view computed from it.
+    pub(crate) fn snapshot(&self) -> (crate::model::vaultdoc::Snapshot, crate::model::view::View) {
+        self.run(async {
+            let m = self.vault.inner().model.lock().await;
+            (m.vault.snapshot.clone(), m.vault.view.clone())
+        })
+    }
+
+    /// Whether the files are a `MemoryStorage` (they can be changed from outside).
+    pub(crate) fn has_outside(&self) -> bool {
+        self.memory.is_some()
+    }
+
+    /// Every folder on storage, hidden ones left out.
+    pub(crate) fn dirs(&self) -> BTreeSet<String> {
+        let entries = self.run(self.files().list(None, true)).expect("list");
+        entries
+            .into_iter()
+            .filter(|e| e.stat.kind == crate::storage::EntryKind::Dir && !e.path.is_hidden())
+            .map(|e| e.path.as_str().to_owned())
+            .collect()
     }
 
     /// The state's op-log rows.

@@ -78,12 +78,27 @@ async fn folders(cx: &Arc<VaultInner>, m: &mut Model) -> Result<()> {
         .map(|(id, p)| (*id, p.clone()))
         .collect();
     want.sort_by_key(|(_, p)| depth(p));
-    for (id, path) in want {
-        if m.folders.get(&id) == Some(&path) {
-            continue;
+    // A folder whose path a moving folder still holds waits for it: passes repeat while
+    // one makes progress (at most once per folder), so it does not wait for the next run
+    // of the steps.
+    for _ in 0..want.len().max(1) {
+        let mut moved_any = false;
+        let mut waiting = false;
+        for (id, path) in &want {
+            if m.folders.get(id) == Some(path) {
+                continue;
+            }
+            if let Err(error) = folder_to(cx, m, *id, path).await {
+                cx.warn(&error);
+            }
+            if m.folders.get(id) == Some(path) {
+                moved_any = true;
+            } else {
+                waiting = true;
+            }
         }
-        if let Err(error) = folder_to(cx, m, id, &path).await {
-            cx.warn(&error);
+        if !(moved_any && waiting) {
+            break;
         }
     }
     Ok(())
@@ -315,6 +330,15 @@ async fn move_file(
     if let Some(parent) = to.parent() {
         cx.files().create_dir_all(&parent).await?;
     }
+    // Whether the file still holds what its record says. A file changed outside the app
+    // keeps its recorded stat at the new path, so the change is still seen and merged:
+    // recording the moved file's stat would hide it from the scan, and the flush would
+    // find the bytes changed with no outside change to merge, again and again.
+    let known = cx
+        .files()
+        .stat(from)
+        .await?
+        .is_some_and(|s| record.stat.unchanged(&s));
     let done = m
         .commit(vec![Row::OpBegin(FileOp::Rename {
             file_id: id,
@@ -326,7 +350,11 @@ async fn move_file(
     let seq = done.ops[0];
     match cx.files().rename(from, to, false).await {
         Ok(()) => {
-            let stat = cx.files().stat(to).await?.unwrap_or(record.stat.clone());
+            let stat = if known {
+                cx.files().stat(to).await?.unwrap_or(record.stat.clone())
+            } else {
+                record.stat.clone()
+            };
             m.commit(vec![
                 Row::PutFile(id, moved_record(record, to.clone(), stat)),
                 Row::OpEnd(seq),
