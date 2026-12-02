@@ -66,12 +66,18 @@ export function VaultPicker() {
   } else if (phase.phase === "failed") {
     body = (
       <section data-testid="vault-failed" className="vault-state">
-        <h2>The vault did not open</h2>
+        <h2>{phase.storageUnsupported ? "Vaults cannot be stored in this browser" : "The vault did not open"}</h2>
         <p role="alert">{phase.message}</p>
         <div className="vault-actions">
           <button type="button" className="btn" onClick={() => vaultSession.pick()}>
             Back to vaults
           </button>
+          {phase.storageUnsupported && (
+            // An explicit choice, never a silent fallback: the sample vault keeps nothing.
+            <a className="btn" href="?vault=sample">
+              Look around the sample vault (nothing is saved)
+            </a>
+          )}
         </div>
       </section>
     );

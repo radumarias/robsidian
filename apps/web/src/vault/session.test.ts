@@ -7,7 +7,7 @@ import { MemoryTreeSource } from "../filetree/memory.ts";
 import { SwitchableTreeSource } from "../filetree/switchable.ts";
 import { initialLayout, layoutReducer, type LayoutAction } from "../layout/model.ts";
 import { createMemoryStorage } from "../storage/storage.ts";
-import { createVaultSession, LAST_VAULT_KEY } from "./session.ts";
+import { createVaultSession, LAST_VAULT_KEY, STORAGE_UNSUPPORTED } from "./session.ts";
 
 const summary = (vaultId: string, name: string): VaultSummary => ({ vaultId, name, createdAt: 1, lastOpenedAt: null }) as VaultSummary;
 const busy = () =>
@@ -106,6 +106,20 @@ describe("the vault session", () => {
     expect(session.use.getState().phase).toEqual({ phase: "elsewhere", vaultId: "v1", name: "My vault" });
     session.pick();
     expect(session.use.getState().phase).toEqual({ phase: "picking" });
+  });
+
+  it("says plainly when the browser cannot store vaults, and keeps nothing in memory", async () => {
+    const unsupported = () =>
+      new CoreRequestError({ kind: "unsupported", code: "capability", message: "not supported (capability)", retryable: false, fileId: null, path: null, detail: null } as unknown as CoreError);
+    const { session, storage, sent } = setup((r) => (r.type === "openVault" || r.type === "createVault" ? unsupported() : vaultReplies(r)));
+    storage.setItem(LAST_VAULT_KEY, "v1");
+    await session.start("");
+    expect(session.use.getState().phase).toEqual({ phase: "failed", vaultId: "v1", message: STORAGE_UNSUPPORTED, storageUnsupported: true });
+    session.pick();
+    await session.create("New");
+    expect(session.use.getState().notice).toBe(STORAGE_UNSUPPORTED);
+    expect(session.use.getState().phase).toEqual({ phase: "picking" });
+    expect(sent.map((r) => r.type)).not.toContain("subscribe");
   });
 
   it("uses the sample vault with ?vault=sample", async () => {
