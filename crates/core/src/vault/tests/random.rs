@@ -1854,6 +1854,7 @@ impl World {
                 }
             }
             // I3, and deleted text that stays deleted.
+            let mut copied = 0;
             for (m, mark) in &self.marks {
                 let in_visible =
                     |id: FileId| visible[d].get(&id).is_some_and(|t| t.contains(&mark.token));
@@ -1872,7 +1873,17 @@ impl World {
                         };
                         let keeper = view.resolve(home);
                         if view.files.contains_key(&keeper) {
-                            if !in_visible(keeper) {
+                            // Known limit 7: an outside change merged by a later scan, after
+                            // a merge by hunks whose write had not happened yet, whose merge
+                            // conflicts, goes to a conflict copy.
+                            let in_copy = || {
+                                visible[d].iter().any(|(id, t)| {
+                                    is_copy(view.files[id].as_str()) && t.contains(&mark.token)
+                                })
+                            };
+                            if !in_visible(keeper) && mark.st == St::Lazy && in_copy() {
+                                copied += 1;
+                            } else if !in_visible(keeper) {
                                 return Err(format!(
                                     "lost: {} ({:?}, from d{}) missing from {} on d{d}: {:?}",
                                     mark.token,
@@ -1911,6 +1922,9 @@ impl World {
                     St::Uncertain | St::Maybe => {}
                 }
                 let _ = m;
+            }
+            for _ in 0..copied {
+                self.stats.bump("known limit 7: conflict copy");
             }
             // Files: the visible entries, each note's file decoding to its text.
             let files = self.stored_files(d);
@@ -2284,6 +2298,46 @@ fn twin_merge_then_rename_doubles() {
         let total: usize = texts.iter().map(|t| t.matches(marker).count()).sum();
         assert_eq!(total, 1, "{marker} in {texts:?}");
     }
+}
+
+/// I3, seed runs 11453 (0x1a647153711bd963) and 12888 (0x7bef3edf1a2060d4): a new note
+/// (created here, or arriving through sync) whose path a file the core does not track
+/// holds. The flush began a `Write` row and met that file; a crash before the row ended
+/// left it, and recovery took the file, which matched neither of the row's hashes, for
+/// the note's own write changed outside: merged as an outside change, its text replaced
+/// the note's. The flush now looks for a file at a new file's path before it begins a row.
+#[test]
+fn crash_sweep_create_over_an_untracked_file() {
+    for n in 0..200 {
+        let env = env(0x02CF);
+        let mut d = Device::new(&env, Backend::Memory);
+        d.write_outside("a.md", b"F1k\r\nK2n\r\n");
+        d.crash_after(n);
+        let created = d
+            .run(
+                d.vault
+                    .create_note(Device::path("a.md"), "T3r\nR4h\n".to_owned()),
+            )
+            .is_ok();
+        d.settle();
+        let crashed = d.crash.crashed();
+        d.revive();
+        d.restart();
+        d.settle();
+        let texts: Vec<String> = d.view().keys().map(|id| d.text(*id)).collect();
+        let count = |marker: &str| texts.iter().filter(|t| t.contains(marker)).count();
+        assert_eq!(count("F1k"), 1, "after a crash at {n}: {texts:?}");
+        if created {
+            assert_eq!(count("T3r"), 1, "after a crash at {n}: {texts:?}");
+        } else {
+            assert!(count("T3r") <= 1, "after a crash at {n}: {texts:?}");
+        }
+        assert_eq!(d.op_rows(), 0, "op-log rows left after a crash at {n}");
+        if !crashed {
+            return;
+        }
+    }
+    panic!("the sweep never finished");
 }
 
 /// I3 (deleted text back), seed run 1257 (0x4a4d1685ad114474) in strict mode: a twin

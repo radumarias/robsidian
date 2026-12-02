@@ -197,6 +197,12 @@ async fn write_logged(
     let Some(path) = write.record.path.clone() else {
         return Ok(Written::Skipped);
     };
+    // A new file's path taken by a file the core does not track: no row. A row whose
+    // write a crash cut off would be recovered against that file as if it were this
+    // note's, changed outside, and its text would replace the note's.
+    if write.when == WriteCondition::CreateNew && cx.files().stat(&path).await?.is_some() {
+        return Ok(Written::Exists);
+    }
     let done = m
         .commit(vec![
             Row::OpBegin(FileOp::Write {
