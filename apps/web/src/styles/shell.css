@@ -505,3 +505,158 @@ input {
   outline: 2px dashed var(--accent);
   outline-offset: -4px;
 }
+
+/* Bookmarks, favourites and projects */
+.file-row {
+  display: flex;
+  align-items: center;
+}
+.file-row .file-item {
+  flex: 1;
+  min-width: 0;
+}
+.star {
+  flex: none;
+  min-width: 20px;
+  height: 20px;
+  padding: 0;
+}
+.star-on {
+  color: var(--accent);
+}
+.tab-star {
+  margin-right: 0;
+}
+.bm-panel,
+.proj-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 4px;
+}
+.bm-new {
+  display: flex;
+  gap: 4px;
+}
+.bm-new input {
+  flex: 1;
+  min-width: 0;
+}
+.bm-empty {
+  margin: 0;
+  padding: 0 4px;
+}
+.bm-error {
+  margin: 0;
+  color: var(--text);
+  background: var(--accent-soft);
+  padding: 6px 8px;
+  border-radius: 5px;
+}
+.bm-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.bm-children {
+  padding-left: 14px;
+}
+.bm-row {
+  display: flex;
+  align-items: center;
+  border-radius: 5px;
+  border-top: 2px solid transparent;
+  border-bottom: 2px solid transparent;
+}
+.bm-row:hover {
+  background: var(--bg-hover);
+}
+.bm-label {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  gap: 6px;
+  padding: 3px 4px;
+  text-align: left;
+  background: none;
+  border: 0;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bm-kind {
+  color: var(--text-muted);
+}
+.bm-edit {
+  flex: 1;
+  min-width: 0;
+}
+.bm-actions {
+  display: none;
+  flex: none;
+}
+.bm-row:hover .bm-actions,
+.bm-row:focus-within .bm-actions,
+.bm-actions-on {
+  display: flex;
+}
+.bm-drop-before {
+  border-top-color: var(--accent);
+}
+.bm-drop-after {
+  border-bottom-color: var(--accent);
+}
+.bm-drop-into {
+  background: var(--accent-soft);
+}
+.bm-end {
+  padding: 8px;
+  text-align: center;
+  color: var(--text-muted);
+  border: 1px dashed var(--border);
+  border-radius: 5px;
+}
+.proj-list,
+.proj-entries {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.proj-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.proj-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.proj-active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.proj-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+.proj-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.proj-entries li {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+.proj-scope {
+  margin: 0 0 4px;
+  padding: 0 8px;
+}

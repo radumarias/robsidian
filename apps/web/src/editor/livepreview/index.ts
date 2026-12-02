@@ -1,0 +1,37 @@
+// Live Preview (P1-06a): the framework that later rows plug renderers into. See
+// docs/design/live-preview.md.
+import type { Extension } from "@codemirror/state";
+import { livePreview, type LivePreviewOptions } from "./plugin.ts";
+import { registerRenderers } from "./registry.ts";
+import { defaultRenderers } from "./renderers/index.ts";
+
+export { blockReveals, buildBlocks, buildInline, collectBlocks, type BlockItem } from "./build.ts";
+export {
+  blockDecorations,
+  isLivePreview,
+  livePreview,
+  livePreviewKeymap,
+  livePreviewMode,
+  setLivePreview,
+  TIMINGS_GLOBAL,
+  toggleLivePreview,
+  type LivePreviewOptions,
+} from "./plugin.ts";
+export {
+  createRegistry,
+  registerRenderers,
+  syntaxRenderers,
+  type RenderContext,
+  type RendererKind,
+  type RendererRegistry,
+  type ResolvedRenderer,
+  type SyntaxRenderer,
+} from "./registry.ts";
+export { defaultRenderers, emphasisRenderer, headingRenderer } from "./renderers/index.ts";
+export { isRevealed, selectionTouches, selectionTouchesLines, type RevealRule } from "./reveal.ts";
+export { LivePreviewWidget } from "./widget.ts";
+
+/** Live Preview with the renderers the editor ships. */
+export function livePreviewExtensions(options: LivePreviewOptions = {}): Extension {
+  return [livePreview(options), registerRenderers(...defaultRenderers)];
+}
