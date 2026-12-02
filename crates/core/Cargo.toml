@@ -66,5 +66,9 @@ robsidian-core = { path = ".", features = ["test-util"] }
 insta = "=1.49.0"
 serde_json = { version = "=1.0.154", features = ["preserve_order"] }
 
+# The property tests (link rewriting, P1-08a) run natively only.
+[target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
+proptest = { version = "=1.12.0", default-features = false, features = ["std", "bit-set"] }
+
 [target.'cfg(target_family = "wasm")'.dev-dependencies]
 wasm-bindgen-test = "=0.3.80"

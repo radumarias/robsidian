@@ -7,9 +7,14 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "tests")]
 
 mod fixture;
+#[cfg(not(target_family = "wasm"))]
+pub(crate) mod generate;
 mod import;
 mod queries;
 mod resolve;
+mod rewrite;
+#[cfg(not(target_family = "wasm"))]
+mod rewrite_prop;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
