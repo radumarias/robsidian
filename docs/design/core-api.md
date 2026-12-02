@@ -368,7 +368,8 @@ impl Vault {
     pub fn subscribe(&self) -> Subscription;
 
     // Added by later rows in the same style:
-    // P1-04b, P1-06c: resolve_link, suggest_links, search, backlinks
+    // P1-03:         resolve_link, resolve_target, resolve_all_links (link-resolution.md)
+    // P1-04b, P1-06c: suggest_links, search, backlinks
     // P1-07, P1-09:   get_vault_data, set_vault_data
 }
 

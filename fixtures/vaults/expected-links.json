@@ -1,0 +1,736 @@
+{
+  "vault": "sample",
+  "about": "Hand-written from Obsidian's link rules, one entry per link, embed and property link of each note, in document order: body links and embeds as written, then property links. `to` is the file the link opens, or null when Obsidian shows it unresolved. `fragment` is set when the link has a #heading or #^block (heading, block, missingHeading, missingBlock) or a #part on a file that is not a note (ignored). `why` says what the case shows and is not compared. The rules are in docs/design/link-resolution.md.",
+  "notes": {
+    "Books/Deep Work.md": [
+      {
+        "link": "[[Inbox]]",
+        "to": "Inbox.md"
+      },
+      {
+        "link": "cover: [[pixel.png]]",
+        "to": "Attachments/pixel.png",
+        "why": "a property embed resolves like any other"
+      },
+      {
+        "link": "related: [[Inbox]]",
+        "to": "Inbox.md"
+      }
+    ],
+    "Daily/2026-11-30.md": [
+      {
+        "link": "[[Grace Hopper]]",
+        "to": "People/Grace Hopper.md"
+      },
+      {
+        "link": "[[2026-11-28 Team Sync]]",
+        "to": "Meetings/2026-11-28 Team Sync.md"
+      },
+      {
+        "link": "[[2026-11-29]]",
+        "to": null,
+        "why": "no note for that day"
+      },
+      {
+        "link": "[[2026-12-01]]",
+        "to": "Daily/2026-12-01.md"
+      }
+    ],
+    "Daily/2026-12-01.md": [
+      {
+        "link": "[[Markdown Syntax Tour]]",
+        "to": "Reference/Markdown Syntax Tour.md"
+      },
+      {
+        "link": "![[Code and Edge Cases#Fenced blocks]]",
+        "to": "Reference/Code and Edge Cases.md",
+        "fragment": "heading"
+      },
+      {
+        "link": "[[2026-11-30]]",
+        "to": "Daily/2026-11-30.md"
+      },
+      {
+        "link": "[[2026-12-02]]",
+        "to": null
+      }
+    ],
+    "Inbox.md": [
+      {
+        "link": "[[Deep Work]]",
+        "to": "Books/Deep Work.md"
+      },
+      {
+        "link": "[[Grace Hopper]]",
+        "to": "People/Grace Hopper.md"
+      }
+    ],
+    "Meetings/2026-11-28 Team Sync.md": [
+      {
+        "link": "[[Ada Lovelace]]",
+        "to": "People/Ada Lovelace.md"
+      },
+      {
+        "link": "[[Grace Hopper]]",
+        "to": "People/Grace Hopper.md"
+      },
+      {
+        "link": "[[Deep Work]]",
+        "to": "Books/Deep Work.md"
+      },
+      {
+        "link": "[[Daily/2026-11-30]]",
+        "to": "Daily/2026-11-30.md"
+      },
+      {
+        "link": "attendees: [[Ada Lovelace]]",
+        "to": "People/Ada Lovelace.md"
+      },
+      {
+        "link": "attendees: [[Grace Hopper]]",
+        "to": "People/Grace Hopper.md"
+      }
+    ],
+    "Notes/Ünïcode Café.md": [
+      {
+        "link": "[[日本語のノート|日本語]]",
+        "to": "Notes/日本語のノート.md"
+      },
+      {
+        "link": "![[pixel.png|2x2]]",
+        "to": "Attachments/pixel.png",
+        "why": "the size after the pipe is not part of the name"
+      }
+    ],
+    "Notes/Заметки.md": [
+      {
+        "link": "[[Welcome]]",
+        "to": "Welcome.md"
+      }
+    ],
+    "Notes/日本語のノート.md": [
+      {
+        "link": "[[Ünïcode Café]]",
+        "to": "Notes/Ünïcode Café.md"
+      },
+      {
+        "link": "[[Заметки]]",
+        "to": "Notes/Заметки.md"
+      }
+    ],
+    "People/Ada Lovelace.md": [
+      {
+        "link": "[[Robsidian Roadmap]]",
+        "to": "Projects/Robsidian Roadmap.md"
+      },
+      {
+        "link": "[[Website Redesign]]",
+        "to": "Projects/Website Redesign.md"
+      },
+      {
+        "link": "[[Ada]]",
+        "to": null,
+        "why": "an alias is not a link target: this note lists the alias Ada, and Obsidian leaves the link unresolved"
+      }
+    ],
+    "People/Grace Hopper.md": [
+      {
+        "link": "[[Website Redesign]]",
+        "to": "Projects/Website Redesign.md"
+      }
+    ],
+    "Projects/Archive/Old Project.md": [
+      {
+        "link": "[[Robsidian Roadmap]]",
+        "to": "Projects/Robsidian Roadmap.md",
+        "why": "the note is in the parent folder: found by name anywhere"
+      }
+    ],
+    "Projects/Kanban Board.md": [
+      {
+        "link": "[[Robsidian Roadmap]]",
+        "to": "Projects/Robsidian Roadmap.md"
+      }
+    ],
+    "Projects/Robsidian Roadmap.md": [
+      {
+        "link": "[[Ada Lovelace]]",
+        "to": "People/Ada Lovelace.md"
+      },
+      {
+        "link": "[[Kanban Board#Doing|board]]",
+        "to": "Projects/Kanban Board.md",
+        "fragment": "heading"
+      },
+      {
+        "link": "[[Block References#^quote-1]]",
+        "to": "Reference/Block References.md",
+        "fragment": "block"
+      },
+      {
+        "link": "[[2027-01-15]]",
+        "to": null
+      },
+      {
+        "link": "owner: [[Ada Lovelace]]",
+        "to": "People/Ada Lovelace.md"
+      },
+      {
+        "link": "related: [[Website Redesign]]",
+        "to": "Projects/Website Redesign.md"
+      },
+      {
+        "link": "related: [[Kanban Board|Board]]",
+        "to": "Projects/Kanban Board.md"
+      }
+    ],
+    "Projects/Website Redesign.md": [
+      {
+        "link": "[[Grace Hopper]]",
+        "to": "People/Grace Hopper.md"
+      },
+      {
+        "link": "[[Grace Hopper\\|Grace]]",
+        "to": "People/Grace Hopper.md",
+        "why": "the backslash escapes the pipe in a table cell"
+      },
+      {
+        "link": "[[Ada Lovelace]]",
+        "to": "People/Ada Lovelace.md"
+      },
+      {
+        "link": "[[Inbox#Inbox]]",
+        "to": "Inbox.md",
+        "fragment": "heading"
+      },
+      {
+        "link": "![[pixel.png]]",
+        "to": "Attachments/pixel.png"
+      },
+      {
+        "link": "[[Robsidian Roadmap]]",
+        "to": "Projects/Robsidian Roadmap.md"
+      },
+      {
+        "link": "[moodboard](Attachments/whitepaper.pdf)",
+        "to": "Attachments/whitepaper.pdf"
+      },
+      {
+        "link": "[style guide](Reference/Markdown%20Syntax%20Tour.md#Headings)",
+        "to": "Reference/Markdown Syntax Tour.md",
+        "fragment": "heading"
+      }
+    ],
+    "Reference/Block References.md": [
+      {
+        "link": "[[#^para-1]]",
+        "to": "Reference/Block References.md",
+        "fragment": "block"
+      },
+      {
+        "link": "[[Links Showcase#^local-block]]",
+        "to": "Reference/Links Showcase.md",
+        "fragment": "block"
+      },
+      {
+        "link": "![[Block References#^quote-1]]",
+        "to": "Reference/Block References.md",
+        "fragment": "block"
+      }
+    ],
+    "Reference/Broken Frontmatter.md": [
+      {
+        "link": "[[Welcome]]",
+        "to": "Welcome.md"
+      }
+    ],
+    "Reference/Callouts Showcase.md": [
+      {
+        "link": "[[Welcome|link]]",
+        "to": "Welcome.md"
+      }
+    ],
+    "Reference/Embeds.md": [
+      {
+        "link": "![[pixel.png]]",
+        "to": "Attachments/pixel.png"
+      },
+      {
+        "link": "![[pixel.png|100]]",
+        "to": "Attachments/pixel.png"
+      },
+      {
+        "link": "![[pixel.png|100x50]]",
+        "to": "Attachments/pixel.png"
+      },
+      {
+        "link": "![[pixel.png|alt text]]",
+        "to": "Attachments/pixel.png"
+      },
+      {
+        "link": "![[whitepaper.pdf]]",
+        "to": "Attachments/whitepaper.pdf"
+      },
+      {
+        "link": "![[whitepaper.pdf#page=2]]",
+        "to": "Attachments/whitepaper.pdf",
+        "fragment": "ignored",
+        "why": "the part after # is for the PDF viewer"
+      },
+      {
+        "link": "![[Welcome]]",
+        "to": "Welcome.md"
+      },
+      {
+        "link": "![[Welcome#Where to go next]]",
+        "to": "Welcome.md",
+        "fragment": "heading"
+      },
+      {
+        "link": "![[Block References#^quote-1]]",
+        "to": "Reference/Block References.md",
+        "fragment": "block"
+      },
+      {
+        "link": "![[Notes/日本語のノート]]",
+        "to": "Notes/日本語のノート.md"
+      },
+      {
+        "link": "![A pixel](Attachments/pixel.png)",
+        "to": "Attachments/pixel.png"
+      },
+      {
+        "link": "![Spaces](Attachments/my%20picture.png)",
+        "to": null,
+        "why": "no such file"
+      },
+      {
+        "link": "[[escaped bang]]",
+        "to": null,
+        "why": "\\![[...]] is a link, not an embed, and no note has that name"
+      }
+    ],
+    "Reference/Links Showcase.md": [
+      {
+        "link": "[[Welcome]]",
+        "to": "Welcome.md"
+      },
+      {
+        "link": "[[Projects/Robsidian Roadmap]]",
+        "to": "Projects/Robsidian Roadmap.md"
+      },
+      {
+        "link": "[[Welcome|the front page]]",
+        "to": "Welcome.md"
+      },
+      {
+        "link": "[[Markdown Syntax Tour#Headings]]",
+        "to": "Reference/Markdown Syntax Tour.md",
+        "fragment": "heading"
+      },
+      {
+        "link": "[[Markdown Syntax Tour#Headings#Third level]]",
+        "to": "Reference/Markdown Syntax Tour.md",
+        "fragment": "missingHeading",
+        "why": "the heading there is \"Third level with code and a link\": a heading link needs the whole text"
+      },
+      {
+        "link": "[[Block References#^quote-1]]",
+        "to": "Reference/Block References.md",
+        "fragment": "block"
+      },
+      {
+        "link": "[[Markdown Syntax Tour#Tables|see the tables]]",
+        "to": "Reference/Markdown Syntax Tour.md",
+        "fragment": "heading"
+      },
+      {
+        "link": "[[#Wikilinks]]",
+        "to": "Reference/Links Showcase.md",
+        "fragment": "heading"
+      },
+      {
+        "link": "[[#^local-block]]",
+        "to": "Reference/Links Showcase.md",
+        "fragment": "block"
+      },
+      {
+        "link": "[[ Welcome ]]",
+        "to": "Welcome.md"
+      },
+      {
+        "link": "[[Welcome.md]]",
+        "to": "Welcome.md"
+      },
+      {
+        "link": "[[Does Not Exist]]",
+        "to": null
+      },
+      {
+        "link": "[[Welcome\\|escaped pipe]]",
+        "to": "Welcome.md"
+      },
+      {
+        "link": "[[Inbox\\|another]]",
+        "to": "Inbox.md"
+      },
+      {
+        "link": "[Roadmap](Projects/Robsidian%20Roadmap.md)",
+        "to": "Projects/Robsidian Roadmap.md"
+      },
+      {
+        "link": "[Roadmap, angle brackets](<Projects/Robsidian Roadmap.md>)",
+        "to": "Projects/Robsidian Roadmap.md"
+      },
+      {
+        "link": "[Heading in other note](Markdown%20Syntax%20Tour.md#Inline%20formatting)",
+        "to": "Reference/Markdown Syntax Tour.md",
+        "fragment": "heading"
+      },
+      {
+        "link": "[Same note heading](#Markdown-links)",
+        "to": "Reference/Links Showcase.md",
+        "fragment": "missingHeading",
+        "why": "the heading is \"Markdown links\"; a hyphen is not a space in Obsidian"
+      },
+      {
+        "link": "[Block link](Block%20References.md#^quote-1)",
+        "to": "Reference/Block References.md",
+        "fragment": "block"
+      },
+      {
+        "link": "[Unicode](Notes/%E6%97%A5%E6%9C%AC%E8%AA%9E%E3%81%AE%E3%83%8E%E3%83%BC%E3%83%88.md)",
+        "to": "Notes/日本語のノート.md"
+      },
+      {
+        "link": "[Attachment](Attachments/whitepaper.pdf)",
+        "to": "Attachments/whitepaper.pdf"
+      },
+      {
+        "link": "[Reference style][ref]",
+        "to": "Welcome.md"
+      },
+      {
+        "link": "related: [[Welcome]]",
+        "to": "Welcome.md"
+      },
+      {
+        "link": "sources: [[Books/Deep Work|the book]]",
+        "to": "Books/Deep Work.md"
+      }
+    ],
+    "Reference/Markdown Syntax Tour.md": [
+      {
+        "link": "[[Welcome|a link]]",
+        "to": "Welcome.md"
+      },
+      {
+        "link": "[[Inbox]]",
+        "to": "Inbox.md"
+      },
+      {
+        "link": "[[Welcome]]",
+        "to": "Welcome.md"
+      },
+      {
+        "link": "[[Links Showcase]]",
+        "to": "Reference/Links Showcase.md"
+      }
+    ],
+    "Reference/Properties Showcase.md": [
+      {
+        "link": "link: [[Welcome]]",
+        "to": "Welcome.md"
+      },
+      {
+        "link": "links: [[Inbox]]",
+        "to": "Inbox.md"
+      },
+      {
+        "link": "links: [[Books/Deep Work#Highlights|highlights]]",
+        "to": "Books/Deep Work.md",
+        "fragment": "heading"
+      },
+      {
+        "link": "mixed: [[Ada Lovelace]]",
+        "to": "People/Ada Lovelace.md"
+      }
+    ],
+    "Reference/Tasks Showcase.md": [
+      {
+        "link": "[[Welcome]]",
+        "to": "Welcome.md"
+      }
+    ],
+    "Resolution/Alpha/Sibling.md": [
+      {
+        "link": "[[Twin]]",
+        "to": "Resolution/Alpha/Twin.md",
+        "why": "the Twin in the note's own folder, which is also the shorter path"
+      },
+      {
+        "link": "[relative](Twin.md)",
+        "to": "Resolution/Alpha/Twin.md"
+      },
+      {
+        "link": "[index](../Index.md)",
+        "to": "Resolution/Index.md"
+      },
+      {
+        "link": "[deep](../Beta/Deep/Twin.md)",
+        "to": "Resolution/Beta/Deep/Twin.md"
+      },
+      {
+        "link": "[[Deep/Twin]]",
+        "to": "Resolution/Beta/Deep/Twin.md",
+        "why": "the end of a path"
+      },
+      {
+        "link": "![[diagram.png]]",
+        "to": "Resolution/Beta/Deep/diagram.png",
+        "why": "an attachment is found anywhere"
+      },
+      {
+        "link": "[[Name with spaces]]",
+        "to": "Resolution/Alpha/Name with spaces.md"
+      }
+    ],
+    "Resolution/Beta/Deep/Twin.md": [
+      {
+        "link": "[[Index]]",
+        "to": "Resolution/Index.md"
+      }
+    ],
+    "Resolution/Index.md": [
+      {
+        "link": "[[Index]]",
+        "to": "Resolution/Index.md"
+      },
+      {
+        "link": "[[index]]",
+        "to": "Resolution/Index.md",
+        "why": "case does not matter"
+      },
+      {
+        "link": "[[INDEX.md]]",
+        "to": "Resolution/Index.md"
+      },
+      {
+        "link": "[[Twin]]",
+        "to": "Resolution/Alpha/Twin.md",
+        "why": "two notes called Twin: Obsidian takes the shorter path"
+      },
+      {
+        "link": "[[Alpha/Twin]]",
+        "to": "Resolution/Alpha/Twin.md"
+      },
+      {
+        "link": "[[Deep/Twin]]",
+        "to": "Resolution/Beta/Deep/Twin.md"
+      },
+      {
+        "link": "[[Beta/Deep/Twin]]",
+        "to": "Resolution/Beta/Deep/Twin.md"
+      },
+      {
+        "link": "[[Resolution/Beta/Deep/Twin]]",
+        "to": "Resolution/Beta/Deep/Twin.md"
+      },
+      {
+        "link": "[[lpha/Twin]]",
+        "to": null,
+        "why": "a path matches whole folder names only"
+      },
+      {
+        "link": "[[Version 1.2 notes]]",
+        "to": "Resolution/Version 1.2 notes.md",
+        "why": "a dot in the name is not an extension"
+      },
+      {
+        "link": "[[Twin#Second]]",
+        "to": "Resolution/Alpha/Twin.md",
+        "fragment": "heading"
+      },
+      {
+        "link": "[[Twin#Third]]",
+        "to": "Resolution/Alpha/Twin.md",
+        "fragment": "missingHeading",
+        "why": "the note is found; the heading is not"
+      },
+      {
+        "link": "[[Twin#^twin-block]]",
+        "to": "Resolution/Alpha/Twin.md",
+        "fragment": "block"
+      },
+      {
+        "link": "[[Twin#^nope]]",
+        "to": "Resolution/Alpha/Twin.md",
+        "fragment": "missingBlock"
+      },
+      {
+        "link": "[[Resolver]]",
+        "to": null,
+        "why": "Resolver is an alias of this note; aliases are not link targets"
+      },
+      {
+        "link": "[[Alpha]]",
+        "to": null,
+        "why": "a folder is not a file"
+      },
+      {
+        "link": "[[../Welcome]]",
+        "to": "Welcome.md"
+      },
+      {
+        "link": "[[./Index]]",
+        "to": "Resolution/Index.md"
+      },
+      {
+        "link": "[[../../Welcome]]",
+        "to": null,
+        "why": "climbs out of the vault"
+      },
+      {
+        "link": "[[#Wikilinks]]",
+        "to": "Resolution/Index.md",
+        "fragment": "heading"
+      },
+      {
+        "link": "[[#Nowhere]]",
+        "to": "Resolution/Index.md",
+        "fragment": "missingHeading"
+      },
+      {
+        "link": "[[#^idx-block]]",
+        "to": "Resolution/Index.md",
+        "fragment": "block"
+      },
+      {
+        "link": "![[diagram.png]]",
+        "to": "Resolution/Beta/Deep/diagram.png"
+      },
+      {
+        "link": "![[Beta/Deep/diagram.png|200]]",
+        "to": "Resolution/Beta/Deep/diagram.png"
+      },
+      {
+        "link": "![[chart.png]]",
+        "to": "Resolution/Chart.PNG",
+        "why": "the extension is compared without case too"
+      },
+      {
+        "link": "![[missing.png]]",
+        "to": null
+      },
+      {
+        "link": "![[Twin#Second]]",
+        "to": "Resolution/Alpha/Twin.md",
+        "fragment": "heading"
+      },
+      {
+        "link": "[Exact](Alpha/Twin.md)",
+        "to": "Resolution/Alpha/Twin.md"
+      },
+      {
+        "link": "[Spaces](Alpha/Name%20with%20spaces.md)",
+        "to": "Resolution/Alpha/Name with spaces.md"
+      },
+      {
+        "link": "[No extension](Alpha/Twin)",
+        "to": "Resolution/Alpha/Twin.md"
+      },
+      {
+        "link": "[Up](../Welcome.md)",
+        "to": "Welcome.md"
+      },
+      {
+        "link": "[Dot](./Alpha/Twin.md#Second)",
+        "to": "Resolution/Alpha/Twin.md",
+        "fragment": "heading"
+      },
+      {
+        "link": "[Bare](Twin.md)",
+        "to": "Resolution/Alpha/Twin.md"
+      },
+      {
+        "link": "[Broken](Alpha/Nope.md)",
+        "to": null
+      },
+      {
+        "link": "[Attachment](../Attachments/whitepaper.pdf#page=2)",
+        "to": "Attachments/whitepaper.pdf",
+        "fragment": "ignored"
+      },
+      {
+        "link": "[Block](Alpha/Twin.md#^twin-block)",
+        "to": "Resolution/Alpha/Twin.md",
+        "fragment": "block"
+      },
+      {
+        "link": "related: [[Alpha/Twin]]",
+        "to": "Resolution/Alpha/Twin.md"
+      }
+    ],
+    "Templates/Daily Template.md": [
+      {
+        "link": "[[{{yesterday}}]]",
+        "to": null,
+        "why": "a template placeholder, not a note"
+      },
+      {
+        "link": "[[{{tomorrow}}]]",
+        "to": null
+      }
+    ],
+    "Welcome.md": [
+      {
+        "link": "[[Projects/Robsidian Roadmap|The roadmap]]",
+        "to": "Projects/Robsidian Roadmap.md"
+      },
+      {
+        "link": "[[Projects/Kanban Board]]",
+        "to": "Projects/Kanban Board.md"
+      },
+      {
+        "link": "[[Daily/2026-12-01]]",
+        "to": "Daily/2026-12-01.md"
+      },
+      {
+        "link": "[[Ada Lovelace]]",
+        "to": "People/Ada Lovelace.md"
+      },
+      {
+        "link": "[[Grace Hopper|Grace]]",
+        "to": "People/Grace Hopper.md"
+      },
+      {
+        "link": "[[Markdown Syntax Tour]]",
+        "to": "Reference/Markdown Syntax Tour.md"
+      },
+      {
+        "link": "[Website redesign](Projects/Website%20Redesign.md)",
+        "to": "Projects/Website Redesign.md"
+      },
+      {
+        "link": "[[日本語のノート]]",
+        "to": "Notes/日本語のノート.md"
+      },
+      {
+        "link": "[[Ünïcode Café]]",
+        "to": "Notes/Ünïcode Café.md"
+      },
+      {
+        "link": "[[Заметки]]",
+        "to": "Notes/Заметки.md"
+      },
+      {
+        "link": "![[pixel.png|40]]",
+        "to": "Attachments/pixel.png"
+      },
+      {
+        "link": "[[Tags Showcase]]",
+        "to": "Reference/Tags Showcase.md"
+      }
+    ]
+  }
+}
