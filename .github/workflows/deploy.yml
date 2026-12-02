@@ -79,6 +79,16 @@ jobs:
           packageManager: pnpm
           command: deploy
 
+      # P1-18: prove the passkey lock on the live site (a fresh headless browser, no real data).
+      - name: Passkey lock check on the deployed site
+        if: steps.secrets.outputs.present == 'true' && github.event_name == 'push'
+        working-directory: apps/web
+        env:
+          BASE_URL: https://robsidian-web.42dev.workers.dev/
+        run: |
+          pnpm exec playwright install --with-deps chromium
+          node e2e/passkey-lock.mjs
+
       - name: Upload preview version
         id: preview
         if: steps.secrets.outputs.present == 'true' && github.event_name == 'pull_request'

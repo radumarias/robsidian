@@ -7,6 +7,15 @@ one after the other; the first failure stops the chain with a non-zero exit code
 note with `[[...]]`, rename the target from the file tree (the link is rewritten, read through
 the core because Live Preview hides brackets), search and open the hit, reload.
 
+`passkey-lock.mjs` is P1-18's check ([docs/design/temp-lock.md](../../../docs/design/temp-lock.md)):
+a vault made with a passkey opens only with the passkey or the recovery phrase, and both give
+the same key. The passkey is a CDP virtual authenticator with PRF. It opens the app on
+`http://localhost:4460/` (WebAuthn refuses an IP address as the relying party), or on
+`BASE_URL`, for example the deployed site: `BASE_URL=https://robsidian-web.42dev.workers.dev/
+node e2e/passkey-lock.mjs`. Preview hosts of pull requests do not offer passkeys, so the
+script fails there. The lock is an access gate, not encryption: notes stay unencrypted at
+rest until Phase 4.
+
 ## Locally
 
 ```sh

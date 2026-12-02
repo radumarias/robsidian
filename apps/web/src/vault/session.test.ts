@@ -7,13 +7,20 @@ import { MemoryTreeSource } from "../filetree/memory.ts";
 import { SwitchableTreeSource } from "../filetree/switchable.ts";
 import { initialLayout, layoutReducer, type LayoutAction } from "../layout/model.ts";
 import { createMemoryStorage } from "../storage/storage.ts";
-import { createVaultSession, LAST_VAULT_KEY, STORAGE_UNSUPPORTED } from "./session.ts";
+import type { LockRecord } from "../lock/format.ts";
+import { createVaultSession, LAST_VAULT_KEY, LOCK_UNREADABLE, STORAGE_UNSUPPORTED, type HeldKey } from "./session.ts";
 
 const summary = (vaultId: string, name: string): VaultSummary => ({ vaultId, name, createdAt: 1, lastOpenedAt: null }) as VaultSummary;
 const busy = () =>
   new CoreRequestError({ kind: "busy", code: "vaultInUse", message: "open elsewhere", retryable: true, fileId: null, path: null, detail: null } as unknown as CoreError);
 
-function setup(reply: (r: Request) => unknown) {
+interface LockDep {
+  read(vaultId: string): LockRecord | null;
+  remove(vaultId: string): void;
+  ids?(): string[];
+}
+
+function setup(reply: (r: Request) => unknown, lock?: LockDep, onLock?: () => void) {
   const sent: Request[] = [];
   const client = {
     request: vi.fn(async (r: Request) => {
@@ -31,8 +38,8 @@ function setup(reply: (r: Request) => unknown) {
   const sample = new MemoryTreeSource();
   const tree = new SwitchableTreeSource(sample);
   const storage = createMemoryStorage();
-  const session = createVaultSession({ client: () => client as never, storage, tree, sample, shell });
-  return { session, sent, storage, tree, sample, tabs: () => layout };
+  const session = createVaultSession({ client: () => client as never, storage, tree, sample, shell, lock, onLock });
+  return { session, sent, storage, tree, sample, tabs: () => layout, dispatch: shell.getState().dispatch };
 }
 
 const vaultReplies = (r: Request): unknown => {
@@ -135,5 +142,180 @@ describe("the vault session", () => {
     await session.remove("v1");
     expect(sent[0]).toEqual({ type: "deleteVault", vaultId: "v1" });
     expect(storage.getItem(LAST_VAULT_KEY)).toBeNull();
+  });
+});
+
+describe("a locked vault (P1-18)", () => {
+  const record = { version: 1, rpId: "localhost" } as unknown as LockRecord;
+  const lockOf = (ids: string[], records = new Map(ids.map((id) => [id, record]))) => ({
+    read: (id: string) => records.get(id) ?? null,
+    remove: vi.fn((id: string) => void records.delete(id)),
+    ids: () => [...records.keys()],
+  });
+  const heldKey = (): HeldKey & { wiped: boolean } => {
+    const k = { wiped: false, wipe: () => void (k.wiped = true), fingerprint: async () => "fp" };
+    return k;
+  };
+
+  it("shows the lock screen without opening the vault in the core", async () => {
+    const { session, sent, storage } = setup(vaultReplies, lockOf(["v1"]));
+    storage.setItem(LAST_VAULT_KEY, "v1");
+    await session.start("");
+    expect(session.use.getState().phase).toEqual({ phase: "locked", vaultId: "v1", name: "My vault", record });
+    expect(session.use.getState().lockedIds).toEqual(["v1"]);
+    expect(sent.map((r) => r.type)).toEqual(["listVaults"]);
+    expect(await session.fingerprint()).toBeNull();
+  });
+
+  it("keeps the vault locked when its lock data cannot be read", async () => {
+    const lock = { read: () => { throw new Error("SecurityError"); }, remove: () => {} };
+    const { session, sent } = setup(vaultReplies, lock);
+    await session.open("v1");
+    const phase = session.use.getState().phase;
+    expect(phase).toMatchObject({ phase: "locked", vaultId: "v1", record: null });
+    expect(phase.phase === "locked" && phase.problem).toContain(LOCK_UNREADABLE);
+    expect(sent.map((r) => r.type)).not.toContain("openVault");
+  });
+
+  it("opens after unlock, and Lock vault closes it, clears its tabs and wipes the key", async () => {
+    setDocumentSourceFactory(memoryDocumentSource);
+    const onLock = vi.fn();
+    const { session, sent, tabs, storage } = setup(vaultReplies, lockOf(["v1"]), onLock);
+    await session.open("v1");
+    const key = heldKey();
+    await session.unlock("v1", key);
+    expect(session.use.getState().phase).toMatchObject({ phase: "open" });
+    expect(session.use.getState().unlocked).toBe(true);
+    expect(await session.fingerprint()).toBe("fp");
+    await session.lock();
+    expect(sent.slice(-2).map((r) => r.type)).toEqual(["unsubscribe", "closeVault"]);
+    expect(session.use.getState().phase).toEqual({ phase: "locked", vaultId: "v1", name: "My vault", record });
+    expect(session.use.getState().unlocked).toBe(false);
+    expect(key.wiped).toBe(true);
+    expect(onLock).toHaveBeenCalledOnce();
+    expect(JSON.stringify(tabs())).not.toContain(".md");
+    expect(getDocumentSourceFactory()).toBe(memoryDocumentSource);
+    // A reload goes back to the lock screen: the last vault is kept, the key is not.
+    expect(storage.getItem(LAST_VAULT_KEY)).toBe("v1");
+    await session.open("v1");
+    expect(session.use.getState().phase).toMatchObject({ phase: "locked" });
+  });
+
+  it("closes the vault's note tabs when it locks", async () => {
+    setDocumentSourceFactory(memoryDocumentSource);
+    const { session, tabs, dispatch } = setup(vaultReplies, lockOf(["v1"]));
+    await session.unlock("v1", heldKey());
+    dispatch({ type: "openTab", path: "Kept.md", title: "Kept" });
+    dispatch({ type: "openTab", path: "file:1/local.md", title: "local" });
+    expect(JSON.stringify(tabs())).toContain("Kept.md");
+    await session.lock();
+    expect(JSON.stringify(tabs())).not.toContain("Kept.md");
+    // A single file from the user's disk is not the vault's: it stays.
+    expect(JSON.stringify(tabs())).toContain("file:1/local.md");
+  });
+
+  it("drops the key when a locked vault is closed, and its record when it is deleted", async () => {
+    const lock = lockOf(["v1"]);
+    const { session } = setup(vaultReplies, lock);
+    const key = heldKey();
+    await session.unlock("v1", key);
+    await session.close();
+    expect(key.wiped).toBe(true);
+    await session.open("v1");
+    expect(session.use.getState().phase).toMatchObject({ phase: "locked" });
+    await session.remove("v1");
+    expect(lock.remove).toHaveBeenCalledWith("v1");
+  });
+
+  it("creates a protected vault into the setup, and opens vaults without a lock as before", async () => {
+    const { session, sent } = setup((r) => (r.type === "listVaults" ? [] : vaultReplies(r)), lockOf([]));
+    await session.create("My vault", { protect: true });
+    expect(session.use.getState().phase).toEqual({ phase: "protecting", vaultId: "v1", name: "My vault" });
+    expect(sent.map((r) => r.type)).not.toContain("openVault");
+    await session.open("v1");
+    expect(session.use.getState().phase).toMatchObject({ phase: "open" });
+    expect(session.use.getState().unlocked).toBe(false);
+    await session.lock();
+    expect(session.use.getState().phase).toMatchObject({ phase: "open" });
+  });
+
+  it("closes restored note tabs when a vault opens locked, and masks shared panels", async () => {
+    const { session, tabs, dispatch } = setup(vaultReplies, lockOf(["v1"]));
+    dispatch({ type: "openTab", path: "Secret.md", title: "Secret" });
+    await session.open("v1");
+    expect(session.use.getState().phase).toMatchObject({ phase: "locked" });
+    expect(JSON.stringify(tabs())).not.toContain("Secret");
+    expect(session.use.getState().masked).toBe(true);
+    await session.unlock("v1", heldKey());
+    expect(session.use.getState().masked).toBe(false);
+    await session.lock();
+    expect(session.use.getState().masked).toBe(true);
+  });
+
+  it("closes restored note tabs in the sample vault while a vault is locked", async () => {
+    const { session, tabs, dispatch, sent } = setup(vaultReplies, lockOf(["v1"]));
+    dispatch({ type: "openTab", path: "Secret.md", title: "Secret" });
+    await session.start("?vault=sample");
+    expect(session.use.getState().phase).toEqual({ phase: "sample" });
+    expect(session.use.getState().masked).toBe(true);
+    expect(JSON.stringify(tabs())).not.toContain("Secret");
+    expect(sent).toEqual([]);
+    // Without a lock anywhere, the sample keeps its tabs as before.
+    const plain = setup(vaultReplies, lockOf([]));
+    plain.dispatch({ type: "openTab", path: "Welcome.md", title: "Welcome" });
+    await plain.session.start("?vault=sample");
+    expect(plain.session.use.getState().masked).toBe(false);
+    expect(JSON.stringify(plain.tabs())).toContain("Welcome.md");
+  });
+
+  it("masks when the lock data cannot be listed", async () => {
+    const lock = { ...lockOf([]), ids: () => { throw new Error("SecurityError"); } };
+    const { session } = setup(vaultReplies, lock);
+    await session.start("?vault=sample");
+    expect(session.use.getState().masked).toBe(true);
+  });
+
+  it("locks even when closing the vault fails, and still wipes the key and closes the tabs", async () => {
+    setDocumentSourceFactory(memoryDocumentSource);
+    const onLock = vi.fn(() => {
+      throw new Error("onLock broke");
+    });
+    const { session, tree, tabs, dispatch } = setup(vaultReplies, lockOf(["v1"]), onLock);
+    const key = heldKey();
+    await session.unlock("v1", key);
+    dispatch({ type: "openTab", path: "Kept.md", title: "Kept" });
+    vi.spyOn(tree, "setTarget").mockRejectedValueOnce(new Error("tree broke"));
+    await session.lock();
+    expect(session.use.getState().phase).toMatchObject({ phase: "locked", vaultId: "v1" });
+    expect(key.wiped).toBe(true);
+    expect(onLock).toHaveBeenCalled();
+    expect(JSON.stringify(tabs())).not.toContain("Kept.md");
+    expect(session.use.getState().notice).toContain("tree broke");
+    expect(await session.fingerprint()).toBeNull();
+  });
+
+  it("does not wipe the live key on a second unlock with the same key", async () => {
+    const { session } = setup(vaultReplies, lockOf(["v1"]));
+    const key = heldKey();
+    await session.unlock("v1", key);
+    await session.unlock("v1", key);
+    expect(key.wiped).toBe(false);
+    expect(await session.fingerprint()).toBe("fp");
+    // Another key replaces it, and the old one is wiped.
+    const next = heldKey();
+    await session.unlock("v1", next);
+    expect(key.wiped).toBe(true);
+    expect(next.wiped).toBe(false);
+  });
+
+  it("forgets the key when the unlocked vault does not open", async () => {
+    const { session } = setup((r) => (r.type === "openVault" ? busy() : vaultReplies(r)), lockOf(["v1"]));
+    const key = heldKey();
+    await session.unlock("v1", key);
+    expect(session.use.getState().phase).toMatchObject({ phase: "elsewhere" });
+    expect(key.wiped).toBe(true);
+    // Trying again from "open elsewhere" asks for the lock again.
+    await session.open("v1");
+    expect(session.use.getState().phase).toMatchObject({ phase: "locked" });
   });
 });

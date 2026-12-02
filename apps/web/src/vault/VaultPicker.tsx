@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from "react";
 import type { VaultSummary } from "../core/protocol.gen.ts";
 import { useCoreStatus } from "../core/useCore.ts";
+import { passkeysOffered } from "../lock/index.ts";
 import { useVaultSession, vaultSession } from "./instance.ts";
 
 const when = (ms: number | null) => (ms === null ? "never opened" : `opened ${new Date(ms).toLocaleString()}`);
@@ -13,10 +14,13 @@ export function VaultPicker() {
   const phase = useVaultSession((s) => s.phase);
   const vaults = useVaultSession((s) => s.vaults);
   const notice = useVaultSession((s) => s.notice);
+  const lockedIds = useVaultSession((s) => s.lockedIds);
   const core = useCoreStatus();
   const [name, setName] = useState("My vault");
   const [confirming, setConfirming] = useState<VaultSummary | null>(null);
   const [busy, setBusy] = useState(false);
+  const [protect, setProtect] = useState(false);
+  const offerPasskey = passkeysOffered();
 
   const run = async (fn: () => Promise<void>) => {
     setBusy(true);
@@ -29,7 +33,7 @@ export function VaultPicker() {
 
   const create = (e: FormEvent) => {
     e.preventDefault();
-    if (name.trim()) void run(() => vaultSession.create(name.trim()));
+    if (name.trim()) void run(() => vaultSession.create(name.trim(), { protect: offerPasskey && protect }));
   };
 
   let body;
@@ -89,7 +93,10 @@ export function VaultPicker() {
             {vaults.map((v) => (
               <li key={v.vaultId} className="vault-row">
                 <button type="button" className="vault-open" onClick={() => void run(() => vaultSession.open(v.vaultId))} disabled={busy}>
-                  <span className="vault-name">{v.name}</span>
+                  <span className="vault-name">
+                    {v.name}
+                    {lockedIds.includes(v.vaultId) && <span className="vault-locked"> · Locked</span>}
+                  </span>
                   <span className="vault-when">{when(v.lastOpenedAt)}</span>
                 </button>
                 <button type="button" className="btn btn-danger" aria-label={`Delete ${v.name}`} onClick={() => setConfirming(v)} disabled={busy}>
@@ -107,6 +114,16 @@ export function VaultPicker() {
               Create vault
             </button>
           </div>
+          {offerPasskey ? (
+            <label className="vault-check">
+              <input type="checkbox" checked={protect} onChange={(e) => setProtect(e.target.checked)} /> Protect with a passkey
+              <span className="vault-hint"> (asks for a passkey or a recovery phrase before the vault opens; notes are not encrypted yet)</span>
+            </label>
+          ) : (
+            <p className="vault-hint" data-testid="passkey-not-offered">
+              Passkey protection is offered on the main site only: a passkey works only on the web address it was made on.
+            </p>
+          )}
           <p className="vault-hint">Notes are kept in this browser&apos;s private storage. Export to move them elsewhere.</p>
         </form>
       </>
