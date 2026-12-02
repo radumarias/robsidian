@@ -1099,9 +1099,9 @@ detail: string | null, };
  * | `notFound` | `file`, `folder`, `session`, `subscription`, `vault`, `upload` |
  * | `alreadyExists` | `file`, `folder`, `vault` |
  * | `invalid` | `pathEmpty`, `pathSegment`, `pathNotUtf8`, `idMalformed`, `notANote`, `updateMalformed`, `badMessage`, `vaultMismatch`, `notADirectory`, `isADirectory`, `notEmpty`, `pathRejected`, `nameTooLong`, `nameCollision` |
- * | `conflict` | `changedInStorage`, `lineageChanged` |
+ * | `conflict` | `changedInStorage`, `lineageChanged`, `conflictCopy`, `collisionRenamed`, `resurrected`, `massDeleteHeld` |
  * | `unsupported` | `unknownRequest`, `capability`, `protocolVersion` |
- * | `denied` | `readOnlyVault`, `permissionLost`, `permissionDenied` |
+ * | `denied` | `readOnlyVault`, `permissionLost`, `permissionDenied`, `notEditable` |
  * | `closed` | `vaultClosed` |
  * | `busy` | `vaultInUse` |
  * | `interrupted` | `leaderChanged` |
@@ -1109,8 +1109,11 @@ detail: string | null, };
  * | `storage` | `io`, `quotaExceeded`, `noSpace`, `locked` |
  * | `corrupt` | `yjsUpdate`, `pathMap`, `stateStore` |
  * | `internal` | `bug`, `panic`, `other` |
+ *
+ * `conflictCopy`, `collisionRenamed`, `resurrected` and `massDeleteHeld` only ride on a
+ * `Warning` event: no request fails with them.
  */
-export type ErrorCode = "file" | "folder" | "session" | "subscription" | "vault" | "upload" | "pathEmpty" | "pathSegment" | "pathNotUtf8" | "idMalformed" | "notANote" | "updateMalformed" | "badMessage" | "vaultMismatch" | "notADirectory" | "isADirectory" | "notEmpty" | "pathRejected" | "nameTooLong" | "nameCollision" | "changedInStorage" | "lineageChanged" | "unknownRequest" | "capability" | "protocolVersion" | "readOnlyVault" | "permissionLost" | "permissionDenied" | "vaultClosed" | "vaultInUse" | "leaderChanged" | "cancelled" | "io" | "quotaExceeded" | "noSpace" | "locked" | "yjsUpdate" | "pathMap" | "stateStore" | "bug" | "panic" | "other";
+export type ErrorCode = "file" | "folder" | "session" | "subscription" | "vault" | "upload" | "pathEmpty" | "pathSegment" | "pathNotUtf8" | "idMalformed" | "notANote" | "updateMalformed" | "badMessage" | "vaultMismatch" | "notADirectory" | "isADirectory" | "notEmpty" | "pathRejected" | "nameTooLong" | "nameCollision" | "changedInStorage" | "lineageChanged" | "conflictCopy" | "collisionRenamed" | "resurrected" | "massDeleteHeld" | "unknownRequest" | "capability" | "protocolVersion" | "readOnlyVault" | "permissionLost" | "permissionDenied" | "notEditable" | "vaultClosed" | "vaultInUse" | "leaderChanged" | "cancelled" | "io" | "quotaExceeded" | "noSpace" | "locked" | "yjsUpdate" | "pathMap" | "stateStore" | "bug" | "panic" | "other";
 
 /**
  * The kind of an error. A client treats a kind it does not know as `internal`.

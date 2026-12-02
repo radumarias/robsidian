@@ -1,0 +1,495 @@
+//! The scan: files found on storage that the core does not track are imported, tracked
+//! files whose stat changed are merged as outside changes, and tracked files that are
+//! gone are trashed, behind the mass-delete guard.
+//!
+//! The listing is read without the lock. Each batch then takes the lock, confirms every
+//! decision with a fresh `stat`, skips paths an op-log row is changing, releases the lock
+//! and yields. A note whose merge needs the remote fetch (step 4) is merged after its
+//! batch, through [`merge_with_fetch`], which never awaits the fetch under the lock.
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use super::VaultInner;
+use super::model::{DiskRecord, Model};
+use super::outside::{self, Outcome};
+use super::persist::{self, DocKey, FileOp, Row, Source};
+use crate::api::{ErrorCode, Event, FileId, FileKind, LineageId, Origin, VaultPath};
+use crate::error::{Error, Result, Target};
+use crate::model::envelope::{self, Decoded};
+use crate::model::genesis::{genesis_id, genesis_update};
+use crate::model::vaultdoc::{Blob, FileRec, FileState, FolderState, Reg};
+use crate::model::{FolderId, Hash};
+use crate::storage::{EntryKind, FileStat, StorageErrorKind};
+use yrs::updates::encoder::Encode;
+
+/// Files per batch: one vault transaction and one lock hold each.
+pub(crate) const BATCH: usize = 200;
+
+/// The guard: more than this many files gone at once ...
+pub(crate) const MASS_DELETE_FILES: usize = 50;
+/// ... and more than this share of the tracked files (in percent) are held, not trashed.
+pub(crate) const MASS_DELETE_PERCENT: usize = 20;
+
+/// The paths an op-log row left in state is changing.
+async fn in_flight(m: &Model) -> Result<BTreeSet<VaultPath>> {
+    let ops = m
+        .state
+        .read(|conn| persist::load(conn).map(|l| l.ops))
+        .await?;
+    Ok(ops
+        .iter()
+        .flat_map(|(_, op): &(i64, FileOp)| op.paths().into_iter().cloned())
+        .collect())
+}
+
+fn tracked(m: &Model, path: &VaultPath) -> Option<FileId> {
+    m.files
+        .iter()
+        .find(|(_, r)| r.path.as_ref() == Some(path))
+        .map(|(id, _)| *id)
+}
+
+/// The whole scan.
+pub(crate) async fn scan(cx: &Arc<VaultInner>) -> Result<()> {
+    {
+        let m = cx.model.lock().await;
+        if cx.config.options.read_only || m.read_only {
+            return Ok(());
+        }
+    }
+    let entries = cx.files().list(None, true).await?;
+    let mut dirs = Vec::new();
+    let mut files = Vec::new();
+    for entry in entries {
+        if entry.path.is_hidden() {
+            continue;
+        }
+        match entry.stat.kind {
+            EntryKind::Dir => dirs.push(entry.path),
+            _ => files.push(entry.path),
+        }
+    }
+    dirs.sort_by_key(|p| p.as_str().matches('/').count());
+    files.sort();
+    let listed: BTreeSet<VaultPath> = files.iter().cloned().collect();
+    let listed_dirs: BTreeSet<VaultPath> = dirs.iter().cloned().collect();
+    let total = u32::try_from(files.len()).unwrap_or(u32::MAX);
+    {
+        let mut m = cx.model.lock().await;
+        let new: Vec<VaultPath> = dirs
+            .into_iter()
+            .filter(|d| !m.folders.values().any(|p| p == d))
+            .collect();
+        if !new.is_empty() {
+            import_paths(cx, &mut m, new).await?;
+            super::after::after_change(cx, &mut m, Origin::Disk).await?;
+        }
+    }
+    let mut done = 0u32;
+    for batch in files.chunks(BATCH) {
+        let fetch = {
+            let mut m = cx.model.lock().await;
+            let busy = in_flight(&m).await?;
+            let mut new = Vec::new();
+            let mut fetch = Vec::new();
+            for path in batch {
+                if busy.contains(path) {
+                    continue;
+                }
+                match look_at(cx, &mut m, path).await {
+                    Ok(Found::New) => new.push(path.clone()),
+                    Ok(Found::NeedFetch(id)) => fetch.push(id),
+                    Ok(Found::Done) => {}
+                    Err(error) => cx.warn(&error),
+                }
+            }
+            if !new.is_empty() {
+                import_paths(cx, &mut m, new).await?;
+            }
+            super::after::after_change(cx, &mut m, Origin::Disk).await?;
+            fetch
+        };
+        for id in fetch {
+            if let Err(error) = merge_with_fetch(cx, id, Source::Disk).await {
+                cx.warn(&error);
+            }
+        }
+        done = done.saturating_add(u32::try_from(batch.len()).unwrap_or(u32::MAX));
+        cx.emit(&Event::ScanProgress { done, total });
+        cx.env().yield_now().await;
+    }
+    let mut m = cx.model.lock().await;
+    vanished(cx, &mut m, &listed, &listed_dirs).await
+}
+
+enum Found {
+    Done,
+    New,
+    NeedFetch(FileId),
+}
+
+/// One listed file, under the lock, with a fresh `stat`.
+async fn look_at(cx: &Arc<VaultInner>, m: &mut Model, path: &VaultPath) -> Result<Found> {
+    let Some(stat) = cx.files().stat(path).await? else {
+        return Ok(Found::Done);
+    };
+    if stat.kind == EntryKind::Dir {
+        return Ok(Found::Done);
+    }
+    if let Some(id) = tracked(m, path) {
+        return merge_tracked(cx, m, id).await;
+    }
+    // An entry held with no file (the guard) whose file is back: reattached and merged.
+    let held = m.vault.view.file_at(path, m.case).filter(|id| {
+        m.files
+            .get(id)
+            .is_some_and(|r| r.path.is_none() && r.trash_path.is_none())
+    });
+    if let Some(id) = held
+        && let Some(record) = m.files.get(&id).cloned()
+    {
+        m.commit(vec![Row::PutFile(
+            id,
+            DiskRecord {
+                path: Some(path.clone()),
+                ..record
+            },
+        )])
+        .await?;
+        return merge_tracked(cx, m, id).await;
+    }
+    Ok(Found::New)
+}
+
+async fn merge_tracked(cx: &Arc<VaultInner>, m: &mut Model, id: FileId) -> Result<Found> {
+    match outside::merge_file(cx, m, id, Source::Disk, false).await? {
+        Outcome::NeedFetch => Ok(Found::NeedFetch(id)),
+        Outcome::Merged { write: true } => {
+            if super::flush::flush_note(cx, m, id).await? {
+                super::after::after_change(cx, m, Origin::Disk).await?;
+            }
+            Ok(Found::Done)
+        }
+        Outcome::Unchanged if m.dirty.contains(&id) => {
+            cx.arm_flush();
+            Ok(Found::Done)
+        }
+        Outcome::Bytes | Outcome::ConflictCopy => {
+            super::after::after_change(cx, m, Origin::Disk).await?;
+            Ok(Found::Done)
+        }
+        _ => Ok(Found::Done),
+    }
+}
+
+/// The outside change of one note, with step 4's fetch: the lock is dropped while the
+/// fetch runs, then the steps start again from step 1.
+pub(crate) async fn merge_with_fetch(
+    cx: &Arc<VaultInner>,
+    id: FileId,
+    source: Source,
+) -> Result<()> {
+    let mut fetched = false;
+    for _ in 0..4 {
+        let outcome = {
+            let mut m = cx.model.lock().await;
+            let outcome = outside::merge_file(cx, &mut m, id, source, fetched).await?;
+            match outcome {
+                Outcome::Merged { write: true } => {
+                    if super::flush::flush_note(cx, &mut m, id).await? {
+                        super::after::after_change(cx, &mut m, source.origin()).await?;
+                    }
+                }
+                Outcome::Bytes | Outcome::ConflictCopy => {
+                    super::after::after_change(cx, &mut m, source.origin()).await?;
+                }
+                _ => {}
+            }
+            outcome
+        };
+        if outcome != Outcome::NeedFetch {
+            return Ok(());
+        }
+        let Some(fetch) = cx.fetcher() else {
+            fetched = true;
+            continue;
+        };
+        let items = fetch.fetch(id).await;
+        let mut m = cx.model.lock().await;
+        super::replica::apply_items(cx, &mut m, items).await?;
+        fetched = true;
+    }
+    Ok(())
+}
+
+/// Imports files and folders the core does not track, in one vault transaction with one
+/// `rev`. A note gets its genesis written straight to state (no document is kept); an
+/// attachment, or a note that is not UTF-8, gets a `blob`.
+pub(crate) async fn import_paths(
+    cx: &Arc<VaultInner>,
+    m: &mut Model,
+    paths: Vec<VaultPath>,
+) -> Result<()> {
+    let rev = m.vault.snapshot.max_rev() + 1;
+    let mut folders = Vec::new();
+    let mut files: Vec<(FileId, FileRec)> = Vec::new();
+    let mut rows = Vec::new();
+    for path in paths {
+        if path.is_hidden() || tracked(m, &path).is_some() {
+            continue;
+        }
+        let Some(stat) = cx.files().stat(&path).await? else {
+            continue;
+        };
+        if stat.kind == EntryKind::Dir {
+            if m.vault.view.folder_at(&path).is_none() {
+                super::ops::ensure_folders(m, Some(&path), rev, false, &mut folders)?;
+            }
+            continue;
+        }
+        let bytes = match cx.files().read(&path).await {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind == StorageErrorKind::NotFound => continue,
+            Err(e) => return Err(e.into()),
+        };
+        let parent =
+            super::ops::ensure_folders(m, path.parent().as_ref(), rev, false, &mut folders)?;
+        let (rec, record, base) = new_entry(&path, stat, &bytes, rev, parent);
+        let id = FileId::generate(&*m.env);
+        if rec.kind == FileKind::Note && rec.genesis.is_none() && rec.blob.is_some() {
+            cx.warn(&outside::not_editable(id));
+        }
+        if let Some(base) = base {
+            rows.push(Row::EnsureDoc {
+                doc: DocKey::Note(id),
+                lineage: Some(LineageId::generate(&*m.env)),
+                base,
+            });
+        }
+        rows.push(Row::PutFile(id, record));
+        files.push((id, rec));
+    }
+    for (id, _, path) in &folders {
+        if cx
+            .files()
+            .stat(path)
+            .await?
+            .is_some_and(|s| s.kind == EntryKind::Dir)
+        {
+            rows.push(Row::PutFolder(*id, path.clone()));
+        }
+    }
+    if files.is_empty() && folders.is_empty() {
+        return Ok(());
+    }
+    let commit = m.change_vault(Source::Import, |vd, txn| {
+        for (id, rec, _) in &folders {
+            vd.insert_folder(txn, *id, rec);
+        }
+        for (id, rec) in &files {
+            vd.insert_file(txn, *id, rec);
+        }
+    });
+    let mut all: Vec<Row> = commit.into_iter().map(Row::Commit).collect();
+    all.append(&mut rows);
+    m.commit(all).await?;
+    Ok(())
+}
+
+/// The entry, disk record and genesis base for an imported file.
+fn new_entry(
+    path: &VaultPath,
+    stat: FileStat,
+    bytes: &[u8],
+    rev: u64,
+    parent: crate::model::vaultdoc::Parent,
+) -> (FileRec, DiskRecord, Option<Vec<u8>>) {
+    let hash = Hash::of(bytes);
+    let size = stat.size;
+    let decoded = path.is_note().then(|| envelope::decode(bytes));
+    let (genesis, blob, envelope, base) = match decoded {
+        Some(Decoded::Text { text, envelope }) => (
+            genesis_id(&text),
+            None,
+            Some(envelope),
+            Some(genesis_update(&text)),
+        ),
+        _ => (None, Some(Blob::after(None, hash, size)), None, None),
+    };
+    let rec = FileRec {
+        kind: if path.is_note() {
+            FileKind::Note
+        } else {
+            FileKind::Attachment
+        },
+        name: Reg::user(path.file_name().to_owned(), rev, 0),
+        parent: Reg::user(parent, rev, 0),
+        state: FileState::Live,
+        genesis,
+        blob,
+    };
+    let record = DiskRecord {
+        path: Some(path.clone()),
+        stat,
+        hash,
+        envelope,
+        trash_path: None,
+        suspended: false,
+    };
+    (rec, record, base)
+}
+
+/// `gone` for an entry this device trashes: the note document's state vector, or the
+/// recorded hash.
+async fn gone_here(m: &mut Model, id: FileId) -> Result<Vec<u8>> {
+    if outside::has_doc(m, id) {
+        return Ok(m.note_sv(id).await?.encode_v1());
+    }
+    Ok(m.files
+        .get(&id)
+        .map_or_else(Vec::new, |r| r.hash.0.to_vec()))
+}
+
+/// Tracked files and folders the listing did not show, each confirmed gone with a fresh
+/// `stat`. A dirty note's file is written again. The rest is trashed, unless that is more
+/// than [`MASS_DELETE_FILES`] files and more than [`MASS_DELETE_PERCENT`] percent of the
+/// tracked ones: then the entries stay live with no file (`dm_file.path` NULL), a
+/// `Warning` (`massDeleteHeld`) is sent, and the next scan decides again.
+async fn vanished(
+    cx: &Arc<VaultInner>,
+    m: &mut Model,
+    listed: &BTreeSet<VaultPath>,
+    listed_dirs: &BTreeSet<VaultPath>,
+) -> Result<()> {
+    let busy = in_flight(m).await?;
+    let mut gone: Vec<FileId> = Vec::new();
+    let candidates: Vec<(FileId, Option<VaultPath>)> = m
+        .files
+        .iter()
+        .filter_map(|(id, r)| match &r.path {
+            Some(p) if !listed.contains(p) && !busy.contains(p) => Some((*id, Some(p.clone()))),
+            None if r.trash_path.is_none() && m.vault.view.files.contains_key(id) => {
+                Some((*id, None))
+            }
+            _ => None,
+        })
+        .collect();
+    for (id, path) in candidates {
+        if let Some(path) = path
+            && cx.files().stat(&path).await?.is_some()
+        {
+            continue;
+        }
+        if outside::has_doc(m, id) && m.dirty.contains(&id) {
+            // Never trashed: the file is written again.
+            if let Err(error) = super::flush::flush_note(cx, m, id).await {
+                cx.warn(&error);
+            }
+            continue;
+        }
+        gone.push(id);
+    }
+    let tracked = m.files.values().filter(|r| r.trash_path.is_none()).count();
+    let held = gone.len() > MASS_DELETE_FILES && gone.len() * 100 > tracked * MASS_DELETE_PERCENT;
+    if held {
+        let rows = gone
+            .iter()
+            .filter_map(|id| {
+                let record = m.files.get(id)?.clone();
+                Some(Row::PutFile(
+                    *id,
+                    DiskRecord {
+                        path: None,
+                        ..record
+                    },
+                ))
+            })
+            .collect();
+        m.commit(rows).await?;
+        cx.warn(&Error::Conflict {
+            code: ErrorCode::MassDeleteHeld,
+            target: Target::None,
+        });
+        return Ok(());
+    }
+    let mut states = Vec::new();
+    for id in &gone {
+        if m.vault.view.files.contains_key(id) {
+            states.push((*id, FileState::Trashed(gone_here(m, *id).await?)));
+        }
+    }
+    // Tracked folders that are gone: their entries are deleted (a folder with a live
+    // entry still shows, and is made again).
+    let dirs: Vec<(FolderId, VaultPath)> = m
+        .folders
+        .iter()
+        .filter(|(_, p)| !listed_dirs.contains(*p))
+        .map(|(id, p)| (*id, p.clone()))
+        .collect();
+    let mut dirs_gone = Vec::new();
+    for (id, path) in dirs {
+        if cx.files().stat(&path).await?.is_none() {
+            dirs_gone.push(id);
+        }
+    }
+    if states.is_empty() && dirs_gone.is_empty() && gone.is_empty() {
+        return Ok(());
+    }
+    let commit = m.change_vault(Source::Disk, |vd, txn| {
+        for (id, state) in &states {
+            vd.set_file_state(txn, *id, state);
+        }
+        for id in &dirs_gone {
+            vd.set_folder_state(txn, *id, FolderState::Deleted);
+        }
+    });
+    let mut rows: Vec<Row> = commit.into_iter().map(Row::Commit).collect();
+    rows.extend(gone.iter().map(|id| Row::DeleteFile(*id)));
+    rows.extend(dirs_gone.iter().map(|id| Row::DeleteFolder(*id)));
+    m.commit(rows).await?;
+    super::after::after_change(cx, m, Origin::Disk).await
+}
+
+/// One path now (the watcher's and the focus rescan's seam): an outside change, a new
+/// file, or a file gone.
+pub(crate) async fn check_path(cx: &Arc<VaultInner>, path: &VaultPath) -> Result<()> {
+    if path.is_hidden() {
+        return Ok(());
+    }
+    let fetch = {
+        let mut m = cx.model.lock().await;
+        if cx.config.options.read_only || m.read_only {
+            return Ok(());
+        }
+        if in_flight(&m).await?.contains(path) {
+            return Ok(());
+        }
+        if cx.files().stat(path).await?.is_some() {
+            match look_at(cx, &mut m, path).await? {
+                Found::New => {
+                    import_paths(cx, &mut m, vec![path.clone()]).await?;
+                    super::after::after_change(cx, &mut m, Origin::Disk).await?;
+                    None
+                }
+                Found::NeedFetch(id) => Some(id),
+                Found::Done => None,
+            }
+        } else {
+            let dirs: BTreeSet<VaultPath> =
+                m.folders.values().filter(|p| *p != path).cloned().collect();
+            if tracked(&m, path).is_some() || m.folders.values().any(|p| p == path) {
+                // Only this path is looked at: everything else counts as listed.
+                let mut others: BTreeSet<VaultPath> =
+                    m.files.values().filter_map(|r| r.path.clone()).collect();
+                others.remove(path);
+                vanished(cx, &mut m, &others, &dirs).await?;
+            }
+            None
+        }
+    };
+    if let Some(id) = fetch {
+        merge_with_fetch(cx, id, Source::Disk).await?;
+    }
+    Ok(())
+}

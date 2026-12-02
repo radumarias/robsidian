@@ -4,22 +4,44 @@
 //! `async fn` taking `&self`. Reads and writes go by [`FileId`]; paths are used to create,
 //! rename and look up.
 //!
-//! In this skeleton (P0-03b) the lifecycle, `info` and subscriptions work; every method
-//! whose logic belongs to a later row returns [`Error::Unsupported`] with
-//! [`ErrorCode::Capability`], or [`Error::Closed`] once the vault is closed.
+//! The document model (docs/design/document-model.md, P1-02b) lives here: the vault
+//! document and the note documents, the view, the scan, outside changes, the file writes
+//! through the op log, and the replica seam sync will build on. Every mutating flow runs
+//! as a task spawned through [`Env`]; the caller awaits its result, so a caller that is
+//! dropped never leaves a flow half done.
 
+mod after;
 mod doc;
+mod events;
+mod files;
+mod flush;
+pub(crate) mod model;
+mod open;
+mod oplog;
+mod ops;
+mod outside;
+pub(crate) mod persist;
+pub(crate) mod replica;
+mod scan;
 mod subscription;
+#[cfg(test)]
+pub(crate) mod testkit;
+#[cfg(test)]
+mod tests;
 
+use core::future::Future;
+use core::pin::Pin;
+use core::task::{Context, Poll};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::api::{
-    DeleteMode, DirListing, DocSnapshot, Event, FileEntry, FileId, RenameOptions, Timestamp,
-    VaultInfo, VaultOptions, VaultPath, VaultState,
+    CoreError, DeleteMode, DirListing, DocSnapshot, ErrorCode, Event, FileEntry, FileId,
+    RenameOptions, StorageCaps, Timestamp, VaultInfo, VaultOptions, VaultPath, VaultState,
 };
-use crate::env::Env;
+use crate::env::{BoxFuture, Env, MaybeSend};
 use crate::error::{Error, Result};
-use crate::storage::{StateStore, Storage};
+use crate::storage::{SqliteStorage, SqliteVault, StateStore, Storage};
 
 pub use doc::{DocEventStream, DocSession};
 pub use subscription::Subscription;
@@ -40,6 +62,9 @@ pub struct VaultConfig {
     pub env: Arc<dyn Env>,
     /// Options.
     pub options: VaultOptions,
+    /// The files' own store when they share the state's database: note writes then go in
+    /// the same transaction as their records.
+    colocated: Option<SqliteStorage>,
 }
 
 impl VaultConfig {
@@ -51,6 +76,25 @@ impl VaultConfig {
             state,
             env,
             options: VaultOptions::default(),
+            colocated: None,
+        }
+    }
+
+    /// Files and state in one SQLite database (the web, P0-S1): note writes and their
+    /// records commit in one transaction, with no op-log row.
+    #[must_use]
+    #[cfg_attr(
+        target_family = "wasm",
+        allow(clippy::arc_with_non_send_sync, reason = "single-threaded Wasm")
+    )]
+    pub fn from_sqlite(vault: SqliteVault, env: Arc<dyn Env>) -> Self {
+        let colocated = vault.state.colocated_files();
+        Self {
+            files: Arc::new(vault.files),
+            state: vault.state,
+            env,
+            options: VaultOptions::default(),
+            colocated,
         }
     }
 
@@ -68,31 +112,226 @@ pub struct Vault {
     inner: Arc<VaultInner>,
 }
 
-struct VaultInner {
-    config: VaultConfig,
+/// A subscriber's queue and the events it missed while full.
+struct Subscriber {
+    tx: async_channel::Sender<Event>,
+    missed: u32,
+}
+
+#[derive(Default)]
+struct Tasks {
+    flush: bool,
+    repair: bool,
+}
+
+/// The fetch of a note's pending remote updates, step 4 of an outside change. P4-08
+/// installs the real one; tests install one that hands over another replica's updates.
+pub(crate) trait RemoteFetch: MaybeSend + crate::env::MaybeSync {
+    /// The note's updates this replica lacks, as received items.
+    fn fetch(&self, id: FileId) -> BoxFuture<'static, Vec<replica::SyncItem>>;
+}
+
+pub(crate) struct VaultInner {
+    pub(crate) config: VaultConfig,
+    pub(crate) caps: StorageCaps,
+    pub(crate) model: async_lock::Mutex<model::Model>,
     /// Never held across an `.await`.
-    state: Mutex<VaultState>,
+    lifecycle: Mutex<VaultState>,
     /// Never held across an `.await`.
-    subscribers: Mutex<Vec<async_channel::Sender<Event>>>,
+    subscribers: Mutex<Vec<Subscriber>>,
+    /// Never held across an `.await`.
+    tasks: Mutex<Tasks>,
+    /// Set when the vault is dropped by a simulated crash: its queued tasks never run.
+    killed: Arc<AtomicBool>,
+    /// Closed when the first scan is done.
+    ready: async_channel::Receiver<()>,
+    ready_tx: Mutex<Option<async_channel::Sender<()>>>,
+    fetch: Mutex<Option<Arc<dyn RemoteFetch>>>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-#[allow(
-    clippy::unused_async,
-    clippy::unused_async_trait_impl,
-    reason = "the signatures are the API; later rows fill in the bodies"
-)]
+/// A spawned task that stops at its next poll once the vault is killed.
+struct Killable {
+    task: BoxFuture<'static, ()>,
+    killed: Arc<AtomicBool>,
+}
+
+impl Future for Killable {
+    type Output = ();
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        if self.killed.load(Ordering::SeqCst) {
+            return Poll::Ready(());
+        }
+        self.task.as_mut().poll(cx)
+    }
+}
+
+impl VaultInner {
+    pub(crate) fn env(&self) -> &dyn Env {
+        &*self.config.env
+    }
+
+    pub(crate) fn files(&self) -> &dyn Storage {
+        &*self.config.files
+    }
+
+    /// Spawns a background task of this vault.
+    pub(crate) fn spawn(&self, task: impl Future<Output = ()> + MaybeSend + 'static) {
+        self.config.env.spawn(Box::pin(Killable {
+            task: Box::pin(task),
+            killed: Arc::clone(&self.killed),
+        }));
+    }
+
+    /// Runs a flow as a spawned task and waits for its result. A dropped caller does not
+    /// stop it.
+    pub(crate) async fn run<T, F>(self: &Arc<Self>, flow: impl FnOnce(Arc<Self>) -> F) -> Result<T>
+    where
+        T: MaybeSend + 'static,
+        F: Future<Output = Result<T>> + MaybeSend + 'static,
+    {
+        let (tx, rx) = async_channel::bounded(1);
+        let task = flow(Arc::clone(self));
+        self.spawn(async move {
+            let out = task.await;
+            let _ = tx.try_send(out);
+        });
+        rx.recv().await.unwrap_or(Err(Error::Cancelled))
+    }
+
+    /// Sends `event` to every subscription. A full queue counts a missed event, and the
+    /// next event that fits is preceded by `Lagged`.
+    pub(crate) fn emit(&self, event: &Event) {
+        lock(&self.subscribers).retain_mut(|sub| {
+            if sub.missed > 0 {
+                match sub.tx.try_send(Event::Lagged { missed: sub.missed }) {
+                    Ok(()) => sub.missed = 0,
+                    Err(async_channel::TrySendError::Full(_)) => {
+                        sub.missed = sub.missed.saturating_add(1);
+                        return true;
+                    }
+                    Err(async_channel::TrySendError::Closed(_)) => return false,
+                }
+            }
+            match sub.tx.try_send(event.clone()) {
+                Ok(()) => true,
+                Err(async_channel::TrySendError::Full(_)) => {
+                    sub.missed = sub.missed.saturating_add(1);
+                    true
+                }
+                Err(async_channel::TrySendError::Closed(_)) => false,
+            }
+        });
+    }
+
+    /// Whether a fetch of pending remote updates is installed (step 4).
+    pub(crate) fn has_fetch(&self) -> bool {
+        lock(&self.fetch).is_some()
+    }
+
+    pub(crate) fn fetcher(&self) -> Option<Arc<dyn RemoteFetch>> {
+        lock(&self.fetch).clone()
+    }
+
+    pub(crate) fn warn(&self, error: &Error) {
+        self.emit(&Event::Warning {
+            error: CoreError::from(error),
+        });
+    }
+
+    pub(crate) fn set_state(&self, state: VaultState) {
+        *lock(&self.lifecycle) = state;
+        self.emit(&Event::VaultState { state });
+    }
+
+    fn state(&self) -> VaultState {
+        *lock(&self.lifecycle)
+    }
+
+    pub(crate) fn check_open(&self) -> Result<()> {
+        match self.state() {
+            VaultState::Closing | VaultState::Closed => Err(Error::Closed),
+            _ => Ok(()),
+        }
+    }
+
+    pub(crate) fn check_writable(&self, m: &model::Model) -> Result<()> {
+        self.check_open()?;
+        if self.config.options.read_only || m.read_only {
+            return Err(Error::Denied {
+                code: ErrorCode::ReadOnlyVault,
+                target: crate::error::Target::None,
+            });
+        }
+        Ok(())
+    }
+
+    /// Arms the debounced flush when it is not armed.
+    pub(crate) fn arm_flush(self: &Arc<Self>) {
+        {
+            let mut tasks = lock(&self.tasks);
+            if tasks.flush {
+                return;
+            }
+            tasks.flush = true;
+        }
+        let weak = Arc::downgrade(self);
+        let env = Arc::clone(&self.config.env);
+        let delay =
+            core::time::Duration::from_millis(u64::from(self.config.options.write_debounce_ms));
+        self.spawn(async move {
+            loop {
+                env.sleep(delay).await;
+                let Some(cx) = weak.upgrade() else { return };
+                let mut m = cx.model.lock().await;
+                let _ = flush::flush_all(&cx, &mut m).await;
+                if !flush::pending(&m) {
+                    lock(&cx.tasks).flush = false;
+                    return;
+                }
+            }
+        });
+    }
+
+    /// Arms the repair task when it is not armed: a random 0 to 2 s wait, then the view
+    /// again and what is still needed written.
+    pub(crate) fn arm_repair(self: &Arc<Self>) {
+        {
+            let mut tasks = lock(&self.tasks);
+            if tasks.repair {
+                return;
+            }
+            tasks.repair = true;
+        }
+        let weak = Arc::downgrade(self);
+        let env = Arc::clone(&self.config.env);
+        let mut jitter = [0u8; 2];
+        env.fill_random(&mut jitter);
+        let wait = u64::from(u16::from_le_bytes(jitter)) % 2001;
+        self.spawn(async move {
+            env.sleep(core::time::Duration::from_millis(wait)).await;
+            let Some(cx) = weak.upgrade() else { return };
+            let mut m = cx.model.lock().await;
+            lock(&cx.tasks).repair = false;
+            if let Err(error) = after::write_repairs(&cx, &mut m).await {
+                cx.warn(&error);
+            }
+        });
+    }
+}
+
 impl Vault {
-    /// Loads the path map and starts the scan. Returns once reads by id work.
-    ///
-    /// The skeleton has no scan: the vault is `ready` at once.
+    /// Loads the path map, recovers what a crash left, settles the view, and starts the
+    /// scan. Returns once reads by id work; [`Vault::ready`] resolves after the scan.
     ///
     /// # Errors
     ///
-    /// Natively, [`Error::Busy`] when another process has the vault open (P1-01b).
+    /// Natively, [`Error::Busy`] when another process has the vault open (P1-01b);
+    /// [`Error::Corrupt`] when the stored vault document cannot be read.
     #[cfg_attr(
         target_family = "wasm",
         allow(
@@ -101,13 +340,7 @@ impl Vault {
         )
     )]
     pub async fn open(config: VaultConfig) -> Result<Vault> {
-        Ok(Vault {
-            inner: Arc::new(VaultInner {
-                config,
-                state: Mutex::new(VaultState::Ready),
-                subscribers: Mutex::new(Vec::new()),
-            }),
-        })
+        open::open(config).await
     }
 
     /// What clients learn about the vault. Works in every state.
@@ -118,7 +351,7 @@ impl Vault {
             vault_id: config.state.vault_id(),
             name: String::new(),
             state: self.state(),
-            caps: config.files.caps(),
+            caps: self.inner.caps,
             read_only: config.options.read_only,
         }
     }
@@ -126,16 +359,17 @@ impl Vault {
     /// Where the vault is in its lifecycle.
     #[must_use]
     pub fn state(&self) -> VaultState {
-        *lock(&self.inner.state)
+        self.inner.state()
     }
 
-    /// Resolves when the first scan and index build are done.
+    /// Resolves when the first scan is done.
     ///
     /// # Errors
     ///
     /// [`Error::Closed`] after [`Vault::close`].
     pub async fn ready(&self) -> Result<()> {
-        self.check_open()
+        let _ = self.inner.ready.recv().await;
+        self.inner.check_open()
     }
 
     /// Flushes pending writes, ends sessions and subscriptions. Idempotent. After it, every
@@ -143,146 +377,219 @@ impl Vault {
     ///
     /// # Errors
     ///
-    /// None in the skeleton. Later rows report a write that could not be flushed.
+    /// A note that could not be written: the vault closes all the same.
     pub async fn close(&self) -> Result<()> {
-        {
-            let mut state = lock(&self.inner.state);
-            if *state == VaultState::Closed {
-                return Ok(());
-            }
-            *state = VaultState::Closed;
+        if self.state() == VaultState::Closed {
+            return Ok(());
         }
-        self.emit(&Event::VaultState {
-            state: VaultState::Closed,
-        });
+        let flushed = self
+            .inner
+            .run(|cx| async move {
+                let mut m = cx.model.lock().await;
+                flush::flush_all(&cx, &mut m).await
+            })
+            .await;
+        self.inner.set_state(VaultState::Closed);
         // Dropping the senders ends every subscription once its queue is drained.
         lock(&self.inner.subscribers).clear();
-        Ok(())
+        flushed
     }
 
     /// One level of a folder. `None` lists the root.
     ///
     /// # Errors
     ///
-    /// [`Error::Closed`]; [`Error::Unsupported`] until P1-02b.
-    pub async fn list(&self, _dir: Option<&VaultPath>) -> Result<DirListing> {
-        self.not_yet()
+    /// [`Error::Closed`]; [`Error::NotFound`] for a folder the view does not hold.
+    pub async fn list(&self, dir: Option<&VaultPath>) -> Result<DirListing> {
+        self.inner.check_open()?;
+        let m = self.inner.model.lock().await;
+        ops::list(&m, dir)
     }
 
-    /// The file with this id.
+    /// The file with this id; a merged id answers for its keeper.
     ///
     /// # Errors
     ///
-    /// [`Error::Closed`]; [`Error::Unsupported`] until P1-02b.
-    pub async fn entry(&self, _id: FileId) -> Result<FileEntry> {
-        self.not_yet()
+    /// [`Error::Closed`]; [`Error::NotFound`] when the entry is not visible.
+    pub async fn entry(&self, id: FileId) -> Result<FileEntry> {
+        self.inner.check_open()?;
+        let m = self.inner.model.lock().await;
+        ops::entry(&m, m.vault.view.resolve(id))
     }
 
-    /// The id of the file at `path`, if the core tracks one.
+    /// The id of the file at `path`, if the core tracks one. Compares keys when the
+    /// local storage ignores case.
     ///
     /// # Errors
     ///
-    /// [`Error::Closed`]; [`Error::Unsupported`] until P1-02b.
-    pub async fn id_for_path(&self, _path: &VaultPath) -> Result<Option<FileId>> {
-        self.not_yet()
+    /// [`Error::Closed`].
+    pub async fn id_for_path(&self, path: &VaultPath) -> Result<Option<FileId>> {
+        self.inner.check_open()?;
+        let m = self.inner.model.lock().await;
+        Ok(m.vault.view.file_at(path, m.case))
     }
 
-    /// A note's text: its document's when one is loaded, the stored file's otherwise.
+    /// A note's text. With outside writers, a change to the file is merged first.
     ///
     /// # Errors
     ///
-    /// [`Error::Closed`]; [`Error::Unsupported`] until P1-02b.
-    pub async fn read_text(&self, _id: FileId) -> Result<String> {
-        self.not_yet()
+    /// [`Error::Closed`]; [`Error::NotFound`]; [`Error::Invalid`] (`notANote`) for an
+    /// attachment; [`Error::Denied`] (`notEditable`) for a note held as bytes.
+    pub async fn read_text(&self, id: FileId) -> Result<String> {
+        self.inner.check_open()?;
+        self.inner
+            .run(move |cx| async move { ops::read_text(&cx, id).await })
+            .await
     }
 
-    /// A file's bytes.
+    /// A file's bytes; a note's current text encoded as its file would be.
     ///
     /// # Errors
     ///
-    /// [`Error::Closed`]; [`Error::Unsupported`] until P1-02b.
-    pub async fn read_bytes(&self, _id: FileId) -> Result<Vec<u8>> {
-        self.not_yet()
+    /// [`Error::Closed`]; [`Error::NotFound`]; a storage error.
+    pub async fn read_bytes(&self, id: FileId) -> Result<Vec<u8>> {
+        self.inner.check_open()?;
+        self.inner
+            .run(move |cx| async move {
+                let mut m = cx.model.lock().await;
+                ops::read_bytes(&cx, &mut m, id).await
+            })
+            .await
     }
 
-    /// Creates a note.
+    /// Creates a note. `\r\n` and a BOM in `text` are kept in the file, as for imported
+    /// bytes.
     ///
     /// # Errors
     ///
-    /// [`Error::Closed`]; [`Error::Unsupported`] until P1-02b.
-    pub async fn create_note(&self, _path: VaultPath, _text: String) -> Result<FileEntry> {
-        self.not_yet()
+    /// [`Error::Closed`]; [`Error::AlreadyExists`] when a sibling has the name;
+    /// [`Error::Invalid`] (`nameCollision`) when a sibling has its key, (`notANote`) for a
+    /// path that is not `.md`.
+    pub async fn create_note(&self, path: VaultPath, text: String) -> Result<FileEntry> {
+        self.inner.check_open()?;
+        self.inner
+            .run(move |cx| async move {
+                let mut m = cx.model.lock().await;
+                ops::create_note(&cx, &mut m, path, text).await
+            })
+            .await
     }
 
-    /// Writes a file. Onto a note whose document is loaded, the new text is diffed in.
-    /// `modified` is the file time to keep (imports); `None` means now.
+    /// Writes a file. Onto a note, the new text is merged in as an outside change with
+    /// origin `Local` (E23). `modified` is the file time to keep (imports); `None` means now.
     ///
     /// # Errors
     ///
-    /// [`Error::Closed`]; [`Error::Unsupported`] until P1-02b.
+    /// [`Error::Closed`]; [`Error::AlreadyExists`] when the path is taken and `overwrite`
+    /// is false; [`Error::Denied`] (`notEditable`) onto a note held as bytes.
     pub async fn write_file(
         &self,
-        _path: VaultPath,
-        _bytes: Vec<u8>,
-        _overwrite: bool,
-        _modified: Option<Timestamp>,
+        path: VaultPath,
+        bytes: Vec<u8>,
+        overwrite: bool,
+        modified: Option<Timestamp>,
     ) -> Result<FileEntry> {
-        self.not_yet()
+        self.inner.check_open()?;
+        self.inner
+            .run(move |cx| async move {
+                let mut m = cx.model.lock().await;
+                ops::write_file(&cx, &mut m, path, bytes, overwrite, modified).await
+            })
+            .await
     }
 
-    /// Moves a file, rewriting links to it when asked (P1-08a).
+    /// Moves a file. Rewriting links (`update_links`) is P1-08a's.
     ///
     /// # Errors
     ///
-    /// [`Error::Closed`]; [`Error::Unsupported`] until P1-08a.
+    /// [`Error::Closed`]; [`Error::Unsupported`] with `update_links`; the collision
+    /// errors of [`Vault::create_note`].
     pub async fn rename(
         &self,
-        _id: FileId,
-        _to: VaultPath,
-        _options: RenameOptions,
+        id: FileId,
+        to: VaultPath,
+        options: RenameOptions,
     ) -> Result<FileEntry> {
-        self.not_yet()
+        self.inner.check_open()?;
+        if options.update_links {
+            return Err(Error::not_yet());
+        }
+        self.inner
+            .run(move |cx| async move {
+                let mut m = cx.model.lock().await;
+                ops::rename(&cx, &mut m, id, to).await
+            })
+            .await
     }
 
-    /// Deletes a file.
+    /// Deletes a file: into `.trash/` or for good. A dirty note is written first.
     ///
     /// # Errors
     ///
-    /// [`Error::Closed`]; [`Error::Unsupported`] until P1-08b.
-    pub async fn delete(&self, _id: FileId, _mode: DeleteMode) -> Result<()> {
-        self.not_yet()
+    /// [`Error::Closed`]; [`Error::NotFound`]; [`Error::Busy`] (retryable) when the
+    /// note's document has not arrived yet.
+    pub async fn delete(&self, id: FileId, mode: DeleteMode) -> Result<()> {
+        self.inner.check_open()?;
+        self.inner
+            .run(move |cx| async move {
+                let mut m = cx.model.lock().await;
+                ops::delete(&cx, &mut m, id, mode).await
+            })
+            .await
     }
 
     /// Creates a folder.
     ///
     /// # Errors
     ///
-    /// [`Error::Closed`]; [`Error::Unsupported`] until P1-08a.
-    pub async fn create_folder(&self, _path: VaultPath) -> Result<()> {
-        self.not_yet()
+    /// [`Error::Closed`]; the collision errors of [`Vault::create_note`].
+    pub async fn create_folder(&self, path: VaultPath) -> Result<()> {
+        self.inner.check_open()?;
+        self.inner
+            .run(move |cx| async move {
+                let mut m = cx.model.lock().await;
+                ops::create_folder(&cx, &mut m, path).await
+            })
+            .await
     }
 
     /// Moves a folder and everything under it, as one operation.
     ///
     /// # Errors
     ///
-    /// [`Error::Closed`]; [`Error::Unsupported`] until P1-08a.
+    /// [`Error::Closed`]; [`Error::Unsupported`] with `update_links`; [`Error::Invalid`]
+    /// for a move into itself; the collision errors of [`Vault::create_note`].
     pub async fn rename_folder(
         &self,
-        _from: VaultPath,
-        _to: VaultPath,
-        _options: RenameOptions,
+        from: VaultPath,
+        to: VaultPath,
+        options: RenameOptions,
     ) -> Result<()> {
-        self.not_yet()
+        self.inner.check_open()?;
+        if options.update_links {
+            return Err(Error::not_yet());
+        }
+        self.inner
+            .run(move |cx| async move {
+                let mut m = cx.model.lock().await;
+                ops::rename_folder(&cx, &mut m, from, to).await
+            })
+            .await
     }
 
     /// Deletes a folder and everything under it, as one operation.
     ///
     /// # Errors
     ///
-    /// [`Error::Closed`]; [`Error::Unsupported`] until P1-08b.
-    pub async fn delete_folder(&self, _path: VaultPath, _mode: DeleteMode) -> Result<()> {
-        self.not_yet()
+    /// [`Error::Closed`]; [`Error::NotFound`]; as [`Vault::delete`].
+    pub async fn delete_folder(&self, path: VaultPath, mode: DeleteMode) -> Result<()> {
+        self.inner.check_open()?;
+        self.inner
+            .run(move |cx| async move {
+                let mut m = cx.model.lock().await;
+                ops::delete_folder(&cx, &mut m, path, mode).await
+            })
+            .await
     }
 
     /// Opens a document session on a note.
@@ -290,6 +597,11 @@ impl Vault {
     /// # Errors
     ///
     /// [`Error::Closed`]; [`Error::Unsupported`] until P1-05a.
+    #[allow(
+        clippy::unused_async,
+        clippy::unused_async_trait_impl,
+        reason = "the signature is the API; P1-05a fills it in"
+    )]
     pub async fn open_doc(&self, _id: FileId) -> Result<(DocSession, DocSnapshot)> {
         self.not_yet()
     }
@@ -299,29 +611,86 @@ impl Vault {
     pub fn subscribe(&self) -> Subscription {
         let (tx, rx) = async_channel::bounded(SUBSCRIPTION_QUEUE);
         if self.state() != VaultState::Closed {
-            lock(&self.inner.subscribers).push(tx);
+            lock(&self.inner.subscribers).push(Subscriber { tx, missed: 0 });
         }
         Subscription::new(rx)
     }
 
-    fn check_open(&self) -> Result<()> {
-        match self.state() {
-            VaultState::Closing | VaultState::Closed => Err(Error::Closed),
-            _ => Ok(()),
-        }
-    }
-
     fn not_yet<T>(&self) -> Result<T> {
-        self.check_open()?;
+        self.inner.check_open()?;
         Err(Error::not_yet())
     }
+}
 
-    /// Sends `event` to every subscription. Lag accounting is a later row's.
-    fn emit(&self, event: &Event) {
-        lock(&self.inner.subscribers).retain(|tx| match tx.try_send(event.clone()) {
-            Ok(()) | Err(async_channel::TrySendError::Full(_)) => true,
-            Err(async_channel::TrySendError::Closed(_)) => false,
-        });
+/// Seams for later rows (P1-05a's sessions, P4-08's sync, P2-04's watcher). Crate-internal
+/// until their row needs more.
+#[allow(dead_code, reason = "seams other rows call; the tests call each")]
+impl Vault {
+    /// Applies an editor's update to a note (P1-05a's `DocSession::apply_update`).
+    pub(crate) async fn apply_local_update(&self, id: FileId, update: Vec<u8>) -> Result<()> {
+        self.inner.check_open()?;
+        self.inner
+            .run(move |cx| async move {
+                let mut m = cx.model.lock().await;
+                ops::apply_local_update(&cx, &mut m, id, &update).await
+            })
+            .await
+    }
+
+    /// Listens to a note's committed updates and reloads (P1-05a).
+    pub(crate) async fn listen(&self, id: FileId) -> async_channel::Receiver<model::NoteSignal> {
+        let (tx, rx) = async_channel::unbounded();
+        self.inner
+            .model
+            .lock()
+            .await
+            .listeners
+            .entry(id)
+            .or_default()
+            .push(tx);
+        rx
+    }
+
+    /// Looks at one path now (P2-04's watcher, P1-15a's rescan on focus).
+    pub(crate) async fn check_path(&self, path: VaultPath) -> Result<()> {
+        self.inner.check_open()?;
+        self.inner
+            .run(move |cx| async move { scan::check_path(&cx, &path).await })
+            .await
+    }
+
+    /// Scans the whole vault again.
+    pub(crate) async fn rescan(&self) -> Result<()> {
+        self.inner.check_open()?;
+        self.inner
+            .run(|cx| async move { scan::scan(&cx).await })
+            .await
+    }
+
+    /// Restores a trashed or deleted entry at its last name (crate-internal: core-api.md
+    /// has no restore method yet).
+    pub(crate) async fn restore(&self, id: FileId) -> Result<FileEntry> {
+        self.inner.check_open()?;
+        self.inner
+            .run(move |cx| async move {
+                let mut m = cx.model.lock().await;
+                ops::restore(&cx, &mut m, id).await
+            })
+            .await
+    }
+
+    pub(crate) fn inner(&self) -> &Arc<VaultInner> {
+        &self.inner
+    }
+
+    pub(crate) fn from_inner(inner: Arc<VaultInner>) -> Self {
+        Self { inner }
+    }
+
+    /// Stops every task of this vault for good: a simulated crash (tests).
+    #[cfg(test)]
+    pub(crate) fn kill(&self) {
+        self.inner.killed.store(true, Ordering::SeqCst);
     }
 }
 
@@ -385,7 +754,11 @@ mod send_tests {
 }
 
 #[cfg(test)]
-mod tests {
+#[cfg_attr(
+    target_family = "wasm",
+    allow(clippy::arc_with_non_send_sync, reason = "single-threaded Wasm")
+)]
+mod skeleton_tests {
     use super::*;
     use crate::api::{ErrorCode, ErrorKind, StorageCaps};
     use crate::env::BoxFuture;
@@ -532,33 +905,38 @@ mod tests {
     }
 
     fn open(env: &Arc<ManualEnv>) -> Vault {
-        let state = StateStore::memory(&**env);
+        let state = StateStore::memory(env.clone()).unwrap();
         let config =
             VaultConfig::new(Arc::new(NoStorage), state, env.clone()).with_options(VaultOptions {
                 read_only: true,
                 write_debounce_ms: 10,
             });
-        env.run_until(Vault::open(config), 1).unwrap().unwrap()
+        env.run_until(Vault::open(config), 1000).unwrap().unwrap()
     }
 
     #[test]
     fn lifecycle_and_info() {
         let env = Arc::new(ManualEnv::new(3));
         let vault = open(&env);
+        assert!(env.run_until(vault.ready(), 1000).unwrap().is_ok());
         let info = vault.info();
         assert_eq!(info.state, VaultState::Ready);
         assert!(info.read_only);
         assert!(!info.caps.persistent);
         assert_eq!(vault.clone().info().vault_id, info.vault_id);
 
-        assert!(env.run_until(vault.ready(), 1).unwrap().is_ok());
-        let err = env.run_until(vault.list(None), 1).unwrap().unwrap_err();
+        assert!(env.run_until(vault.ready(), 1000).unwrap().is_ok());
+        let listing = env.run_until(vault.list(None), 10).unwrap().unwrap();
+        assert_eq!(listing, DirListing::default());
+        let Some(Err(err)) = env.run_until(vault.open_doc(FileId::generate(&*env)), 1) else {
+            panic!("open_doc is not supported yet");
+        };
         assert_eq!(err.kind(), ErrorKind::Unsupported);
         assert_eq!(err.code(), ErrorCode::Capability);
 
         let sub = vault.subscribe();
-        env.run_until(vault.close(), 1).unwrap().unwrap();
-        env.run_until(vault.close(), 1).unwrap().unwrap();
+        env.run_until(vault.close(), 1000).unwrap().unwrap();
+        env.run_until(vault.close(), 1000).unwrap().unwrap();
         assert_eq!(vault.state(), VaultState::Closed);
         assert_eq!(
             env.run_until(sub.next(), 1).unwrap(),
