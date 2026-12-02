@@ -294,71 +294,95 @@ fn changed(ro: &[Run], rt: &[Run], x: (usize, usize), y: (usize, usize)) -> Opti
 /// to it, each way.
 const SHIFT_LIMIT: usize = 256;
 
+/// One side of a hunk: its text, its range, and the ends of the hunks around it.
+#[derive(Clone, Copy)]
+struct Side<'t> {
+    text: &'t str,
+    start: usize,
+    end: usize,
+    lo: usize,
+    hi: usize,
+}
+
+/// The ranges of `full` and points of `flat` that a hunk with text on one side only
+/// takes when shifted over the equal text next to it, one char at a time, to the right
+/// (the char after it is the first of its text) or to the left (the char before it is
+/// the last).
+fn shifts(full: Side<'_>, flat: Side<'_>, right: bool) -> Vec<(usize, usize, usize)> {
+    let mut out = Vec::new();
+    let (mut start, mut end, mut point) = (full.start, full.end, flat.start);
+    for _ in 0..SHIFT_LIMIT {
+        let next = if right {
+            full.text[end..].chars().next()
+        } else {
+            full.text[..start].chars().next_back()
+        };
+        let Some(ch) = next else {
+            break;
+        };
+        let len = ch.len_utf8();
+        let fits = if right {
+            end + len <= full.hi
+                && point + len <= flat.hi
+                && full.text[start..].starts_with(ch)
+                && flat.text[point..].starts_with(ch)
+        } else {
+            start >= full.lo + len
+                && point >= flat.lo + len
+                && full.text[..end].ends_with(ch)
+                && flat.text[..point].ends_with(ch)
+        };
+        if !fits {
+            break;
+        }
+        (start, end, point) = if right {
+            (start + len, end + len, point + len)
+        } else {
+            (start - len, end - len, point - len)
+        };
+        out.push((start, end, point));
+    }
+    out
+}
+
 /// The places a hunk can equally stand: itself, and, when one of its sides is empty, the
 /// hunk shifted over the equal text around it (an insertion of `ab` before `a` is one of
 /// `ba` after it), within `lo` and `hi`, the ends of its neighbours.
 fn places(
     onto: &str,
     other: &str,
-    h: &Hunk,
+    hunk: &Hunk,
     lo: (usize, usize),
     hi: (usize, usize),
 ) -> Vec<((usize, usize), (usize, usize))> {
-    let mut out = vec![((h.x_start, h.x_end), (h.y_start, h.y_end))];
-    // The side with text (`a`) and the empty one (`b`), each with its text and range.
-    let (a, b, swap) = if h.x_start == h.x_end && h.y_start < h.y_end {
-        (
-            (other, h.y_start, h.y_end, hi.1, lo.1),
-            (onto, h.x_start, hi.0, lo.0),
-            true,
-        )
-    } else if h.y_start == h.y_end && h.x_start < h.x_end {
-        (
-            (onto, h.x_start, h.x_end, hi.0, lo.0),
-            (other, h.y_start, hi.1, lo.1),
-            false,
-        )
-    } else {
-        return out;
+    let xs = Side {
+        text: onto,
+        start: hunk.x_start,
+        end: hunk.x_end,
+        lo: lo.0,
+        hi: hi.0,
     };
-    let place = |a0: usize, a1: usize, b0: usize| {
-        if swap {
-            ((b0, b0), (a0, a1))
-        } else {
-            ((a0, a1), (b0, b0))
-        }
+    let ys = Side {
+        text: other,
+        start: hunk.y_start,
+        end: hunk.y_end,
+        lo: lo.1,
+        hi: hi.1,
     };
-    let (text, start, end, a_hi, a_lo) = a;
-    let (flat, point, b_hi, b_lo) = b;
-    // To the right: the char after the hunk is the first of its text.
-    let (mut a0, mut a1, mut b0) = (start, end, point);
-    for _ in 0..SHIFT_LIMIT {
-        let Some(c) = text[a1..].chars().next() else {
-            break;
-        };
-        let n = c.len_utf8();
-        if a1 + n > a_hi
-            || b0 + n > b_hi
-            || !text[a0..].starts_with(c)
-            || !flat[b0..].starts_with(c)
-        {
-            break;
+    let mut out = vec![((xs.start, xs.end), (ys.start, ys.end))];
+    let (full, flat, inserts) = match (xs.start == xs.end, ys.start == ys.end) {
+        (true, false) => (ys, xs, true),
+        (false, true) => (xs, ys, false),
+        _ => return out,
+    };
+    for right in [true, false] {
+        for (start, end, point) in shifts(full, flat, right) {
+            out.push(if inserts {
+                ((point, point), (start, end))
+            } else {
+                ((start, end), (point, point))
+            });
         }
-        (a0, a1, b0) = (a0 + n, a1 + n, b0 + n);
-        out.push(place(a0, a1, b0));
-    }
-    // To the left: the char before the hunk is the last of its text.
-    let (mut a0, mut a1, mut b0) = (start, end, point);
-    for _ in 0..SHIFT_LIMIT {
-        let Some(c) = text[..a0].chars().next_back() else {
-            break;
-        };
-        let n = c.len_utf8();
-        if a0 < a_lo + n || b0 < b_lo + n || !text[..a1].ends_with(c) || !flat[..b0].ends_with(c) {
-            break;
-        }
-        (a0, a1, b0) = (a0 - n, a1 - n, b0 - n);
-        out.push(place(a0, a1, b0));
     }
     out
 }
