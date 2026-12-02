@@ -3,7 +3,9 @@
 Row: P0-03a ([#3](https://github.com/radumarias/robsidian/issues/3)). Status: revised
 after the advisor's review (see [Advisor review](#advisor-review)), then corrected by
 P0-03b where the skeleton showed a better shape (see
-[Changes made by P0-03b](#changes-made-by-p0-03b)).
+[Changes made by P0-03b](#changes-made-by-p0-03b)) and by P0-05a, which specified the
+worker protocol in [worker-protocol.md](worker-protocol.md) (see
+[Changes made by P0-05a](#changes-made-by-p0-05a)).
 
 This note fixes the shape of `robsidian-core` before code depends on it: the vault
 handle, file ids, paths, the storage trait (as a sketch), errors, events, the async
@@ -41,7 +43,8 @@ Two notes are written next to this one and own details it only references:
    then replaced by `Lagged`. A document session has its own stream of `Update` and
    `Reset`, never dropped.
 9. On the web, every tab runs the same worker. The leader, chosen with a Web Lock per
-   vault, runs the core; the other tabs forward over a `BroadcastChannel`. Each core
+   vault, runs the core; the other tabs forward over a `BroadcastChannel`, except
+   requests that need no vault, which each tab's worker answers itself. Each core
    instance has a random `epoch`; a new epoch tells clients to reopen what they had open.
 10. Every boundary type lives in `robsidian_core::api`. The tables in
     [What crosses a boundary](#what-crosses-a-boundary) are the full list; a type not in
@@ -53,7 +56,7 @@ Two notes are written next to this one and own details it only references:
 |---|---|
 | P0-03b | Everything below, as stubs that build for native and `wasm32-unknown-unknown` |
 | P0-04 | `NoteMetadata` and its parts, `TextRange` in UTF-16, `parse_markdown` |
-| P0-05a | The requests and replies, `ClientMessage`, `ServerMessage`, `TabMessage`, ordering, two-stage parsing, serializer settings |
+| P0-05a | The requests and replies, `ClientMessage`, `ServerMessage`, `TabMessage`, ordering, two-stage parsing, serializer settings; specified in [worker-protocol.md](worker-protocol.md) |
 | P0-05b | `CoreWorker` and the worker glue |
 | P1-01a/b | The storage sketch, `StateStore` as an opaque type, `StorageSpec::Browser`, lock and pool names per `VaultId` |
 | P1-02a/b | `FileId` rules, `LineageId`, `DocSnapshot` with a state vector, `DocEvent::Reset`, `FileIdReplaced` and the alias table |
@@ -84,7 +87,7 @@ robsidian-sync-worker  does not depend on these types (see "What never crosses")
 | `storage` | The `Storage` trait, `StorageCaps`, `StorageError`, `StateStore` (P1-01a); `MemoryStorage` (P1-01b) |
 | `env` | `Env`, `MaybeSend`, `MaybeSync`, `BoxFuture`, `BoxStream`, `TokioEnv` (feature) |
 | `error` | `Error`, `Result`, the mapping to `CoreError` |
-| `markdown` | `parse_markdown` (P0-04) |
+| `markdown` | `parse_note`, the metadata types (P0-04) |
 | `index`, `agent`, `sync` | Later rows |
 
 `api` types are also the domain types where possible (`FileId`, `VaultPath`). There is
@@ -320,8 +323,9 @@ vault's state, its Web Lock and its OPFS pool directory, and it never leaves the
 The id a synced vault has on the account side is a different type that P4-01 defines.
 
 Listing, creating and deleting vaults happen before any vault is open, against the
-vault registry that P1-01a places. The requests are reserved (`ListVaults`,
-`CreateVault`, `DeleteVault`). `DeleteVault` destroys user data: the UI asks the user to
+vault registry that P1-01a places. The requests are `ListVaults`, `CreateVault` and
+`DeleteVault` (shapes in [worker-protocol.md](worker-protocol.md); P1-01b implements
+them). `DeleteVault` destroys user data: the UI asks the user to
 confirm, and no agent tool may call it.
 
 ### Methods
@@ -339,8 +343,8 @@ impl Vault {
     pub async fn read_text(&self, id: FileId) -> Result<String>;
     pub async fn read_bytes(&self, id: FileId) -> Result<Vec<u8>>;
     pub async fn create_note(&self, path: VaultPath, text: String) -> Result<FileEntry>;
-    pub async fn write_file(&self, path: VaultPath, bytes: Vec<u8>, overwrite: bool)
-        -> Result<FileEntry>;
+    pub async fn write_file(&self, path: VaultPath, bytes: Vec<u8>, overwrite: bool,
+        modified: Option<Timestamp>) -> Result<FileEntry>;
     pub async fn rename(&self, id: FileId, to: VaultPath, options: RenameOptions)
         -> Result<FileEntry>;
     pub async fn delete(&self, id: FileId, mode: DeleteMode) -> Result<()>;
@@ -365,8 +369,9 @@ impl Vault {
     // P1-07, P1-09:   get_vault_data, set_vault_data
 }
 
-/// Needs no vault. The P0-05b shell parses a pasted note with it.
-pub fn parse_markdown(text: &str) -> NoteMetadata;
+/// Needs no vault. The P0-05b shell parses a pasted note with it (`ParseMarkdown`).
+/// P0-04 named it `robsidian_core::markdown::parse_note`.
+pub fn parse_note(text: &str) -> NoteMetadata;
 ```
 
 Every method that takes a `FileId` first resolves it through the alias table, so an id
@@ -503,6 +508,7 @@ impl Display for FileId { /* lowercase hyphenated */ }
 | `SessionId(u32)` | Counter from 1 | One document session in one epoch |
 | `SubscriptionId(u32)` | Counter from 1 | One subscription in one epoch |
 | `RequestId(u32)` | Chosen by the client | Unique per `ClientId`; the core keys requests by `(ClientId, RequestId)` |
+| `UploadId(u32)` | Counter from 1 | One chunked upload in one epoch |
 
 ## Paths
 
@@ -654,7 +660,7 @@ unknown code as `other` and an unknown kind as `internal`.
 
 | Kind | Codes | Retryable |
 |---|---|---|
-| `notFound` | `file`, `folder`, `session`, `subscription`, `vault` | no |
+| `notFound` | `file`, `folder`, `session`, `subscription`, `vault`, `upload` | no |
 | `alreadyExists` | `file`, `folder`, `vault` | no |
 | `invalid` | `pathEmpty`, `pathSegment`, `pathNotUtf8`, `idMalformed`, `notANote`, `updateMalformed`, `badMessage`, `vaultMismatch`, and from storage `notADirectory`, `isADirectory`, `notEmpty`, `pathRejected`, `nameTooLong`, `nameCollision` | no |
 | `conflict` | `changedInStorage`, `lineageChanged` | no: the caller must refetch first |
@@ -782,6 +788,9 @@ exclusive handle on every pool file, so only one worker per vault can open it.
   waits on that lock and, when it is granted, drops that client's sessions and
   subscriptions.
 - `Busy` never reaches a web UI. A second tab is a follower, not a refusal.
+- Requests that need no vault (`ParseMarkdown`, the registry requests) are answered by
+  each tab's own worker and never forwarded; a follower loads the Wasm core without a
+  vault for them.
 - Every client sends `OpenVault` for the vault its tab shows. On the leader it opens the
   vault the first time and returns `VaultInfo` after that; a different vault fails with
   `invalid`/`vaultMismatch`. `CloseVault` detaches one client. The vault closes when the
@@ -793,17 +802,18 @@ Each `CoreWorker` makes a random `Epoch` when it starts and sends it in `Ready`.
 leader tab goes away, the next tab in the lock queue becomes leader, starts a core with a
 new epoch and announces it (`Leader` on T, then `Epoch` to each tab's UI).
 
-On a new epoch a client:
+On a new epoch (the full flow is in
+[worker-protocol.md](worker-protocol.md#leader-change)):
 
-1. Subscribes again and reopens its document sessions. Session and subscription ids are
-   per epoch. Reopening sends the editor's missing updates (see
-   [Document sessions](#document-sessions)), which covers any `ApplyUpdate` that was in
-   flight.
-2. Resends pending reads and `Subscribe` as they are; they have no effect to repeat.
-3. Does not resend pending `CreateNote`, `WriteFile`, `Rename`, `Delete`,
-   `CreateFolder`, `RenameFolder` or `DeleteFolder`. The tab's worker fails each with
+1. The tab's worker resends pending reads as they are; they have no effect to repeat.
+2. It fails every other pending request that went to the leader (writes, and the
+   per-epoch `OpenVault`, `Subscribe`, document and upload requests) with
    `interrupted`/`leaderChanged` (retryable): the old leader may or may not have applied
    it, so the UI refetches before it retries.
+3. The client says `Hello` again, sends `OpenVault`, subscribes again and reopens its
+   document sessions. Session, subscription and upload ids are per epoch. Reopening
+   sends the editor's missing updates (see [Document sessions](#document-sessions)),
+   which covers any `ApplyUpdate` that was in flight.
 
 ### Version skew
 
@@ -827,7 +837,8 @@ After a deploy, an old tab and a new tab may be open on the same vault.
 
 ### `core-wasm`: the worker
 
-The Wasm module is loaded only by the leader's worker. Its whole `wasm-bindgen` surface:
+The Wasm module is loaded by the leader's worker, and by a follower's only for requests
+that need no vault. Its whole `wasm-bindgen` surface:
 
 ```rust
 #[wasm_bindgen]
@@ -847,8 +858,10 @@ impl CoreWorker {
 }
 ```
 
-The worker glue (P0-05b, in `apps/web`) handles the locks, the channels, `Hello`, `Bye`
-and epochs, and calls these four methods.
+The worker glue (P0-05b, in `apps/web`) handles the locks, the channels, a follower's
+`Hello`, `Bye` and epochs, and calls these four methods. `CoreWorker` decodes with
+`robsidian_core::protocol::Dispatcher` and converts with `core-wasm`'s `codec` module
+(P0-05a).
 
 Each message is parsed in two stages: first `{ type, id }`, then the body. A body that
 does not parse is answered with that id and `invalid`/`badMessage`; an unknown request
@@ -860,11 +873,15 @@ Conversion uses `serde-wasm-bindgen` with these settings, which P0-05a keeps:
 ```rust
 const SERIALIZER: serde_wasm_bindgen::Serializer = serde_wasm_bindgen::Serializer::new()
     .serialize_missing_as_null(true)   // Option::None is `null`, as ts-rs declares it
-    .serialize_maps_as_objects(true);  // no map crosses; this keeps one plain if it ever does
+    .serialize_maps_as_objects(true);  // frontmatter properties: the one map that crosses
 // Bytes stay Uint8Array (the default). u64/i64 stay numbers and fail above 2^53.
 ```
 
-### Messages (sketch for P0-05a)
+### Messages
+
+[worker-protocol.md](worker-protocol.md) specifies them: the catalogue, the envelope,
+versioning, the request, reply and event flows, the relay on T, ordering, cancellation
+and the error mapping. The types are in `robsidian_core::api` (`api/protocol.rs`).
 
 No enum that crosses a boundary has a newtype variant. Serde's internally tagged enums
 buffer a newtype variant's content and merge the tag into it, which is fragile for bytes
@@ -874,93 +891,51 @@ a `value` field.
 ```rust
 pub const PROTOCOL_VERSION: u32 = 1;
 
-// W and B: UI to worker.
-#[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
+// W and B: UI to worker. Every enum here is
+// #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")].
 pub enum ClientMessage {
-    Request { id: RequestId, request: Request },
-    Cancel { id: RequestId },
+    Hello { protocol_version: u32 },              // answered by Ready or ReloadRequired
+    Request { id: RequestId, request: Request },  // answered by exactly one Reply
+    Cancel { id: RequestId },                     // never answered itself
 }
 
 // W and B: worker to UI.
-#[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum ServerMessage {
     Ready { protocol_version: u32, core_version: String, epoch: Epoch, role: Role },
     Epoch { epoch: Epoch },                       // a new leader; reopen everything
-    ReloadRequired { protocol_version: u32 },     // another tab runs a newer version
+    ReloadRequired { protocol_version: u32 },     // another side runs another version
     Reply { id: RequestId, outcome: Outcome },
     Event { sub: SubscriptionId, event: Event },
     Doc { session: SessionId, event: DocEvent },
     Fatal { message: String },                    // not safe in an error report
 }
 
-#[serde(rename_all = "camelCase")]
-pub enum Role { Leader, Follower }
-
-#[serde(tag = "status", rename_all = "camelCase")]
+pub enum Role { Leader, Follower }                // "leader" | "follower"
+#[serde(tag = "status")]
 pub enum Outcome { Ok { value: Reply }, Err { error: CoreError } }
 
-#[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
-pub enum Request {
-    OpenVault { spec: StorageSpec, options: VaultOptions },        // -> VaultInfo
-    CloseVault,                                                    // -> Unit
-    VaultInfo,                                                     // -> VaultInfo
-    List { dir: Option<VaultPath> },                               // -> DirListing
-    Entry { id: FileId },                                          // -> FileEntry
-    IdForPath { path: VaultPath },                                 // -> MaybeFileId
-    ReadText { id: FileId },                                       // -> Text
-    ReadBytes { id: FileId },                                      // -> Bytes
-    CreateNote { path: VaultPath, text: String },                  // -> FileEntry
-    WriteFile { path: VaultPath, bytes: Bytes, overwrite: bool },  // -> FileEntry
-    Rename { id: FileId, to: VaultPath, options: RenameOptions },  // -> FileEntry
-    Delete { id: FileId, mode: DeleteMode },                       // -> Unit
-    CreateFolder { path: VaultPath },                              // -> Unit
-    RenameFolder { from: VaultPath, to: VaultPath, options: RenameOptions }, // -> Unit
-    DeleteFolder { path: VaultPath, mode: DeleteMode },            // -> Unit
-    Metadata { id: FileId },                                       // -> NoteMetadata
-    ParseMarkdown { text: String },                                // -> NoteMetadata
-    OpenDoc { id: FileId },                                        // -> DocSnapshot
-    ApplyUpdate { session: SessionId, lineage: LineageId, update: Bytes }, // -> Unit
-    CloseDoc { session: SessionId },                               // -> Unit
-    Subscribe,                                                     // -> Subscribed
-    Unsubscribe { sub: SubscriptionId },                           // -> Unit
-}
-
-#[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
-pub enum Reply {
-    Unit,
-    VaultInfo { value: VaultInfo },
-    DirListing { value: DirListing },
-    FileEntry { value: FileEntry },
-    MaybeFileId { value: Option<FileId> },
-    Text { value: String },
-    Bytes { value: Bytes },
-    NoteMetadata { value: NoteMetadata },
-    DocSnapshot { value: DocSnapshot },
-    Subscribed { value: SubscriptionId },
-}
+// Request: 31 variants, Reply: 14, listed with their classes in worker-protocol.md and
+// in Request::CATALOGUE.
 
 // T: between tabs' workers, on the BroadcastChannel.
-#[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum TabMessage {
     Hello { client: ClientId, protocol_version: u32 },        // follower to leader
     Forward { client: ClientId, message: ClientMessage },     // follower to leader
     Bye { client: ClientId },                                 // follower to leader
-    Leader { epoch: Epoch, protocol_version: u32 },           // leader to all
+    Leader { epoch: Epoch, protocol_version: u32, core_version: String }, // leader to all
     Deliver { to: ClientId, message: ServerMessage },         // leader to one follower
 }
 
 // The version-free control channel.
-#[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum ControlMessage {
     Leader { protocol_version: u32, epoch: Epoch },
     Newer { protocol_version: u32 },
 }
 ```
 
-Each `Request` maps to one `Vault` method. P0-05a may rename variants and add a typed
-response map on the TypeScript side. It may not add a type that is not in the tables
-below without adding it there. The browser round-trip test sends every message type
-through `serde-wasm-bindgen`, `postMessage` and `BroadcastChannel` and back.
+Each `Request` maps to one `Vault` method, or for the requests that need no vault to a
+function of the core or the registry. A type that is not in the tables below does not
+cross; a row that adds one adds it there.
 
 ### Boundary B: the editor host
 
@@ -971,15 +946,17 @@ bridge (P2-01, A-04, I-03). B is the editor-host subset of W, encoded as JSON:
 - Read-only queries the editor needs while rendering: `Entry`, `IdForPath`, `ReadText`
   and `Metadata` (embedded notes, hover previews), and the reserved `ResolveLink` and
   `SuggestLinks` (P1-04b, P1-06c).
-- `Ready`, `Epoch`, `Reply`, `Fatal`. No vault events, no writes other than
-  `ApplyUpdate`.
+- `Hello` and `Cancel` from the editor; `Ready`, `Epoch`, `Reply`, `Fatal` from the
+  host. No vault events, no writes other than `ApplyUpdate`, no requests that need no
+  vault. `Request::on_editor_host` is the list.
 
 Bytes on B are base64 strings. That is done by the bridge codec (a wrapper around
 `serde_json` that writes and reads `bytes` as base64), not by a `serde` impl on `Bytes`:
 `serde-wasm-bindgen` also reports itself human-readable, so a `Bytes` impl that switched
 on it would send base64 to the worker too. The codec's round-trip test must cover bytes
 inside tagged messages, since internally tagged enums buffer their content before the
-codec sees it. P2-01 builds it.
+codec sees it. P2-01 builds it. (P0-05a showed the same buffering keeps a `Uint8Array`
+intact through `serde-wasm-bindgen` on W and T.)
 
 Attachment bytes (images, PDFs) do not travel on B. The host serves them to the web view
 through a custom URL scheme that resolves a `FileId` (P2-01 names it), so the web view
@@ -1072,6 +1049,7 @@ No JS handle (`FileSystemHandle`, `File`, `Blob`, a stream) crosses W.
 | `SessionId` | `number` (u32) | `UInt` / `UInt32` | W T B U | Per epoch |
 | `SubscriptionId` | `number` (u32) | not used (the object is the subscription) | W T | Per epoch |
 | `RequestId` | `number` (u32) | not used | W T B | Unique per client |
+| `UploadId` | `number` (u32) | not used | W T | Per epoch; P0-05a |
 | `Timestamp` | `number`, integer ms since the Unix epoch (i64, within ±2^53) | `Long` / `Int64` | W T U | `#[ts(type = "number")]`, since ts-rs would say `bigint` |
 | `Bytes` (`Vec<u8>`, `serde_bytes`) | `Uint8Array` on W and T; base64 `string` on B | `ByteArray` / `Data` | W T B U | Moved on W, copied on T |
 | `u64` sizes | `number` (≤ 2^53) | `ULong` / `UInt64` | W T U | `#[ts(type = "number")]` |
@@ -1090,30 +1068,37 @@ No JS handle (`FileSystemHandle`, `File`, `Blob`, a stream) crosses W.
 | `DirListing` | `{ folders: VaultPath[], files: FileEntry[] }` | record | W T U | P0-03b |
 | `RenameOptions` | `{ updateLinks: boolean }` | record | W T U | P1-08a |
 | `DeleteMode` | `"trash" \| "permanent"` | enum | W T U | P1-08b |
+| `VaultSummary` | `{ vaultId: VaultId, name: string, createdAt: Timestamp, lastOpenedAt: Timestamp \| null }`. `name` is not safe in a report | record | W T U | P0-05a; P1-01b fills it |
+| `EntryKind` | `"file" \| "dir" \| "other"` | enum | W T U | P0-05a (from storage.md) |
+| `ListedFile` | `{ path: VaultPath, kind: EntryKind, size: number, modified: Timestamp }` | record | W T U | P0-05a; P1-15b fills it |
+| `FileList` | `{ entries: ListedFile[] }` | record | W T U | P0-05a |
 
-### Markdown metadata (P0-04 fills in the fields)
+### Markdown metadata (P0-04)
 
-Ranges are UTF-16 code units from the start of the note text, the unit CodeMirror and
-Kotlin use; Swift converts through `String.UTF16View`. The core keeps UTF-8 byte offsets
-inside and converts in `api`.
+These are the types P0-04 built (`robsidian_core::markdown`, re-exported from `api`), as
+P0-05a exports them. The ranges are **UTF-8 byte offsets** into the parsed text with a
+1-based line, not the UTF-16 units this note planned; converting before the editor uses
+a range is open question 7 below.
 
 | Rust type | Serialized shape (TypeScript) | U | Crosses |
 |---|---|---|---|
-| `TextRange` | `{ start: number, end: number }` (u32, UTF-16, end exclusive) | record | W T B U |
-| `NoteMetadata` | `{ properties: Property[], frontmatter: TextRange \| null, headings: Heading[], links: Link[], tags: Tag[], tasks: TaskItem[], callouts: Callout[], blockIds: BlockId[] }` | record | W T B U |
-| `Property` | `{ key: string, value: PropertyValue, range: TextRange }` | record | W T B U |
-| `PropertyValue` | `{ type: "text", value: string } \| { type: "list", value: string[] } \| { type: "number", value: number } \| { type: "checkbox", value: boolean } \| { type: "date", value: string } \| { type: "dateTime", value: string } \| { type: "raw", value: string } \| { type: "null" }` | enum | W T B U |
-| `Heading` | `{ level: number (1–6), text: string, range: TextRange }` | record | W T B U |
-| `Link` | `{ target: string, subpath: string \| null, display: string \| null, embed: boolean, kind: LinkKind, range: TextRange }` | record | W T B U |
+| `Span` | `{ start: number, end: number, line: number }` (UTF-8 bytes, end exclusive; 1-based line) | record | W T B U |
+| `NoteMetadata` | `{ frontmatter: Frontmatter \| null, title: string \| null, aliases: string[], frontmatterTags: string[], tags: Tag[], links: Link[], embeds: Link[], propertyLinks: PropertyLink[], headings: Heading[], blockIds: BlockId[], callouts: Callout[], tasks: Task[] }` | record | W T B U |
+| `Frontmatter` | `{ span: Span, properties: { [key: string]: PropertyValue }, error: string \| null }`; `properties` in source order | record | W T B U |
+| `PropertyValue` | `null \| boolean \| number \| string \| PropertyValue[] \| { [key: string]: PropertyValue }` (untagged; dates stay strings) | enum | W T B U |
+| `LinkTarget` | `{ path: string, heading: string \| null, block: string \| null }` | record | W T B U |
+| `Link` | `{ kind: LinkKind, target: LinkTarget, alias: string \| null, span: Span }` | record | W T B U |
 | `LinkKind` | `"wiki" \| "markdown"` | enum | W T B U |
-| `Tag` | `{ name: string, range: TextRange, inFrontmatter: boolean }` | record | W T B U |
-| `TaskItem` | `{ status: string (the one character in [ ]), text: string, range: TextRange }` | record | W T B U |
-| `Callout` | `{ kind: string, title: string \| null, folded: boolean \| null, range: TextRange }` | record | W T B U |
-| `BlockId` | `{ id: string, range: TextRange }` | record | W T B U |
+| `PropertyLink` | `{ key: string, target: LinkTarget, alias: string \| null }` | record | W T B U |
+| `Tag` | `{ name: string, span: Span }` (inline tags; frontmatter tags are `NoteMetadata.frontmatterTags`) | record | W T B U |
+| `Heading` | `{ level: number (1–6), text: string, span: Span }` | record | W T B U |
+| `BlockId` | `{ id: string, span: Span }` | record | W T B U |
+| `Fold` | `"expanded" \| "collapsed"` | enum | W T B U |
+| `Callout` | `{ kind: string, fold: Fold \| null, title: string \| null, metadata: string \| null, span: Span }` | record | W T B U |
+| `Task` | `{ status: string (one character), checked: boolean, text: string, depth: number, span: Span }` | record | W T B U |
 
-`PropertyValue` is flat because Obsidian properties are flat (text, list, number,
-checkbox, date, date and time). Nested YAML passes as `raw` text. Dates are ISO 8601
-strings as written in the file.
+`properties` and the map form of `PropertyValue` are the only maps that cross; they are
+plain objects on W, T and B (open question 8 covers U).
 
 ### Documents
 
@@ -1141,13 +1126,13 @@ strings as written in the file.
 
 | Rust type | Serialized shape (TypeScript) | Crosses |
 |---|---|---|
-| `ClientMessage` | `{ type: "request", id: RequestId, request: Request } \| { type: "cancel", id: RequestId }` | W T B |
-| `Request` | `{ type: "openVault", spec, options } \| { type: "closeVault" } \| { type: "vaultInfo" } \| { type: "list", dir } \| { type: "entry", id } \| { type: "idForPath", path } \| { type: "readText", id } \| { type: "readBytes", id } \| { type: "createNote", path, text } \| { type: "writeFile", path, bytes, overwrite } \| { type: "rename", id, to, options } \| { type: "delete", id, mode } \| { type: "createFolder", path } \| { type: "renameFolder", from, to, options } \| { type: "deleteFolder", path, mode } \| { type: "metadata", id } \| { type: "parseMarkdown", text } \| { type: "openDoc", id } \| { type: "applyUpdate", session, lineage, update } \| { type: "closeDoc", session } \| { type: "subscribe" } \| { type: "unsubscribe", sub }` | W T (B: the editor-host subset) |
+| `ClientMessage` | `{ type: "hello", protocolVersion: number } \| { type: "request", id: RequestId, request: Request } \| { type: "cancel", id: RequestId }` | W T B |
+| `Request` | `{ type: "listVaults" } \| { type: "createVault", name } \| { type: "deleteVault", vaultId } \| { type: "openVault", spec, options } \| { type: "closeVault" } \| { type: "vaultInfo" } \| { type: "list", dir } \| { type: "entry", id } \| { type: "idForPath", path } \| { type: "listFiles", dir, recursive } \| { type: "readText", id } \| { type: "readBytes", id } \| { type: "readFileRange", path, offset, len } \| { type: "createNote", path, text } \| { type: "writeFile", path, bytes, overwrite, modified } \| { type: "writeFileBegin", path, overwrite, modified } \| { type: "writeFileChunk", upload, bytes } \| { type: "writeFileCommit", upload } \| { type: "writeFileAbort", upload } \| { type: "rename", id, to, options } \| { type: "delete", id, mode } \| { type: "createFolder", path } \| { type: "renameFolder", from, to, options } \| { type: "deleteFolder", path, mode } \| { type: "metadata", id } \| { type: "parseMarkdown", text } \| { type: "openDoc", id } \| { type: "applyUpdate", session, lineage, update } \| { type: "closeDoc", session } \| { type: "subscribe" } \| { type: "unsubscribe", sub }` | W T (B: the editor-host subset) |
 | `ServerMessage` | `{ type: "ready", protocolVersion: number, coreVersion: string, epoch: Epoch, role: "leader" \| "follower" } \| { type: "epoch", epoch } \| { type: "reloadRequired", protocolVersion } \| { type: "reply", id, outcome: Outcome } \| { type: "event", sub, event: Event } \| { type: "doc", session, event: DocEvent } \| { type: "fatal", message: string }` | W T (B: no `event`, no `reloadRequired`) |
 | `Role` | `"leader" \| "follower"` | W T B |
 | `Outcome` | `{ status: "ok", value: Reply } \| { status: "err", error: CoreError }` | W T B |
-| `Reply` | `{ type: "unit" } \| { type: "vaultInfo", value: VaultInfo } \| { type: "dirListing", value: DirListing } \| { type: "fileEntry", value: FileEntry } \| { type: "maybeFileId", value: FileId \| null } \| { type: "text", value: string } \| { type: "bytes", value: Bytes } \| { type: "noteMetadata", value: NoteMetadata } \| { type: "docSnapshot", value: DocSnapshot } \| { type: "subscribed", value: SubscriptionId }` | W T B |
-| `TabMessage` | `{ type: "hello", client, protocolVersion } \| { type: "forward", client, message: ClientMessage } \| { type: "bye", client } \| { type: "leader", epoch, protocolVersion } \| { type: "deliver", to: ClientId, message: ServerMessage }` | T |
+| `Reply` | `{ type: "unit" } \| { type: "vaultList", value: VaultSummary[] } \| { type: "vaultSummary", value: VaultSummary } \| { type: "vaultInfo", value: VaultInfo } \| { type: "dirListing", value: DirListing } \| { type: "fileEntry", value: FileEntry } \| { type: "maybeFileId", value: FileId \| null } \| { type: "fileList", value: FileList } \| { type: "text", value: string } \| { type: "bytes", value: Bytes } \| { type: "upload", value: UploadId } \| { type: "noteMetadata", value: NoteMetadata } \| { type: "docSnapshot", value: DocSnapshot } \| { type: "subscribed", value: SubscriptionId }` | W T B |
+| `TabMessage` | `{ type: "hello", client, protocolVersion } \| { type: "forward", client, message: ClientMessage } \| { type: "bye", client } \| { type: "leader", epoch, protocolVersion, coreVersion } \| { type: "deliver", to: ClientId, message: ServerMessage }` | T |
 | `ControlMessage` | `{ type: "leader", protocolVersion, epoch } \| { type: "newer", protocolVersion }` | T (control channel) |
 
 `Fatal.message` is a panic message and is not safe in an error report.
@@ -1167,7 +1152,6 @@ Not designed here. Each row adds its rows to the tables above in its own pull re
 
 | Type or request | Row | Boundary | Note |
 |---|---|---|---|
-| `ListVaults`, `CreateVault`, `DeleteVault`, `VaultSummary` | P1-01a, P1-07 | W U | Before a vault is open. `DeleteVault` needs the user's confirmation |
 | `ResolveLink`, `SuggestLinks`, `LinkTarget` | P1-04b, P1-06c | W T B U | Editor autocomplete and link resolution |
 | `Search`, `SearchQuery`, `SearchHit`, `LinkRef`, outline and tag records | P1-04b, P5-01 | W T U | Index queries |
 | `GetVaultData`, `SetVaultData` | P1-07, P1-09 | W T U | Vault-level UI data as JSON text |
@@ -1193,12 +1177,14 @@ Not designed here. Each row adds its rows to the tables above in its own pull re
 ### Keeping the list true
 
 P0-03b puts every type in the tables in `robsidian_core::api` and adds a test, run with
-`--features ts` (`crates/core/tests/ts_export.rs`), that exports their TypeScript (into
-`target/` until P0-05a picks the path in the web app) and fails if the exported set
-differs from [core-api-types.txt](core-api-types.txt), kept next to this note. P0-04 adds
-the Markdown metadata types and P0-05a the protocol envelopes, to `api` and to that list. CI fails when
-the generated TypeScript is out of date. P0-05a's browser round-trip test sends each
-message type across W and T and back.
+`--features ts` (`crates/core/tests/ts_export.rs`), that exports their TypeScript and
+fails if the exported set differs from [core-api-types.txt](core-api-types.txt), kept
+next to this note. P0-05a added the Markdown metadata types of P0-04 and the protocol
+types to `api` and to that list, and made the same test write every declaration into
+`apps/web/src/core/protocol.gen.ts` and fail when that file is out of date
+(`ROBSIDIAN_UPDATE_TS=1` rewrites it). P0-05a's round-trip tests send every message
+type through JSON, and through `serde-wasm-bindgen` and a structured clone in Node; the
+test through real `postMessage` and `BroadcastChannel` between tabs is P0-05b's.
 
 ## Feature flags of `robsidian-core`
 
@@ -1208,10 +1194,10 @@ them, and on the web SQLite is also where the files and state live (P0-S1).
 
 | Feature | Default | Adds | Targets |
 |---|---|---|---|
-| `ts` | no | `ts-rs` derives and the export test (P0-03b) | all (dev and CI) |
+| `ts` | no | `ts-rs` derives (with `ts-rs/indexmap-impl` for frontmatter properties) and the export test (P0-03b) | all (dev and CI) |
 | `rt-tokio` | no | `TokioEnv` | native; `compile_error!` on Wasm |
 | `fs` | no | real-folder `Storage` with `notify` (P2-04) | native; `compile_error!` on Wasm |
-| `test-util` | no | `ManualEnv` (P0-03b), storage fault injection (P1-01b) | all |
+| `test-util` | no | `ManualEnv` (P0-03b), `protocol::samples` (P0-05a), storage fault injection (P1-01b) | all |
 | `uniffi` | no | Added by A-02, not P0-03b | native; `compile_error!` on Wasm |
 | `agent` | no | `rig-core`, `rig-durable`, agent tools (P3) | all |
 | `sync` | no | sync engine and crypto through `rencfs` (P4) | all |
@@ -1230,13 +1216,14 @@ pinning.
 |---|---|---|---|
 | `wasm-bindgen` | 0.2.130 (pinned `=` in the workspace) | `core-wasm` | P0-05b |
 | `wasm-bindgen-futures` | 0.4.80 | `WebEnv::spawn` | P0-05b |
-| `js-sys`, `web-sys` | 0.3.107 | `WebEnv` | P0-05b |
+| `js-sys`, `web-sys` | 0.3.107 | `WebEnv`; `js-sys` is a dev-dependency of `core-wasm` from P0-05a | P0-05b |
 | `serde` | 1.0.229 | every `api` type | P0-03b |
 | `serde_bytes` | 0.11.19 | `Bytes` | P0-03b |
 | `serde_json` | 1.0.154 | the bridge codec, tests | P0-05a |
 | `base64` | 0.23.1 | the bridge codec | P2-01 |
 | `serde-wasm-bindgen` | 0.6.5 | `JsValue` conversion | P0-05a |
-| `ts-rs` | 12.0.1 | TypeScript from Rust types | P0-03b |
+| `wasm-bindgen-test` | 0.3.80 (dev); run by `wasm-bindgen-test-runner` from `wasm-bindgen-cli` 0.2.130 | the Wasm round-trip test, in Node | P0-05a |
+| `ts-rs` | 12.0.1, feature `indexmap-impl` under `ts` | TypeScript from Rust types | P0-03b |
 | `thiserror` | 2.0.21 | `Error`, `CoreError` | P0-03b |
 | `uuid` | 1.29.3, feature `std` only (ids serialize through `String`), no RNG feature | ids | P0-03b |
 | `async-lock` | 3.5.0 | core state | P1-02b (the skeleton holds no state across an `.await`) |
@@ -1282,6 +1269,24 @@ method panics. `VaultInfo.name` is empty until the vault registry (P1-01b) suppl
 names, and `VaultOptions::default()` is writable with a 500 ms debounce, a starting
 value for P1-05a.
 
+## Changes made by P0-05a
+
+P0-05a specified the protocol in [worker-protocol.md](worker-protocol.md) and changed
+these points of this note. Each is applied above.
+
+| # | Was | Now | Why |
+|---|---|---|---|
+| 1 | No `Hello` on W | `ClientMessage::Hello { protocolVersion }`, answered by `Ready` or `ReloadRequired`, sent again after `Epoch` | B needs a handshake, the version is checked on every boundary, and after an epoch the UI learns its role |
+| 2 | `TabMessage::Leader { epoch, protocolVersion }` | Adds `coreVersion` | A follower answers its UI's `Hello` itself |
+| 3 | The Wasm module only in the leader's worker | Also in a follower, without a vault, for requests that need none (`ParseMarkdown`, the registry) | A tab with no vault must parse a pasted note |
+| 4 | On a new epoch, `Subscribe` is resent | Failed with `leaderChanged` like the other per-epoch requests; the client says `Hello`, sends `OpenVault`, subscribes and reopens | A resent `Subscribe` would duplicate the client's own; the new core has no vault open |
+| 5 | The sketch's requests | Adds `ListVaults`, `CreateVault`, `DeleteVault` (were reserved), `ListFiles`, `ReadFileRange`, `WriteFileBegin`/`Chunk`/`Commit`/`Abort`, `modified` on `WriteFile` (storage.md); `UploadId`, `VaultSummary`, `FileList`, `ListedFile`, `EntryKind`; `notFound`/`upload` | storage.md asked for them |
+| 6 | `write_file(path, bytes, overwrite)` | Adds `modified: Option<Timestamp>` | `WriteFile` carries it |
+| 7 | The Markdown metadata table (UTF-16 `TextRange`, `Property`, `TaskItem`, tagged `PropertyValue`) | P0-04's types (`Span` in UTF-8 bytes, `Frontmatter`, untagged `PropertyValue`, `Task`, ...); `NoteMetadata` fields camelCase on the wire | P0-04 merged with them; the range unit is open question 7 |
+| 8 | TypeScript exported into `target/` | `apps/web/src/core/protocol.gen.ts`, checked for staleness | P0-05a picks the path |
+| 9 | Each request "maps to one `Vault` method" | Also: each request has a class (`local`, `read`, `write`, `session`) and a reply type in `Request::CATALOGUE` | The relay and the epoch rules need them; the TypeScript gets them as `REQUESTS` |
+| 10 | `Reply::NoteMetadata { value: NoteMetadata }` | `value: Box<NoteMetadata>` in Rust; the wire shape is unchanged | It is far larger than every other reply |
+
 ## Open questions
 
 1. **When can a `FileId` be replaced?** This note assumes random ids and a permanent
@@ -1298,6 +1303,12 @@ value for P1-05a.
    leader. P4-05a decides.
 6. **Liveness of a follower.** The per-client Web Lock is an assumption that P0-05b must
    check in Chromium, Firefox and Safari (P0-S1 measured only Chromium).
+7. **Text ranges.** Decision 10 says UTF-16 code units; P0-04's `Span` is UTF-8 bytes.
+   Either `api` converts when it builds a `noteMetadata` reply, or the decision changes.
+   Settled before the editor uses a range (P1-05a, P1-06); see
+   [worker-protocol.md](worker-protocol.md#open-questions).
+8. **Maps on U.** Frontmatter properties cross as maps. A-02 decides whether `api`
+   changes them to lists of key and value or `core-ffi` converts.
 
 Resolved since the first draft, by the review: where state lives natively (app data
 keyed by `VaultId`, outside the vault), several tabs (P0-S1's leader model), whether the

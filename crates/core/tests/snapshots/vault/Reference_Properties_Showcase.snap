@@ -42,11 +42,11 @@ input_file: fixtures/vaults/sample/Reference/Properties Showcase.md
   },
   "title": "Properties Showcase",
   "aliases": ["Showcase", "Props"],
-  "frontmatter_tags": ["showcase", "properties", "props"],
+  "frontmatterTags": ["showcase", "properties", "props"],
   "tags": [],
   "links": [],
   "embeds": [],
-  "property_links": [
+  "propertyLinks": [
     {
       "key": "link",
       "target": {"path": "Welcome", "heading": null, "block": null},
@@ -75,7 +75,7 @@ input_file: fixtures/vaults/sample/Reference/Properties Showcase.md
       "span": {"start": 684, "end": 705, "line": 41}
     }
   ],
-  "block_ids": [],
+  "blockIds": [],
   "callouts": [],
   "tasks": []
 }

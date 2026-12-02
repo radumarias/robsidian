@@ -1,0 +1,519 @@
+//! One value of every protocol message variant, for round-trip tests here and in the
+//! facades (`core-wasm` runs them through `serde-wasm-bindgen`). Feature `test-util`.
+//!
+//! Every list covers every variant of its enum; the tests in this crate check that against
+//! [`Request::CATALOGUE`] and the reply types the requests name.
+
+#![allow(
+    clippy::missing_panics_doc,
+    reason = "fixed sample values that always parse"
+)]
+
+use crate::api::{
+    ClientId, ClientMessage, ControlMessage, CoreError, DeleteMode, DirListing, DocEvent,
+    DocSnapshot, EntryKind, Epoch, ErrorCode, ErrorKind, Event, FileEntry, FileId, FileKind,
+    FileList, LineageId, ListedFile, Origin, Outcome, PROTOCOL_VERSION, RenameOptions, Reply,
+    Request, RequestId, Role, ServerMessage, SessionId, StorageCaps, StorageSpec, SubscriptionId,
+    TabMessage, Timestamp, UploadId, VaultId, VaultInfo, VaultOptions, VaultPath, VaultState,
+    VaultSummary,
+};
+use crate::markdown::{NoteMetadata, parse_note};
+
+/// A note that fills every part of [`NoteMetadata`]: properties of every value kind
+/// (a nested map, a list, an integer, a fraction, a boolean, a null, a date), tags, links,
+/// an embed, a property link, headings, a block id, a callout and tasks.
+pub const NOTE: &str = "---\n\
+title: Sample\n\
+aliases: [Example]\n\
+tags: [alpha, beta/gamma]\n\
+count: 3\n\
+ratio: 2.5\n\
+done: true\n\
+empty:\n\
+when: 2026-12-02\n\
+related: \"[[Other note|Other]]\"\n\
+nested:\n  key: value\n  list: [1, 2]\n\
+---\n\
+# Heading with ünïcode 日本\n\
+\n\
+Text with #tag and [[Target#Section|shown]] and [md](Some%20file.md).\n\
+\n\
+![[image.png|100x50]]\n\
+\n\
+A line with a block id. ^block-1\n\
+\n\
+> [!warning]- Careful\n\
+> Inside the callout.\n\
+\n\
+- [ ] open task\n\
+  - [x] done subtask\n\
+- [/] in progress\n";
+
+/// A file id.
+#[must_use]
+pub fn file_id() -> FileId {
+    FileId::parse("0b9f6a2e-6f1c-4d0e-9a51-2c7f3e8b1d44").expect("canonical")
+}
+
+/// A second file id.
+#[must_use]
+pub fn other_file_id() -> FileId {
+    FileId::parse("9d2c4e1a-3b5f-4a7c-8e9d-0f1a2b3c4d5e").expect("canonical")
+}
+
+/// A vault id.
+#[must_use]
+pub fn vault_id() -> VaultId {
+    VaultId::parse("5f0c1d2e-3a4b-4c5d-8e6f-7a8b9c0d1e2f").expect("canonical")
+}
+
+/// A lineage id.
+#[must_use]
+pub fn lineage_id() -> LineageId {
+    LineageId::parse("1a2b3c4d-5e6f-4a7b-9c8d-0e1f2a3b4c5d").expect("canonical")
+}
+
+/// An epoch.
+#[must_use]
+pub fn epoch() -> Epoch {
+    Epoch::parse("0123456789abcdef").expect("hex")
+}
+
+/// A client id.
+#[must_use]
+pub fn client_id() -> ClientId {
+    ClientId::parse("00112233445566778899aabbccddeeff").expect("hex")
+}
+
+/// A path with characters outside ASCII.
+#[must_use]
+pub fn path(s: &str) -> VaultPath {
+    VaultPath::new(s).expect("valid path")
+}
+
+/// Bytes that are not valid UTF-8 and include 0 and 255.
+#[must_use]
+pub fn bytes() -> Vec<u8> {
+    vec![0, 1, 2, 127, 128, 254, 255]
+}
+
+/// A timestamp.
+#[must_use]
+pub fn timestamp() -> Timestamp {
+    Timestamp::from_millis(1_764_633_600_000)
+}
+
+/// The parsed [`NOTE`].
+#[must_use]
+pub fn note_metadata() -> NoteMetadata {
+    parse_note(NOTE)
+}
+
+/// A file entry.
+#[must_use]
+pub fn file_entry() -> FileEntry {
+    FileEntry {
+        id: file_id(),
+        path: path("Notes/Café 日本.md"),
+        kind: FileKind::Note,
+        size: 9_007_199_254_740_991,
+        modified: timestamp(),
+    }
+}
+
+/// A document snapshot.
+#[must_use]
+pub fn doc_snapshot() -> DocSnapshot {
+    DocSnapshot {
+        session: SessionId(7),
+        file_id: file_id(),
+        lineage: lineage_id(),
+        update: bytes(),
+        state_vector: vec![1, 0],
+    }
+}
+
+/// A vault summary.
+#[must_use]
+pub fn vault_summary() -> VaultSummary {
+    VaultSummary {
+        vault_id: vault_id(),
+        name: "Work".to_owned(),
+        created_at: timestamp(),
+        last_opened_at: None,
+    }
+}
+
+/// An error with every optional field set.
+#[must_use]
+pub fn core_error() -> CoreError {
+    CoreError::new(
+        ErrorKind::NotFound,
+        ErrorCode::File,
+        "not found (file)".to_owned(),
+        false,
+        Some(file_id()),
+        Some(path("Missing.md")),
+        Some("detail".to_owned()),
+    )
+}
+
+/// One request of every variant, in [`Request::CATALOGUE`] order.
+#[must_use]
+pub fn requests() -> Vec<Request> {
+    let rename = RenameOptions { update_links: true };
+    vec![
+        Request::ListVaults,
+        Request::CreateVault {
+            name: "Work".to_owned(),
+        },
+        Request::DeleteVault {
+            vault_id: vault_id(),
+        },
+        Request::OpenVault {
+            spec: StorageSpec::Browser {
+                vault_id: vault_id(),
+            },
+            options: VaultOptions::default(),
+        },
+        Request::CloseVault,
+        Request::VaultInfo,
+        Request::List { dir: None },
+        Request::Entry { id: file_id() },
+        Request::IdForPath {
+            path: path("Notes/a.md"),
+        },
+        Request::ListFiles {
+            dir: Some(path(".obsidian")),
+            recursive: true,
+        },
+        Request::ReadText { id: file_id() },
+        Request::ReadBytes { id: file_id() },
+        Request::ReadFileRange {
+            path: path("Media/video.mp4"),
+            offset: 4_194_304,
+            len: 4_194_304,
+        },
+        Request::CreateNote {
+            path: path("New.md"),
+            text: "# New\n".to_owned(),
+        },
+        Request::WriteFile {
+            path: path("Media/image.png"),
+            bytes: bytes(),
+            overwrite: false,
+            modified: Some(timestamp()),
+        },
+        Request::WriteFileBegin {
+            path: path("Media/video.mp4"),
+            overwrite: true,
+            modified: None,
+        },
+        Request::WriteFileChunk {
+            upload: UploadId(1),
+            bytes: bytes(),
+        },
+        Request::WriteFileCommit {
+            upload: UploadId(1),
+        },
+        Request::WriteFileAbort {
+            upload: UploadId(2),
+        },
+        Request::Rename {
+            id: file_id(),
+            to: path("Moved.md"),
+            options: rename,
+        },
+        Request::Delete {
+            id: file_id(),
+            mode: DeleteMode::Trash,
+        },
+        Request::CreateFolder {
+            path: path("Folder"),
+        },
+        Request::RenameFolder {
+            from: path("Folder"),
+            to: path("Other folder"),
+            options: RenameOptions::default(),
+        },
+        Request::DeleteFolder {
+            path: path("Other folder"),
+            mode: DeleteMode::Permanent,
+        },
+        Request::Metadata { id: file_id() },
+        Request::ParseMarkdown {
+            text: NOTE.to_owned(),
+        },
+        Request::OpenDoc { id: file_id() },
+        Request::ApplyUpdate {
+            session: SessionId(7),
+            lineage: lineage_id(),
+            update: bytes(),
+        },
+        Request::CloseDoc {
+            session: SessionId(7),
+        },
+        Request::Subscribe,
+        Request::Unsubscribe {
+            sub: SubscriptionId(3),
+        },
+    ]
+}
+
+/// One reply of every variant.
+#[must_use]
+pub fn replies() -> Vec<Reply> {
+    vec![
+        Reply::Unit,
+        Reply::VaultList {
+            value: vec![
+                vault_summary(),
+                VaultSummary {
+                    last_opened_at: Some(timestamp()),
+                    ..vault_summary()
+                },
+            ],
+        },
+        Reply::VaultSummary {
+            value: vault_summary(),
+        },
+        Reply::VaultInfo {
+            value: VaultInfo {
+                vault_id: vault_id(),
+                name: "Work".to_owned(),
+                state: VaultState::Scanning,
+                caps: StorageCaps::default(),
+                read_only: false,
+            },
+        },
+        Reply::DirListing {
+            value: DirListing {
+                folders: vec![path("Notes")],
+                files: vec![file_entry()],
+            },
+        },
+        Reply::FileEntry {
+            value: file_entry(),
+        },
+        Reply::MaybeFileId { value: None },
+        Reply::FileList {
+            value: FileList {
+                entries: vec![
+                    ListedFile {
+                        path: path(".obsidian"),
+                        kind: EntryKind::Dir,
+                        size: 0,
+                        modified: timestamp(),
+                    },
+                    ListedFile {
+                        path: path(".obsidian/app.json"),
+                        kind: EntryKind::File,
+                        size: 2,
+                        modified: timestamp(),
+                    },
+                ],
+            },
+        },
+        Reply::Text {
+            value: NOTE.to_owned(),
+        },
+        Reply::Bytes { value: bytes() },
+        Reply::Upload { value: UploadId(1) },
+        Reply::NoteMetadata {
+            value: Box::new(note_metadata()),
+        },
+        Reply::DocSnapshot {
+            value: doc_snapshot(),
+        },
+        Reply::Subscribed {
+            value: SubscriptionId(3),
+        },
+    ]
+}
+
+/// One event of every variant.
+#[must_use]
+pub fn events() -> Vec<Event> {
+    vec![
+        Event::VaultState {
+            state: VaultState::Ready,
+        },
+        Event::ScanProgress { done: 1, total: 2 },
+        Event::EntryCreated {
+            entry: file_entry(),
+            origin: Origin::Local,
+        },
+        Event::EntryRenamed {
+            entry: file_entry(),
+            from: path("Old.md"),
+            origin: Origin::Disk,
+        },
+        Event::EntryDeleted {
+            id: file_id(),
+            path: path("Gone.md"),
+            origin: Origin::Sync,
+        },
+        Event::FolderCreated {
+            path: path("Folder"),
+            origin: Origin::Agent,
+        },
+        Event::FolderRenamed {
+            from: path("Folder"),
+            to: path("Other"),
+            origin: Origin::Local,
+        },
+        Event::FolderDeleted {
+            path: path("Other"),
+            origin: Origin::Local,
+        },
+        Event::FileChanged {
+            id: file_id(),
+            origin: Origin::Disk,
+        },
+        Event::FileIdReplaced {
+            old: file_id(),
+            new: other_file_id(),
+        },
+        Event::IndexUpdated {
+            ids: vec![file_id(), other_file_id()],
+            all: false,
+        },
+        Event::Warning {
+            error: core_error(),
+        },
+        Event::Lagged { missed: 12 },
+    ]
+}
+
+/// One message of every [`ServerMessage`] variant, with every reply, event and document
+/// event inside one, and an error outcome.
+#[must_use]
+pub fn server_messages() -> Vec<ServerMessage> {
+    let mut messages = vec![
+        ServerMessage::Ready {
+            protocol_version: PROTOCOL_VERSION,
+            core_version: "0.0.0".to_owned(),
+            epoch: epoch(),
+            role: Role::Leader,
+        },
+        ServerMessage::Ready {
+            protocol_version: PROTOCOL_VERSION,
+            core_version: "0.0.0".to_owned(),
+            epoch: epoch(),
+            role: Role::Follower,
+        },
+        ServerMessage::Epoch { epoch: epoch() },
+        ServerMessage::ReloadRequired {
+            protocol_version: PROTOCOL_VERSION + 1,
+        },
+        ServerMessage::Reply {
+            id: RequestId(u32::MAX),
+            outcome: Outcome::Err {
+                error: core_error(),
+            },
+        },
+        ServerMessage::Doc {
+            session: SessionId(7),
+            event: DocEvent::Update {
+                file_id: file_id(),
+                update: bytes(),
+                origin: Origin::Sync,
+            },
+        },
+        ServerMessage::Doc {
+            session: SessionId(7),
+            event: DocEvent::Reset {
+                snapshot: doc_snapshot(),
+            },
+        },
+        ServerMessage::Fatal {
+            message: "panicked at core".to_owned(),
+        },
+    ];
+    messages.extend(
+        (1..)
+            .zip(replies())
+            .map(|(id, value)| ServerMessage::Reply {
+                id: RequestId(id),
+                outcome: Outcome::Ok { value },
+            }),
+    );
+    messages.extend(events().into_iter().map(|event| ServerMessage::Event {
+        sub: SubscriptionId(3),
+        event,
+    }));
+    messages
+}
+
+/// One message of every [`ClientMessage`] variant, with every request inside one.
+#[must_use]
+pub fn client_messages() -> Vec<ClientMessage> {
+    let mut messages = vec![
+        ClientMessage::Hello {
+            protocol_version: PROTOCOL_VERSION,
+        },
+        ClientMessage::Cancel { id: RequestId(1) },
+    ];
+    messages.extend(
+        (1..)
+            .zip(requests())
+            .map(|(id, request)| ClientMessage::Request {
+                id: RequestId(id),
+                request,
+            }),
+    );
+    messages
+}
+
+/// One message of every [`TabMessage`] variant, carrying bytes both ways.
+#[must_use]
+pub fn tab_messages() -> Vec<TabMessage> {
+    vec![
+        TabMessage::Hello {
+            client: client_id(),
+            protocol_version: PROTOCOL_VERSION,
+        },
+        TabMessage::Forward {
+            client: client_id(),
+            message: ClientMessage::Request {
+                id: RequestId(9),
+                request: Request::ApplyUpdate {
+                    session: SessionId(7),
+                    lineage: lineage_id(),
+                    update: bytes(),
+                },
+            },
+        },
+        TabMessage::Bye {
+            client: client_id(),
+        },
+        TabMessage::Leader {
+            epoch: epoch(),
+            protocol_version: PROTOCOL_VERSION,
+            core_version: "0.0.0".to_owned(),
+        },
+        TabMessage::Deliver {
+            to: client_id(),
+            message: ServerMessage::Reply {
+                id: RequestId(9),
+                outcome: Outcome::Ok {
+                    value: Reply::Bytes { value: bytes() },
+                },
+            },
+        },
+    ]
+}
+
+/// One message of every [`ControlMessage`] variant.
+#[must_use]
+pub fn control_messages() -> Vec<ControlMessage> {
+    vec![
+        ControlMessage::Leader {
+            protocol_version: PROTOCOL_VERSION,
+            epoch: epoch(),
+        },
+        ControlMessage::Newer {
+            protocol_version: PROTOCOL_VERSION + 1,
+        },
+    ]
+}

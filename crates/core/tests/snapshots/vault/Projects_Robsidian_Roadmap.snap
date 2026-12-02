@@ -22,7 +22,7 @@ input_file: fixtures/vaults/sample/Projects/Robsidian Roadmap.md
   },
   "title": "Robsidian Roadmap",
   "aliases": ["Roadmap", "Plan"],
-  "frontmatter_tags": ["project", "project/robsidian"],
+  "frontmatterTags": ["project", "project/robsidian"],
   "tags": [
     {
       "name": "project/robsidian/p0",
@@ -60,7 +60,7 @@ input_file: fixtures/vaults/sample/Projects/Robsidian Roadmap.md
     }
   ],
   "embeds": [],
-  "property_links": [
+  "propertyLinks": [
     {
       "key": "owner",
       "target": {"path": "Ada Lovelace", "heading": null, "block": null},
@@ -99,7 +99,7 @@ input_file: fixtures/vaults/sample/Projects/Robsidian Roadmap.md
       "span": {"start": 790, "end": 819, "line": 39}
     }
   ],
-  "block_ids": [
+  "blockIds": [
     {
       "id": "questions",
       "span": {"start": 809, "end": 819, "line": 39}

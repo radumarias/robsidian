@@ -1,0 +1,489 @@
+# Worker protocol: messages between a UI and the core
+
+Row: P0-05a ([#6](https://github.com/radumarias/robsidian/issues/6)). Status: first
+version, built with its types, dispatcher skeleton and round-trip tests.
+
+This note specifies the typed messages a UI and `robsidian-core` exchange: the Web Worker
+uses them now, and the desktop and mobile editor bridge (boundary B) uses a subset later.
+It builds on [core-api.md](core-api.md), which owns the vault API, the boundaries, the
+multi-tab model and the error kinds. Where this note and that one differed, that one was
+changed in the same pull request; [Changes to core-api.md](#changes-to-core-apimd) lists
+each change, and core-api.md lists them too under "Changes made by P0-05a".
+
+| What | Where |
+|---|---|
+| The message types | `crates/core/src/api/protocol.rs` (`robsidian_core::api`) |
+| Two-stage decoding and the dispatcher | `crates/core/src/protocol.rs` (`robsidian_core::protocol`) |
+| One sample of every message variant | `crates/core/src/protocol/samples.rs` (feature `test-util`) |
+| `JsValue` conversion with the fixed settings | `crates/core-wasm/src/codec.rs` |
+| The generated TypeScript | `apps/web/src/core/protocol.gen.ts` |
+| Round-trip tests | `crates/core/src/protocol/tests.rs` (JSON), `crates/core-wasm/tests/round_trip.rs` (Wasm in Node) |
+
+## Decisions in one list
+
+1. One set of messages serves W (a tab's UI and its own worker), T (a follower's worker
+   and the leader's, wrapped in `TabMessage`) and B (the editor web view and a native
+   host, a subset). There is no second encoding to keep in step.
+2. Every enum is internally tagged (`type`, or `status` for `Outcome`, `kind` for
+   `CoreError`), camelCase, with struct or unit variants only. A reply carries its value
+   in a `value` field.
+3. A client starts with `hello` and waits for `ready`. It says `hello` again after every
+   `epoch`.
+4. Every request gets exactly one `reply` with its id, also when it is cancelled, fails
+   to parse, or is interrupted by a leader change. A `cancel` and a `hello` never get a
+   `reply`.
+5. Each request type has a class: `local`, `read`, `write` or `session`. The class says
+   who answers it (`local` requests are never forwarded on T) and what happens to it when
+   the leader changes. The class lives in `Request::CATALOGUE`, and the TypeScript gets
+   it as the `REQUESTS` table.
+6. Incoming client messages are parsed in two stages, so a body that does not parse is
+   still answered with its id.
+7. `PROTOCOL_VERSION` is 1. Adding a request, reply, event or error code does not raise
+   it; removing or changing one does.
+8. Bytes are `Uint8Array` on W and T, also inside tagged enums (tested), and base64 text
+   on B (the bridge codec of P2-01).
+9. The TypeScript is generated from the Rust types into one file, and a test fails when
+   the file is stale.
+
+## Envelope
+
+```ts
+// UI to worker (W), editor to host (B). Forwarded on T inside `forward`.
+type ClientMessage =
+  | { type: "hello", protocolVersion: number }
+  | { type: "request", id: RequestId, request: Request }
+  | { type: "cancel", id: RequestId };
+
+// Worker to UI (W), host to editor (B). Relayed on T inside `deliver`.
+type ServerMessage =
+  | { type: "ready", protocolVersion: number, coreVersion: string, epoch: Epoch, role: "leader" | "follower" }
+  | { type: "epoch", epoch: Epoch }
+  | { type: "reloadRequired", protocolVersion: number }
+  | { type: "reply", id: RequestId, outcome: Outcome }
+  | { type: "event", sub: SubscriptionId, event: Event }
+  | { type: "doc", session: SessionId, event: DocEvent }
+  | { type: "fatal", message: string };
+
+type Outcome = { status: "ok", value: Reply } | { status: "err", error: CoreError };
+```
+
+| Field | Rule |
+|---|---|
+| `id` | A `u32` the client picks, unique among its pending requests. The core keys requests by `(ClientId, RequestId)`, so two tabs may use the same ids |
+| `epoch` | 16 lowercase hex characters, new for every core instance |
+| `role` | `leader` when this tab's worker runs the core; always `leader` natively |
+| `coreVersion` | The core crate's version, for logs and error reports |
+| `fatal.message` | A panic message. Not safe in an error report |
+
+Unknown tags are expected: a client ignores a `ServerMessage`, `Event` or `DocEvent` type
+it does not know, treats an unknown `ErrorCode` as `other` and an unknown error kind as
+`internal`. The core answers an unknown request type with `unsupported`/`unknownRequest`.
+
+## Versioning
+
+`PROTOCOL_VERSION` (`robsidian_core::api::PROTOCOL_VERSION`, and `PROTOCOL_VERSION` in
+the generated TypeScript) appears in:
+
+- `hello` and `ready` on W and B;
+- the tab channel's name, `robsidian-v<PROTOCOL_VERSION>-vault-<VaultId>`, so tabs of
+  different versions never share one;
+- `TabMessage` `hello` and `leader`, and `ControlMessage` `leader` and `newer`.
+
+It is raised when a peer of the old version would misread a message: a removed or renamed
+variant or field, a field whose meaning changed, a changed ordering rule. Adding a
+variant, a field with a default, or an error code does not raise it.
+
+A `hello` with another version is answered with `reloadRequired { protocolVersion }`,
+holding the higher of the two versions. The side with the lower version reloads (the web
+UI reloads the page; a native host that is older than its editor bundle cannot happen,
+since they ship together, and logs a bug). A `hello` that does not parse at all is
+treated the same way: its sender speaks another version.
+
+Version skew between tabs uses the version-free control channel of core-api.md
+([Version skew](core-api.md#version-skew)) unchanged.
+
+## Message catalogue
+
+### Requests
+
+Classes: **local** is answered by the tab's own worker and never forwarded on T; **read**
+is resent unchanged after a leader change; **write** and **session** pending at a leader
+change fail with `interrupted`/`leaderChanged` (see [Leader change](#leader-change)).
+**B** marks the editor-host subset.
+
+| `type` | Fields | Reply | Class | B | Vault side |
+|---|---|---|---|---|---|
+| `listVaults` | | `vaultList` | local | | the registry |
+| `createVault` | `name` | `vaultSummary` | local | | the registry |
+| `deleteVault` | `vaultId` | `unit` | local | | the registry |
+| `openVault` | `spec`, `options` | `vaultInfo` | session | | `Vault::open` |
+| `closeVault` | | `unit` | session | | detach; `Vault::close` for the last client |
+| `vaultInfo` | | `vaultInfo` | read | | `Vault::info` |
+| `list` | `dir` | `dirListing` | read | | `Vault::list` |
+| `entry` | `id` | `fileEntry` | read | yes | `Vault::entry` |
+| `idForPath` | `path` | `maybeFileId` | read | yes | `Vault::id_for_path` |
+| `listFiles` | `dir`, `recursive` | `fileList` | read | | `Storage::list` |
+| `readText` | `id` | `text` | read | yes | `Vault::read_text` |
+| `readBytes` | `id` | `bytes` | read | | `Vault::read_bytes` |
+| `readFileRange` | `path`, `offset`, `len` | `bytes` | read | | `Storage::read_range` |
+| `createNote` | `path`, `text` | `fileEntry` | write | | `Vault::create_note` |
+| `writeFile` | `path`, `bytes`, `overwrite`, `modified` | `fileEntry` | write | | `Vault::write_file` |
+| `writeFileBegin` | `path`, `overwrite`, `modified` | `upload` | write | | `Storage::create_writer` |
+| `writeFileChunk` | `upload`, `bytes` | `unit` | write | | the writer |
+| `writeFileCommit` | `upload` | `fileEntry` | write | | the writer |
+| `writeFileAbort` | `upload` | `unit` | write | | the writer |
+| `rename` | `id`, `to`, `options` | `fileEntry` | write | | `Vault::rename` |
+| `delete` | `id`, `mode` | `unit` | write | | `Vault::delete` |
+| `createFolder` | `path` | `unit` | write | | `Vault::create_folder` |
+| `renameFolder` | `from`, `to`, `options` | `unit` | write | | `Vault::rename_folder` |
+| `deleteFolder` | `path`, `mode` | `unit` | write | | `Vault::delete_folder` |
+| `metadata` | `id` | `noteMetadata` | read | yes | `Vault::metadata` (not in the skeleton yet) |
+| `parseMarkdown` | `text` | `noteMetadata` | local | | `markdown::parse_note`; works now |
+| `openDoc` | `id` | `docSnapshot` | session | yes | `Vault::open_doc` |
+| `applyUpdate` | `session`, `lineage`, `update` | `unit` | session | yes | `DocSession::apply_update` |
+| `closeDoc` | `session` | `unit` | session | yes | `DocSession::close` |
+| `subscribe` | | `subscribed` | session | | `Vault::subscribe` |
+| `unsubscribe` | `sub` | `unit` | session | | `Subscription::close` |
+
+The dispatcher answers every request but `parseMarkdown` with `unsupported`/`capability`
+until the row that fills in its `Vault` method wires it: the row each stub names (P1-02b,
+P1-05a, P1-08a, P1-08b), P1-01b for the registry, and P1-15b for `listFiles`,
+`readFileRange` and the uploads, which add their `Vault` methods then. `writeFile`'s
+`modified` is already on `Vault::write_file`.
+
+`deleteVault` and `delete`/`deleteFolder` with mode `permanent` destroy user data: the UI
+asks the user first, and no agent tool may send `deleteVault` (core-api.md).
+
+Field shapes are in the generated TypeScript and in core-api.md's tables. The ones new in
+this note:
+
+| Type | Shape |
+|---|---|
+| `UploadId` | `number` (u32), a counter from 1 per epoch |
+| `VaultSummary` | `{ vaultId: VaultId, name: string, createdAt: Timestamp, lastOpenedAt: Timestamp \| null }`. `name` is not safe in an error report |
+| `FileList` | `{ entries: ListedFile[] }` |
+| `ListedFile` | `{ path: VaultPath, kind: EntryKind, size: number, modified: Timestamp }`; no `FileId`, since untracked files are listed too |
+| `EntryKind` | `"file" \| "dir" \| "other"` |
+| `readFileRange.offset` | `number` (u64 ≤ 2^53); `len` is a u32. The reply is shorter than `len` at the end of the file |
+
+### Replies
+
+| `type` | `value` |
+|---|---|
+| `unit` | none |
+| `vaultList` | `VaultSummary[]`, most recently opened first |
+| `vaultSummary` | `VaultSummary` |
+| `vaultInfo` | `VaultInfo` |
+| `dirListing` | `DirListing` |
+| `fileEntry` | `FileEntry` |
+| `maybeFileId` | `FileId \| null` |
+| `fileList` | `FileList` |
+| `text` | `string` |
+| `bytes` | `Uint8Array` (base64 on B) |
+| `upload` | `UploadId` |
+| `noteMetadata` | `NoteMetadata` |
+| `docSnapshot` | `DocSnapshot` |
+| `subscribed` | `SubscriptionId` |
+
+`ReplyFor<"readText">` in the generated TypeScript is the reply type of a request type, so
+the P0-05b client can type `request<T>(r: Extract<Request, { type: T }>): Promise<ReplyFor<T>>`.
+
+### Messages between tabs (T)
+
+```ts
+// On the BroadcastChannel robsidian-v<PROTOCOL_VERSION>-vault-<VaultId>.
+type TabMessage =
+  | { type: "hello", client: ClientId, protocolVersion: number }        // follower to leader
+  | { type: "forward", client: ClientId, message: ClientMessage }       // follower to leader; never a hello
+  | { type: "bye", client: ClientId }                                   // follower to leader
+  | { type: "leader", epoch: Epoch, protocolVersion: number, coreVersion: string } // leader to all
+  | { type: "deliver", to: ClientId, message: ServerMessage };          // leader to one follower
+
+// On robsidian-control-<VaultId>. Its shape never changes.
+type ControlMessage =
+  | { type: "leader", protocolVersion: number, epoch: Epoch }
+  | { type: "newer", protocolVersion: number };
+```
+
+## Flows
+
+Names: the **UI** is a tab's page; its **worker** is that tab's dedicated worker, which
+runs the glue (P0-05b) and, on the leader, `CoreWorker` with the dispatcher.
+
+### Start and handshake
+
+```
+UI                          worker (leader of V)
+ │── hello {v} ──────────────►│ CoreWorker: Dispatcher::hello
+ │◄─────── ready {v, epoch, role: leader}
+ │── request {1, openVault} ─►│
+ │◄─────── reply {1, ok vaultInfo}
+ │── request {2, subscribe} ─►│
+ │◄─────── reply {2, ok subscribed 1}
+ │◄─────── event {sub 1, ...}  (any time after the reply)
+```
+
+The UI sends nothing but `hello` before `ready` arrives. On B the host answers `hello`
+the same way, with `role: leader`.
+
+### Requests, replies, events
+
+- A request gets one `reply` with its id. The client keeps its own table of pending ids.
+- `entry*` and `folder*` events that a request causes synchronously are posted before
+  its reply (core-api.md, delivery rule 4); `fileChanged`, `indexUpdated` and other
+  background events may come later.
+- `event` messages for a subscription come only after its `subscribed` reply and stop
+  after the `unsubscribe` reply. `doc` messages for a session come only after its
+  `docSnapshot` reply and stop after the `closeDoc` reply.
+
+### The follower relay (T)
+
+Every tab runs the same worker script. For vault V it asks for the Web Lock
+`robsidian-vault-<VaultId>`; the holder is the leader. The others are followers and
+wait in the lock's queue. Each worker makes a random `ClientId` at start and holds the
+lock `robsidian-client-<ClientId>` for its lifetime.
+
+A follower:
+
+1. Opens the tab channel and the control channel, posts `TabMessage.hello { client,
+   protocolVersion }`, and waits for `leader`. The leader answers every `hello` with
+   `leader` (to all; it is idempotent) and starts waiting on the follower's client lock.
+2. Answers its own UI's `hello` itself, from the last `leader`: `ready { epoch,
+   coreVersion, role: follower }`. A UI `hello` that arrives before any `leader` waits.
+3. Handles `local` requests itself, loading the Wasm core without a vault when the first
+   one arrives (the dispatcher answers `parseMarkdown`; the registry requests are
+   P1-01b's). They are never forwarded.
+4. Forwards every other UI message as `forward { client, message }`. It keeps a table of
+   its pending requests: id and class.
+5. On `deliver { to, message }` with its own `to`, posts `message` to its UI (with a
+   transfer list for bytes) and, for a `reply`, removes the id from its table. A
+   `deliver` for another client is dropped.
+6. On close (`pagehide`), posts `bye { client }`.
+
+The leader:
+
+- Runs `CoreWorker` and routes by client: messages from its own UI go in with its own
+  `ClientId`; `forward` messages go in with theirs. Replies, events and `doc` messages
+  for a follower go out as `deliver`.
+- Drops a client's sessions, subscriptions and uploads on `bye`, or when that client's
+  lock is granted to the leader (the tab died). Requests of that client still running
+  finish; their replies are dropped.
+
+`BroadcastChannel` has no transfer list, so bytes are copied on T, once per follower
+(every follower receives every `deliver` and drops the ones not addressed to it). Export
+moves a large file as `readFileRange` replies of a few MB, which bounds each copy.
+
+### Leader change
+
+When the leader tab goes away, the next tab in the lock queue becomes the leader, starts a
+core with a new epoch, and announces it on T (`leader`) and on the control channel.
+
+Each follower worker, on a `leader` with a new epoch:
+
+1. Answers each pending request of class `write` or `session` with
+   `interrupted`/`leaderChanged` (retryable after refetching): the old leader may or may
+   not have applied it, and session ids of the old epoch are gone.
+2. Forwards each pending `read` again, unchanged (its id is still pending).
+3. Posts `epoch { epoch }` to its UI.
+
+The new leader's own worker does the same for its UI's pending requests: it was a
+follower until it got the lock.
+
+A UI, on `epoch`:
+
+1. Sends `hello` again; `ready` tells it its role now.
+2. Sends `openVault` for the vault it shows (the new core has none open).
+3. Subscribes again and reopens its document sessions. Reopening sends the editor's
+   missing updates through the state-vector diff (core-api.md,
+   [Document sessions](core-api.md#document-sessions)), which covers any `applyUpdate`
+   that failed with `leaderChanged`.
+4. Starts any interrupted upload again from the beginning.
+
+Ordering on T makes this safe: a follower posts `epoch` to its UI before it delivers any
+message of the new epoch, so every reply the UI sees after `epoch` belongs to the new core.
+
+### A crash of the core
+
+A panic traps the Wasm instance. `console_error_panic_hook` logs it, `CoreWorker` posts
+`fatal` to every client it knows, and the leader tab starts a new worker. That worker
+joins the lock queue like any other tab, so another tab may become leader first. Either
+way the result is a new epoch, handled as above; requests pending at the crash are
+answered by each tab's worker as in step 1 and 2.
+
+## Ordering rules
+
+1. **Per sender, in order.** `postMessage` between a page and its worker, and a
+   `BroadcastChannel` from one sender, deliver in the order posted. The protocol relies
+   on both and adds no sequence numbers.
+2. **Requests start in arrival order; replies may overtake each other.** The client
+   matches replies by id.
+3. **Writes of one client are applied in arrival order.** A client may send
+   `createFolder` and then a `writeFile` into it without waiting. Reads may overtake
+   writes: a client that needs a write's effect waits for its reply.
+4. **One session's updates are applied in order.** `applyUpdate`s of one session are
+   applied in the order received, and its `doc` messages are posted in the order the core
+   made them. Never dropped.
+5. **One upload's chunks are appended in order.** `writeFileCommit` takes effect after
+   every chunk sent before it.
+6. **Events before the reply** for the synchronous `entry*`/`folder*` events of a request;
+   in commit order per subscription; dropped only as `lagged`.
+7. **Opening replies first.** `subscribed` comes before any `event` of that
+   subscription; `docSnapshot` before any `doc` of that session.
+8. **Epoch first.** A worker posts `epoch` before any message of the new epoch.
+
+## Cancellation
+
+`cancel { id }` asks the core to stop request `id` of the same client. It is best effort
+(core-api.md, [Cancellation](core-api.md#cancellation)):
+
+| When the cancel arrives | The request's one reply |
+|---|---|
+| Before the request started | `cancelled`/`cancelled` |
+| During a read | `cancelled`/`cancelled` |
+| During a write that has not committed | `cancelled`/`cancelled`; nothing changed |
+| After a write committed | the normal `ok` reply |
+| After the reply, or for an unknown id | none; the cancel is ignored |
+
+A `cancel` is never answered itself, so a request never gets two replies. It is forwarded
+on T like any client message; a `local` request is cancelled by the tab's own worker. In
+the P0-05a skeleton every request is answered before the next message is read, so a
+cancel always comes too late and is ignored.
+
+## Error mapping
+
+| Situation | Answer | Answered by |
+|---|---|---|
+| The message is not an object, or has no readable `type` | nothing; counted (`Dispatcher::dropped`) | the core |
+| `hello` with another version, or a `hello` that does not parse | `reloadRequired` | the core, or the worker |
+| A `request` (or an unknown envelope type) whose `id` is missing or not a number | nothing; counted | the core |
+| A malformed `cancel` | nothing; counted (an answer would be a second reply) | the core |
+| An unknown request type, or an unknown envelope type with an id | `unsupported`/`unknownRequest`, with the id | the core |
+| A known request type whose body does not parse | `invalid`/`badMessage`, with the id; the serde text in `detail` | the core |
+| A request not in the editor-host subset, on B | `unsupported`/`unknownRequest` | the bridge (P2-01) |
+| A request that needs an open vault, with none open | `closed`/`vaultClosed` | the core |
+| `openVault` for a vault other than the open one | `invalid`/`vaultMismatch` | the core |
+| A request whose row is not done yet | `unsupported`/`capability` | the core |
+| A session, subscription or upload id unknown in this epoch | `notFound`/`session`, `subscription` or `upload` | the core |
+| A stale lineage on `applyUpdate` | `conflict`/`lineageChanged`, then a `reset` | the core |
+| A `write` or `session` request pending when the leader changed | `interrupted`/`leaderChanged` (retryable) | the tab's worker |
+| A cancelled request | `cancelled`/`cancelled` | the core |
+| Any `Error` from the vault | `CoreError::from(error)` (core-api.md, [Errors](core-api.md#errors)) | the core |
+| A panic | `fatal`, then a new epoch | `CoreWorker` |
+
+The serde text of a parse error may quote the message, so it goes only into `detail`,
+which is not safe in an error report. `message` is the fixed `Display` text.
+
+## Boundary B: the editor-host subset
+
+On desktop and mobile the editor web view talks to the native host with the same
+messages, as JSON:
+
+| Direction | On B |
+|---|---|
+| Editor to host | `hello`, `request` with a type marked B above, `cancel` |
+| Host to editor | `ready` (always `role: leader`), `epoch`, `reply`, `doc`, `fatal` |
+
+No vault events, no writes other than `applyUpdate`, and no `local` requests travel on B.
+The editor reaches the vault list and settings through the native UI, not through the web
+view. `ResolveLink` and `SuggestLinks` join the subset when P1-04b and P1-06c add them.
+
+`Request::on_editor_host` (and `editorHost` in `REQUESTS`) is the list the bridge checks.
+Bytes on B are base64 strings, written by the bridge codec, not by a `serde` impl on the
+byte fields (core-api.md, [Boundary B](core-api.md#boundary-b-the-editor-host)).
+
+A host restart is a new epoch on B: the host posts `epoch`, and the editor does what a
+web UI does.
+
+## Serialization
+
+| Where | How |
+|---|---|
+| W, T | `serde-wasm-bindgen` 0.6.5 with `SERIALIZER` in `core-wasm/src/codec.rs`: `serialize_missing_as_null(true)`, `serialize_maps_as_objects(true)`; bytes stay `Uint8Array`; `u64`/`i64` are numbers and fail to serialize above 2^53 |
+| B | `serde_json` through the bridge codec (P2-01), bytes as base64 |
+| U | UniFFI (A-02); the protocol enums do not cross U, the `FfiVault` methods do |
+
+Facts the tests pin, and what follows from them:
+
+- A `Uint8Array` inside an internally tagged enum survives serde's buffering of tagged
+  content: `serde-wasm-bindgen`'s `deserialize_any` reads it as a byte buffer, and the
+  byte fields use `serde_bytes`. Tested at four nested tagged levels (`deliver` → `reply`
+  → `ok` → `bytes`), after a structured clone. This answers the question core-api.md
+  left for this row.
+- JS has one number type. A whole number read back through `deserialize_any` (which every
+  tagged enum uses) is an integer; so a `PropertyValue` float with no fraction, such as
+  `2.0`, comes back as an integer. Only the core writes `NoteMetadata`, so this matters
+  only to a test that reads one back.
+- A note's frontmatter `properties` and a nested `PropertyValue` map are objects in JS,
+  in source order. They are the only maps that cross (see
+  [Open questions](#open-questions)).
+
+## TypeScript
+
+`cargo test -p robsidian-core --features ts` runs `crates/core/tests/ts_export.rs`,
+which:
+
+- exports every boundary type with `ts-rs` 12.0.1 and checks the set against
+  [core-api-types.txt](core-api-types.txt);
+- builds `apps/web/src/core/protocol.gen.ts`: `PROTOCOL_VERSION`, every type's
+  declaration with its doc comment, the `REQUESTS` table from `Request::CATALOGUE`
+  (`satisfies Record<Request["type"], RequestSpec>`, so `tsc` fails on a missing request),
+  and `ReplyFor<T>`;
+- fails when the file on disk differs, and rewrites it when `ROBSIDIAN_UPDATE_TS=1` is
+  set:
+
+```
+ROBSIDIAN_UPDATE_TS=1 cargo test -p robsidian-core --features ts --test ts_export
+```
+
+- checks that `Request::CATALOGUE` lists every `Request` variant in order and that the
+  reply types it names are exactly the `Reply` variants.
+
+The web app imports from `src/core/protocol.gen.ts`; nothing in it is written by hand.
+
+## Tests
+
+| Test | Command | Covers |
+|---|---|---|
+| JSON round trip | `cargo test -p robsidian-core` | every variant of `ClientMessage`, `ServerMessage` (with every `Reply`, `Event`, both `DocEvent`s and an error), `TabMessage`, `ControlMessage`, through `serde_json` text and values; the catalogue; the shapes; two-stage parsing; the dispatcher |
+| TypeScript | `cargo test -p robsidian-core --features ts` | the type list, the generated file is current, the catalogue matches the enums |
+| Wasm round trip | `cargo test -p robsidian-core-wasm --target wasm32-unknown-unknown` | every message variant through `serde-wasm-bindgen` and `structuredClone` (the algorithm `postMessage` and `BroadcastChannel` use) and back, in Node with `wasm-bindgen-test-runner` 0.2.130; `Uint8Array` in tagged enums; `null` for `None`; a message built in JavaScript through two-stage parsing; numbers above 2^53 |
+
+`.cargo/config.toml` sets `wasm-bindgen-test-runner` as the runner for
+`wasm32-unknown-unknown`, so CI needs `wasm-bindgen-cli` at the pinned `wasm-bindgen`
+version. A test through real `postMessage` and `BroadcastChannel` between tabs belongs to
+P0-05b, which builds the glue they run in.
+
+## Changes to core-api.md
+
+Applied in the same pull request.
+
+| # | Was | Now | Why |
+|---|---|---|---|
+| 1 | No `hello` on W; the worker sends `ready` unprompted | `ClientMessage::Hello { protocolVersion }`, answered by `ready` or `reloadRequired`; sent again after `epoch` | B needs a handshake (the web view may load after the host), the version is checked on every boundary, and after an epoch the UI learns its new role |
+| 2 | `TabMessage::Leader { epoch, protocolVersion }` | Adds `coreVersion` | A follower answers its UI's `hello` itself and needs it for `ready` |
+| 3 | "The Wasm module is loaded only by the leader's worker" | A follower loads it too, without a vault, for `local` requests (`parseMarkdown`; the registry, if P1-01b answers it in Wasm) | A tab with no vault, or a follower, must parse a pasted note without a leader |
+| 4 | On a new epoch, `Subscribe` is resent as it is | `subscribe` is class `session`: failed with `leaderChanged`, and the UI subscribes again as part of handling `epoch`, after `openVault` | A resent `subscribe` would make a second subscription next to the one the UI makes; the new core also has no vault open until `openVault` |
+| 5 | The request list of the sketch | Adds `listVaults`, `createVault`, `deleteVault` (reserved there), `listFiles`, `readFileRange`, `writeFileBegin`/`Chunk`/`Commit`/`Abort` and `modified` on `writeFile` (from storage.md); replies `vaultList`, `vaultSummary`, `fileList`, `upload`; types `UploadId`, `VaultSummary`, `FileList`, `ListedFile`, `EntryKind`; code `notFound`/`upload` | storage.md asked P0-05a to add them |
+| 6 | `Vault::write_file(path, bytes, overwrite)` | Adds `modified: Option<Timestamp>` | `writeFile` carries it |
+| 7 | The Markdown metadata table: `TextRange` in UTF-16, `Property`, `TaskItem`, a tagged `PropertyValue` | The types P0-04 built: `Span { start, end, line }` in UTF-8 bytes, `Frontmatter` with ordered `properties`, an untagged `PropertyValue`, `Task`, `LinkTarget`, `PropertyLink`, `Fold`; `NoteMetadata` fields now camelCase on the wire | P0-04 merged with this shape; this row only exports it. The UTF-16 rule is an open question below |
+| 8 | Generated TypeScript in `target/` | `apps/web/src/core/protocol.gen.ts`, checked for staleness | This row picks the path |
+| 9 | Each request "maps to one `Vault` method" | Also: a class and a reply type per request, in `Request::CATALOGUE` | The relay and the epoch rules need them; the TypeScript gets them as `REQUESTS` |
+| 10 | `Reply::NoteMetadata { value: NoteMetadata }` | `value: Box<NoteMetadata>` in Rust | It is far larger than every other reply; the wire shape is unchanged |
+
+## Open questions
+
+1. **Text ranges.** core-api.md fixes UTF-16 code units for every range that crosses;
+   P0-04's `Span` is UTF-8 bytes plus a line number, and `parseMarkdown` and `metadata`
+   send it as it is. Before the editor uses a range (embeds and link decorations,
+   P1-05a/P1-06), either the api converts spans to UTF-16 when it builds the reply, as
+   core-api.md planned, or the note drops the rule. The owner or that row decides.
+2. **Maps that cross.** core-api.md says no map crosses; frontmatter `properties` and the
+   map form of `PropertyValue` do, as JS objects in source order. They work on W, T and B
+   (JSON objects). UniFFI (A-02) needs them as lists of key and value; A-02 decides
+   whether `api` changes the shape or `core-ffi` converts.
+3. **Wasm in followers.** Loading the core in a follower for `local` requests costs the
+   module's memory in that tab. P0-05b measures it; if it is too much, the follower can
+   forward `parseMarkdown` to the leader instead, with no change to the messages.
+4. **Copies on T.** Every follower receives every `deliver`. If many tabs and large reads
+   make that costly, a later row can add a per-client channel; it would raise
+   `PROTOCOL_VERSION`.

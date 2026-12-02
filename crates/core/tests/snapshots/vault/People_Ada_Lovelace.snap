@@ -15,7 +15,7 @@ input_file: fixtures/vaults/sample/People/Ada Lovelace.md
   },
   "title": null,
   "aliases": ["Ada", "Countess of Lovelace"],
-  "frontmatter_tags": ["person"],
+  "frontmatterTags": ["person"],
   "tags": [
     {
       "name": "birthday",
@@ -43,7 +43,7 @@ input_file: fixtures/vaults/sample/People/Ada Lovelace.md
     }
   ],
   "embeds": [],
-  "property_links": [],
+  "propertyLinks": [],
   "headings": [
     {
       "level": 1,
@@ -56,7 +56,7 @@ input_file: fixtures/vaults/sample/People/Ada Lovelace.md
       "span": {"start": 201, "end": 209, "line": 13}
     }
   ],
-  "block_ids": [],
+  "blockIds": [],
   "callouts": [],
   "tasks": []
 }

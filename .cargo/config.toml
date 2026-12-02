@@ -1,0 +1,4 @@
+# `cargo test --target wasm32-unknown-unknown` runs the tests in Node through
+# wasm-bindgen-test-runner (from wasm-bindgen-cli, the same version as `wasm-bindgen`).
+[target.wasm32-unknown-unknown]
+runner = "wasm-bindgen-test-runner"

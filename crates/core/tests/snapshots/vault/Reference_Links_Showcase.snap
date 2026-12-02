@@ -14,7 +14,7 @@ input_file: fixtures/vaults/sample/Reference/Links Showcase.md
   },
   "title": "Links Showcase",
   "aliases": [],
-  "frontmatter_tags": [],
+  "frontmatterTags": [],
   "tags": [],
   "links": [
     {
@@ -151,7 +151,7 @@ input_file: fixtures/vaults/sample/Reference/Links Showcase.md
     }
   ],
   "embeds": [],
-  "property_links": [
+  "propertyLinks": [
     {
       "key": "related",
       "target": {"path": "Welcome", "heading": null, "block": null},
@@ -180,7 +180,7 @@ input_file: fixtures/vaults/sample/Reference/Links Showcase.md
       "span": {"start": 767, "end": 784, "line": 30}
     }
   ],
-  "block_ids": [
+  "blockIds": [
     {
       "id": "local-block",
       "span": {"start": 1432, "end": 1444, "line": 47}

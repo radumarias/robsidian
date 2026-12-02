@@ -14,6 +14,7 @@
 //! | [`error`] | [`Error`], [`Result`] and the mapping to [`api::CoreError`] |
 //!
 //! [`markdown`] parses one note into [`markdown::NoteMetadata`] (row P0-04).
+//! [`protocol`] decodes and answers the worker protocol's messages (row P0-05a).
 
 #![deny(clippy::await_holding_lock, clippy::await_holding_refcell_ref)]
 
@@ -21,6 +22,7 @@ pub mod api;
 pub mod env;
 pub mod error;
 pub mod markdown;
+pub mod protocol;
 pub mod storage;
 pub mod vault;
 
