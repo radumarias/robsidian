@@ -55,6 +55,13 @@ function registerTabAndPaneCommands(): void {
     when: () => vaultSession.use.getState().phase.phase === "open",
     run: () => vaultSession.close(),
   });
+  registerCommand({
+    id: "vault:lock",
+    name: "Vault: Lock vault",
+    // Only a vault with a lock (P1-18) that this tab unlocked.
+    when: () => vaultSession.use.getState().phase.phase === "open" && vaultSession.use.getState().unlocked,
+    run: () => vaultSession.lock(),
+  });
   registerCommand({ id: "app:split-right", name: "Pane: Split right", run: () => dispatch({ type: "splitPane", paneId: focusedId(), direction: "row" }) });
   registerCommand({ id: "app:split-down", name: "Pane: Split down", run: () => dispatch({ type: "splitPane", paneId: focusedId(), direction: "column" }) });
   registerCommand({

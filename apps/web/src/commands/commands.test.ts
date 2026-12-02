@@ -140,6 +140,7 @@ describe("every command is reachable from the palette", () => {
   const prepare: Record<string, () => void> = {
     // Closing goes back to the picker; with no worker in jsdom the core requests just fail.
     "vault:switch": vaultOpen,
+    "vault:lock": () => vaultSession.use.setState({ phase: { phase: "open", info: { vaultId: "V", name: "V" } as VaultInfo }, unlocked: true }),
     "vault:export-zip": vaultOpen,
     "daily:open-today": vaultOpen,
     "daily:open-yesterday": vaultOpen,
