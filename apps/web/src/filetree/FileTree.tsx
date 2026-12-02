@@ -101,12 +101,24 @@ export function FileTree({ store }: { store: TreeStore }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [revealTick]);
 
-  // Give focus back to the row when an inline rename or a dialog closes.
+  // Give focus back to the row when an inline rename or a dialog closes, on the next frame
+  // (a rename's row can be replaced by the one at the new path in between). The frame is
+  // cancelled if a rename or a dialog opens again first, and it only takes back a focus that
+  // was lost with the input or the dialog: a late frame used to focus the row after F2 had
+  // opened the next rename, whose input then lost focus and committed itself unchanged.
   const wasBusy = useRef(false);
   const busy = renaming !== null || deleting !== null;
   useEffect(() => {
-    if (wasBusy.current && !busy && focusPath) requestAnimationFrame(() => treeRef.current?.querySelector<HTMLElement>(`[data-path="${CSS.escape(focusPath)}"]`)?.focus());
+    const was = wasBusy.current;
     wasBusy.current = busy;
+    if (!was || busy) return;
+    const frame = requestAnimationFrame(() => {
+      const active = document.activeElement;
+      if (active && active !== document.body) return;
+      const path = store.use.getState().focusPath;
+      if (path) rowElement(path)?.focus();
+    });
+    return () => cancelAnimationFrame(frame);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [busy]);
 
