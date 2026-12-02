@@ -1336,6 +1336,17 @@ these points of this note. Each is applied above.
 | 9 | Each request "maps to one `Vault` method" | Also: each request has a class (`local`, `read`, `write`, `session`) and a reply type in `Request::CATALOGUE` | The relay and the epoch rules need them; the TypeScript gets them as `REQUESTS` |
 | 10 | `Reply::NoteMetadata { value: NoteMetadata }` | `value: Box<NoteMetadata>` in Rust; the wire shape is unchanged | It is far larger than every other reply |
 
+## Changes made by P1-01c
+
+P1-01c wired the vault requests through the worker ([worker-protocol.md](worker-protocol.md#what-p1-01c-wired)).
+
+| # | Was | Now | Why |
+|---|---|---|---|
+| 1 | `WebEnv` in `core-wasm` (P0-05b), not built | Built: `crates/core-wasm/src/env.rs` | `Vault::open` needs an `Env` in the worker |
+| 2 | The dispatcher answers one client | `Dispatcher::with_host` and `handle_from(client, message)`: subscriptions belong to a client, and the vault closes when its last client leaves | "`CloseVault` detaches one client" |
+| 3 | A second tab is a follower; `Busy` never reaches a web UI | Until the follower relay is built, `OpenVault` in a second tab answers `busy`/`vaultInUse` and the UI says the vault is open in another tab | The relay is a later row |
+| 4 | `VaultInfo.name` empty until the registry supplies names | `OpenVault` and `VaultInfo` fill it from the registry row | The registry exists |
+
 ## Changes made by P1-02b
 
 P1-02b built the document model ([document-model.md](document-model.md),

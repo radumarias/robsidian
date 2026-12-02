@@ -77,8 +77,8 @@ describe("CoreTreeSource", () => {
     expect(m.sent).toEqual([
       { type: "createNote", path: "Untitled.md", text: "" },
       { type: "createFolder", path: "New" },
-      { type: "rename", id: "id-w", to: "Home.md", options: { updateLinks: true } },
-      { type: "renameFolder", from: "Daily", to: "Journal", options: { updateLinks: true } },
+      { type: "rename", id: "id-w", to: "Home.md", options: { updateLinks: false } },
+      { type: "renameFolder", from: "Daily", to: "Journal", options: { updateLinks: false } },
       { type: "delete", id: "id-d", mode: "trash" },
       { type: "deleteFolder", path: "Journal", mode: "trash" },
     ]);
@@ -140,5 +140,27 @@ describe("CoreTreeSource", () => {
     expect(m.listening()).toBe(true);
     off();
     expect(m.listening()).toBe(false);
+  });
+
+  it("keeps .trash and other dot-folders out of the tree", async () => {
+    const m = mockClient((r) =>
+      r.type === "list"
+        ? r.dir === null
+          ? { folders: [".trash", "Notes"], files: [fe("id-a", "a.md")] }
+          : { folders: [], files: [] }
+        : undefined,
+    );
+    const src = new CoreTreeSource(m.client);
+    const seen: TreeChange[] = [];
+    src.subscribe((c) => seen.push(c));
+    expect((await src.load()).map((e) => e.path)).toEqual(["a.md", "Notes"]);
+    expect(m.sent).toEqual([
+      { type: "list", dir: null },
+      { type: "list", dir: "Notes" },
+    ]);
+    // A note moved into the trash leaves the tree; what happens inside the trash is not shown.
+    m.emit({ type: "entryRenamed", entry: fe("id-a", ".trash/a.md"), from: "a.md", origin: { type: "local" } } as CoreEvent);
+    m.emit({ type: "folderCreated", path: ".trash", origin: { type: "local" } } as CoreEvent);
+    expect(seen).toEqual([{ type: "deleted", path: "a.md", entryType: "file" }]);
   });
 });

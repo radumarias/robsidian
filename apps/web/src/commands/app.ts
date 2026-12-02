@@ -10,6 +10,7 @@ import { confirmClose } from "../singlefile/close.ts";
 import { useShell } from "../state/index.ts";
 import type { ThemeSetting } from "../state/shell.ts";
 import { useBookmarks, useProjects } from "../state/vaultData.ts";
+import { vaultSession } from "../vault/instance.ts";
 import { isViewPath, PASTE_NOTE_PATH } from "../views/paths.ts";
 import { registerEditorCommands } from "./editorCommands.ts";
 import { useOverlay } from "./overlay.ts";
@@ -44,6 +45,12 @@ function askName(message: string): string | null {
 function registerTabAndPaneCommands(): void {
   const dispatch = (a: Parameters<ReturnType<typeof useShell.getState>["dispatch"]>[0]) => useShell.getState().dispatch(a);
   const focusedId = () => useShell.getState().layout.focusedPaneId;
+  registerCommand({
+    id: "vault:switch",
+    name: "Vault: Switch vault…",
+    when: () => vaultSession.use.getState().phase.phase === "open",
+    run: () => vaultSession.close(),
+  });
   registerCommand({ id: "app:split-right", name: "Pane: Split right", run: () => dispatch({ type: "splitPane", paneId: focusedId(), direction: "row" }) });
   registerCommand({ id: "app:split-down", name: "Pane: Split down", run: () => dispatch({ type: "splitPane", paneId: focusedId(), direction: "column" }) });
   registerCommand({

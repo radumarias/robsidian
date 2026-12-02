@@ -150,13 +150,13 @@ change fail with `interrupted`/`leaderChanged` (see [Leader change](#leader-chan
 | `subscribe` | | `subscribed` | session | | `Vault::subscribe` |
 | `unsubscribe` | `sub` | `unit` | session | | `Subscription::close` |
 
-The dispatcher answers every request but `parseMarkdown` with `unsupported`/`capability`
-until a row wires it: P1-05a, P1-08a and P1-08b for the requests their `Vault` methods
-serve, P1-01b for the registry, and P1-15b for `listFiles`, `readFileRange` and the
-uploads, which add their `Vault` methods then. P1-02b filled in the tree, content, file
-and folder methods of `Vault` but does not wire them: a separate row wires `openVault`
-and the read and write requests to them. `writeFile`'s `modified` is already on
-`Vault::write_file`.
+P1-01c wired the registry (`listVaults`, `createVault`, `deleteVault`), `openVault`,
+`closeVault`, `vaultInfo`, the tree, content, file and folder requests, `metadata`,
+`listFiles`, `subscribe` and `unsubscribe` (see [What P1-01c wired](#what-p1-01c-wired)).
+The dispatcher still answers `unsupported`/`capability` for the document requests
+(P1-05a), `readFileRange` and the uploads (P1-15b). `rename` and `renameFolder` with
+`updateLinks: true` are refused until P1-08a. `writeFile`'s `modified` is accepted and not
+yet applied by `Vault::write_file`.
 
 `deleteVault` and `delete`/`deleteFolder` with mode `permanent` destroy user data: the UI
 asks the user first, and no agent tool may send `deleteVault` (core-api.md).
@@ -217,9 +217,9 @@ type ControlMessage =
 Names: the **UI** is a tab's page; its **worker** is that tab's dedicated worker, which
 runs the glue (P0-05b) and, on the leader, `CoreWorker` with the dispatcher. P0-05b built
 the part every tab needs: one page, one dedicated worker that is its own leader, the
-handshake and the request flow (`apps/web/src/core/`). The locks, the tab channel, the
-follower relay and leader change below are not built yet; the client already says `hello`
-again on `epoch`.
+handshake and the request flow (`apps/web/src/core/`). P1-01c added the vault lock taken
+by `openVault`. The tab channel, the follower relay, the client locks and leader change
+below are not built yet; the client already says `hello` again on `epoch`.
 
 ### Start and handshake
 
@@ -482,6 +482,57 @@ Applied in the same pull request.
 | 8 | Generated TypeScript in `target/` | `apps/web/src/core/protocol.gen.ts`, checked for staleness | This row picks the path |
 | 9 | Each request "maps to one `Vault` method" | Also: a class and a reply type per request, in `Request::CATALOGUE` | The relay and the epoch rules need them; the TypeScript gets them as `REQUESTS` |
 | 10 | `Reply::NoteMetadata { value: NoteMetadata }` | `value: Box<NoteMetadata>` in Rust | It is far larger than every other reply; the wire shape is unchanged |
+
+## What P1-01c wired
+
+| Piece | Where |
+|---|---|
+| The vault side of the dispatcher | `crates/core/src/protocol/serve.rs`; `Dispatcher::with_host(epoch, host)` |
+| What the dispatcher asks of its facade | `protocol::Host` (`crates/core/src/protocol/host.rs`): the registry rows, the vault lock, the storage, and posting events |
+| The web host | `crates/core-wasm/src/host.rs` (`JsHost`) over the glue object of `apps/web/src/core/vaultHost.ts`; `WebEnv` in `crates/core-wasm/src/env.rs` |
+| The page side | `apps/web/src/vault/`: the vault session, the picker, and the temporary text source |
+
+Decisions:
+
+1. **The registry and the lock are TypeScript; the steps are Rust.** IndexedDB and Web
+   Locks are browser APIs the worker glue calls directly (`vaultHost.ts`), so `core-wasm`
+   needs no `web-sys` features for them. The dispatcher runs the sequence of storage.md
+   through `Host` and is tested natively on a host that keeps everything in memory
+   (`protocol/vault_tests.rs`).
+2. **`openVault` takes the lock, then the storage.** It asks for
+   `robsidian-vault-<VaultId>` and waits up to `OPEN_LOCK_WAIT_MS` (2 s), long enough
+   for a reloaded tab's old worker to let go; then `SqliteVault::open_browser`, then
+   `Vault::open`, then writes `lastOpenedAt`. A lock another tab keeps is
+   `busy`/`vaultInUse`, and the UI shows "open in another tab".
+3. **`closeVault` and a client gone.** The last client leaving closes the vault (it
+   flushes), pauses the pool and releases the lock.
+4. **`createVault` does not leave the vault open.** It takes the lock first (so a
+   concurrent listing cannot mistake the `creating` row for a crash's leftover), writes
+   the row, makes the database, releases, and marks the row `ready`. The UI then sends
+   `openVault`. storage.md said the creating tab stays leader; the result is the same.
+5. **`listVaults` finishes leftovers.** A `creating` or `deleting` row whose lock is free
+   is deleted, storage and row.
+6. **Events before the reply.** Each subscription has a task that posts its events as
+   they come, and after every request the dispatcher drains every subscription's queue
+   before it returns the reply, so the `entry*`/`folder*` events a request caused are
+   posted first (delivery rule 4).
+7. **`metadata`** reads the note's current text and parses it, as `parseMarkdown` does,
+   UTF-16 ranges included. A `Vault::metadata` backed by the index can replace it.
+
+Gaps, left to later rows:
+
+- **No follower.** A second tab on the same vault is told the vault is open elsewhere
+  (`busy`/`vaultInUse`) and offers "Try again"; it does not forward to the leader over
+  `BroadcastChannel`. The tab channel, the control channel, the client locks and leader
+  change are not built.
+- **Editor text is temporary.** Until P1-05a binds the editor to the note's Yjs document,
+  `apps/web/src/vault/documents.ts` loads a note with `readText` and saves the whole text
+  with `writeFile` after a 300 ms pause, behind `setDocumentSourceFactory`.
+- **UI state is not keyed by vault.** Layout and bookmarks stay in `localStorage` as
+  before; tabs of notes the opened vault does not have are closed when it opens.
+- **No memory-vault fallback** when OPFS sync access handles are missing: opening fails
+  and the picker shows the error. `?vault=sample` shows the in-memory sample vault the
+  app had before, which the older end-to-end tests use.
 
 ## Open questions
 
