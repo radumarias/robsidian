@@ -39,6 +39,30 @@ installs Chromium with `playwright install --with-deps` plus `fonts-dejavu-core`
 journey) and `e2e/snapshots/__failures__/` (actual and diff images) as the `e2e-failures`
 artifact. Whether the job passes can only be seen once the branch is pushed.
 
+## README screenshots and GIFs
+
+`apps/web/scripts/readme-media.mjs` (not part of `pnpm e2e`) drives the built app through a demo
+vault and writes the pictures the README shows: light and dark PNGs of the editor, backlinks,
+outline, tags, search, command palette, quick switcher and the passkey lock screen, three short
+GIFs (typing with Live Preview, following a wikilink, palette and switcher) and a
+`manifest.json` with the names, sizes and commit. The colours come from the app's own theme
+tokens, so a new theme needs no change to the script.
+
+```sh
+pnpm --filter web build
+OUT_DIR=/tmp/media node apps/web/scripts/readme-media.mjs   # default OUT_DIR is docs/media
+ONLY=editor,palette node apps/web/scripts/readme-media.mjs    # just some of the pictures
+```
+
+It needs Chromium (`playwright install chromium`) and `ffmpeg` on the `PATH` (or `FFMPEG=...`).
+It serves the app on `localhost:4470`, because passkeys are offered only on `localhost` and the
+production host; set `BASE_URL` to use a running app instead. Do not commit the output: the
+`readme-media` workflow (`.github/workflows/readme-media.yml`) runs the script on every push to
+`main` and force-pushes the result as one commit to the orphan `media` branch, which the README
+links to (`raw.githubusercontent.com/radumarias/robsidian/media/<file>`). To change a picture,
+change the demo vault or the scene in the script; to add one, add a `shot(...)` call and, if the
+README should show it, a cell in its Screenshots table.
+
 ## Stability
 
 - Every script uses its own port (strictPort, so a clash fails at once, never silently) and

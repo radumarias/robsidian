@@ -1,0 +1,71 @@
+name: README media
+
+# Regenerates the README's screenshots and GIFs from main and publishes them as one commit to
+# the orphan `media` branch, so main's history never holds binaries. See apps/web/e2e/README.md.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: readme-media
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  media:
+    name: screenshots and GIFs
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install toolchain (with wasm32 target) from rust-toolchain.toml
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      # Must match the `wasm-bindgen` crate in Cargo.lock (see ci.yml).
+      - name: Cache wasm-bindgen-cli
+        id: wbg-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/wasm-bindgen*
+          key: wasm-bindgen-cli-0.2.130-${{ runner.os }}
+      - name: Install wasm-bindgen-cli 0.2.130
+        if: steps.wbg-cache.outputs.cache-hit != 'true'
+        run: cargo install --locked wasm-bindgen-cli --version 0.2.130
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      # `pnpm build` builds the Wasm core first (scripts/build-core.mjs), then tsc and vite.
+      - run: pnpm --filter web build
+      - name: Install Chromium, ffmpeg and fonts
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg fonts-dejavu-core
+          pnpm --filter web exec playwright install --with-deps chromium
+      - name: Capture the screenshots and GIFs
+        env:
+          OUT_DIR: ${{ github.workspace }}/media-out
+        run: node apps/web/scripts/readme-media.mjs
+      - name: Publish to the media branch
+        working-directory: media-out
+        env:
+          REPO: ${{ github.repository }}
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          git init -q -b media
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -q -m "README media from ${GITHUB_SHA}"
+          git push -f "https://x-access-token:${TOKEN}@github.com/${REPO}" HEAD:media
