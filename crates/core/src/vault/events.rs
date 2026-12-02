@@ -1,6 +1,8 @@
 //! The view diff as events: `Entry*`, `Folder*` and `FileIdReplaced`, with the change's
 //! origin. A folder event covers everything under the folder, so the entry and folder
-//! events it implies are not sent again.
+//! events it implies are not sent again. Events are applied in order, so a path in an
+//! event after a `FolderRenamed` is given as it is once that rename is applied: a
+//! client's tree never holds the old spelling of a renamed folder's contents.
 
 use std::collections::BTreeSet;
 
@@ -21,6 +23,16 @@ fn moved(path: &VaultPath, from: &VaultPath, to: &VaultPath) -> Option<VaultPath
         return None;
     }
     VaultPath::new(format!("{}{rest}", to.as_str())).ok()
+}
+
+/// `path` once the folder renames before it are applied (the deepest one that holds it
+/// gives its new place).
+fn rebased(path: &VaultPath, renames: &[(VaultPath, VaultPath)]) -> VaultPath {
+    renames
+        .iter()
+        .filter_map(|(from, to)| Some((from.as_str().len(), moved(path, from, to)?)))
+        .max_by_key(|(len, _)| *len)
+        .map_or_else(|| path.clone(), |(_, p)| p)
 }
 
 /// The events from `old` to the model's view, in order: folders created (shallowest
@@ -46,9 +58,9 @@ pub(crate) fn diff(m: &Model, old: &View, origin: &Origin) -> Vec<Event> {
             origin: origin.clone(),
         });
     }
-    for (from, to) in &outer {
+    for (i, (from, to)) in outer.iter().enumerate() {
         events.push(Event::FolderRenamed {
-            from: from.clone(),
+            from: rebased(from, &outer[..i]),
             to: to.clone(),
             origin: origin.clone(),
         });
@@ -72,7 +84,7 @@ pub(crate) fn diff(m: &Model, old: &View, origin: &Origin) -> Vec<Event> {
     entry_events(m, old, origin, &outer, &gone_dirs, &mut events);
     for path in gone_dirs {
         events.push(Event::FolderDeleted {
-            path: path.clone(),
+            path: rebased(path, &outer),
             origin: origin.clone(),
         });
     }
@@ -145,7 +157,7 @@ fn entry_events(
                 if !implied_by_rename(from, path) {
                     events.push(Event::EntryRenamed {
                         entry,
-                        from: from.clone(),
+                        from: rebased(from, outer),
                         origin: origin.clone(),
                     });
                 }
@@ -169,7 +181,7 @@ fn entry_events(
         }
         events.push(Event::EntryDeleted {
             id: *id,
-            path: path.clone(),
+            path: rebased(path, outer),
             origin: origin.clone(),
         });
     }

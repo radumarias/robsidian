@@ -257,8 +257,20 @@ worker-protocol.md is updated to say so.
   get their own fresh ids, also avoiding the target document's state vector.
 - Lineages are minted from `Env` (`LineageId::generate`) and stored; they change only on
   the note's Lineage table events.
-- Background tasks (the debounce flush, the repair task) hold a `Weak<VaultInner>`, so a
-  dropped vault stops them and a test restart starts clean.
+- Background tasks (the debounce flush, the repair task, the scan at open) hold a
+  `Weak<VaultInner>`, so a dropped vault stops them and a test restart starts clean.
+  `close` sets `Closing` first, and each task stops at its next step once the vault is
+  closing (the scan between batches).
+- Memory is never ahead of private state once a flow is done. `Model.track` counts the
+  changes made to each document in memory and not committed, and holds the op-log rows
+  begun and not ended. `heal` runs when a flow takes the lock and wherever a flow goes on
+  past an error it only warns about (before an outside change is merged, a note written,
+  the files made to follow the view, each scan batch): a document left changed is loaded
+  again from state, and a row left open is recovered as at open. A vault document that
+  cannot be loaded again, or a row that cannot be recovered, turns the vault read-only
+  with a warning; the next open recovers the row. A commit on top of a change that was
+  never committed is refused (`internal`/`bug`) and the documents loaded again: stored,
+  it would leave a gap in the clock that hides every later change after a restart.
 
 ## Persistence
 
@@ -374,7 +386,7 @@ id), except that `.trash/` is where this device's trashed files go.
 | A tracked file, other stat | Outside change (steps 1 to 7) |
 | An untracked file | New entry in a vault transaction shared by a batch of a few hundred files (one `rev` per batch, `base` 0, `by: user`), origin `Disk`; a note gets its genesis and document, an attachment or a non-UTF-8 note a `blob` |
 | An untracked folder | Folder entry |
-| A tracked file that is gone | Confirmed with a fresh `stat`. A dirty note's file is written again. Otherwise written as `trashed` (rule 3 of the note's outside-path section), unless the scan would trash more than 50 files and more than 20% of the tracked ones: then the entries stay live with `dm_file.path` NULL, a `Warning` (`massDeleteHeld`) is sent, and the next scan decides again |
+| A tracked file that is gone | Confirmed with a fresh `stat`. A dirty note's file is written again. Otherwise written as `trashed` (rule 3 of the note's outside-path section), unless the guard holds: the scan would trash more than 50 files and more than 20% of the tracked ones, or every tracked file of more than 3, or anything at all when the whole listing is empty. Then the entries stay live with `dm_file.path` NULL, a `Warning` (`massDeleteHeld`) is sent, and the next scan decides again |
 | A tracked folder that is gone | Reported in the scan's result; its entries follow from the files |
 
 Matching vanished and new files by identity or content, and one folder rename for a moved
@@ -407,7 +419,14 @@ The note's steps, with the op log:
    file changes again; the note is then read-only like E22 (a).
 
 Step 3 is committed eagerly in this row, which makes the crash points of E25 exact;
-P1-15a may fold it into the next transaction, as storage.md allows.
+P1-15a may fold it into the next transaction, as storage.md allows. When step 3's commit
+fails after the file was written, the row stays open in memory and `heal` recovers it
+before the note is merged or written again, so the core's own write is never merged as
+an outside change.
+
+The debounced flush waits twice as long after each failed try, up to 60 s, and warns once
+per note until a flush of it succeeds. A read-only vault does not flush; the edits stay in
+state.
 
 ### An outside change (steps 1 to 7)
 
@@ -518,6 +537,17 @@ neither hash: of the old base and the candidate, the one whose text has the smal
 `grapheme_distance` to the file's text (a tie to the candidate) is the base, the file is
 merged against it as an outside change, and the result is written as a new op. A `Rename`
 whose target is a `.robsidian-move-` name is finished to its final path from the view.
+A `RenameDir` by case only on storage that ignores case is done again, not taken as half
+done.
+
+A write of bytes (an attachment, or a note held as bytes) goes through the op log with
+its entry change. A new file's entry commits with the `Write` row; the folder records
+and the disk record commit with the row's end. An overwrite's new `blob` (or E22 (b)'s
+trash plus create) commits with the row's end, once the file holds the bytes. A write
+that fails deletes the new entry (and its new folders) again. Recovery of such a row:
+a file with the new bytes is recorded (a new file) or taken as an outside change of the
+old bytes, which brings the new `blob` (an overwrite); a new file that is not there, or
+that another file stands in for, leaves an entry with no bytes anywhere, which is deleted.
 
 ## Tests
 
@@ -585,6 +615,8 @@ between the two paths run on both: E1, E4, E5, E18, E19, E21 (a), E23 and E26;
 | 17 | `failed_commit_sends_a_reload` |
 | 19 (and persistence rule 3) | `tail_compacts_past_500_rows` |
 | 20 | `import_overflow_sends_lagged` |
+
+The diff review's tests are in `vault/tests/review.rs` (listed under "Diff review" below).
 
 ### The genesis vector
 
@@ -684,3 +716,36 @@ attached vault's first download (P4-12, E6a) needs it.
 6. The codes and kinds above are accepted.
 7. UTC dates.
 8. `VaultId` is never replaced; document-model.md is fixed to match.
+
+## Diff review
+
+The advisor's review of the finished diff found that memory could run ahead of private
+state on an error path that is not a crash. Each point, and what was done:
+
+| Point | Finding | Done | Tests |
+|---|---|---|---|
+| MUST 1 | A document changed in memory and then neither committed nor reloaded (an error between the change and its commit) leaves a clock gap that hides every later change after a restart: `new_bytes_entry`, `overwrite_entry`'s E22 (b), the scratch merge, `apply_items`; a vault reload that fails keeps the diverged document | `Model.track.unstored` counts uncommitted changes per document (set in `change_note`, `apply_note_update`, `change_vault`, `receive_vault`; a commit takes them off). `heal` reloads what is left when a flow takes the lock and at the catch points; a vault document that cannot be reloaded turns the vault read-only with a warning. `commit` refuses a change on top of an uncommitted one (`internal`/`bug`) and reloads. `create_dir_all` now runs after the entry's commit; the E22 (b) record comes from the write | `failed_mkdir_leaves_no_gap`, `bad_remote_item_leaves_no_gap`, `commit_over_an_uncommitted_change_is_refused` |
+| MUST 2 | Attachment and bytes writes are not atomic with their vault-document change and cannot be recovered | `write_bytes` takes the opening rows (a new entry commits with `OpBegin(Write)`) and the closing rows (the new `blob`, or E22 (b), commit with the row's end). Recovery of a bytes `Write`: the new bytes are recorded, or merged as an outside change of the old (which writes the `blob`); a new file with no file, or with another file at its path, is deleted. A file the core does not track at the target is imported first, so `write_file` answers `alreadyExists` (or, with `overwrite`, writes over it); the advisor suggested import then repair as for notes, but a caller of `write_file` asked for that path and holds the bytes only for the call, so it is told. A race that still hits `AlreadyExists` deletes the new entry and imports the file | `crash_sweep_attachment_create`, `crash_sweep_attachment_overwrite`, `attachment_onto_an_untracked_file` |
+| MUST 3 | A closing commit that fails after the file operation succeeded is never recovered in the session: the core's own write can be merged later as an outside change and double text (E19a, `WWorld!!`); also moves, folder moves, bytes writes, removals | `Model.track.open_ops` holds the rows begun and not ended. `heal` runs their op-log recovery before the next flow touches files (lock, `merge_file`, `write_note`, `follow`, each scan batch); a row that fails turns the vault read-only with a warning and stays for the next open. `StateStore::fail_writes_after(skip, n)` (test-util) reaches the point | `failed_closing_commit_is_recovered_in_session`, `failed_recovery_turns_the_vault_read_only` |
+| SHOULD 4 | The scan matches tracked files by exact path: a case-only outside rename on storage that ignores case imports a twin and can delete the only file | Records are indexed by path key when storage ignores case (`Model::record_at`); the scan, `check_path`, `import_paths` and the folder filter use it. A file listed under another spelling takes it: the record's path, and the entry's name (origin `Disk`), as an app rename would. A record put at another record's key drops that one in the same transaction | `case_only_outside_rename_keeps_the_file` |
+| SHOULD 5 | `close` does not stop background work: the scan holds a strong handle, the flush and repair tasks never check the state, `Closing` is never set | `close` sets `Closing` first. The flush and repair tasks check after taking the lock (the flush also stops when read-only). The scan at open holds a `Weak` and upgrades per step; `rescan` runs the same steps | `close_stops_the_scan`, `vault::skeleton_tests::lifecycle_and_info` (now sees `Closing` then `Closed`) |
+| SHOULD 6 | One unreadable note document blocks open (`past_gone`); the view is replaced before its events go out, so an error between loses them | A note whose document cannot be loaded counts as not past its delete, with one `corrupt` warning; repairs and twin merges skip it. `Model.track.emitted` holds the view the last events went out for, and the after-change step diffs against it | `unreadable_note_does_not_block_open`, `events_survive_a_step_that_failed` |
+| SHOULD 7 | The mass-delete guard does not protect small vaults | Also held: every tracked file of more than 3 gone, or anything gone when the whole listing is empty (the full scan only; `check_path` looks at one path) | `mass_delete_guard_holds_small_vaults` |
+| SHOULD 8 | The flush retries forever with a warning each time | Backoff from the debounce, doubling to 60 s; one warning per note until a flush of it succeeds | `failing_flush_backs_off_and_warns_once` |
+| SHOULD 9 | `folder_to` orphans the old folder when the target exists, and the scan imports it again | The old path is kept as a folder record no entry has; step 6 removes it once empty | `folder_rename_onto_an_existing_folder_leaves_no_orphan` |
+| SHOULD 10 | `oplog::rename_dir` takes a case-only rename on storage that ignores case as half done and can remove the folder | A case-only rename is done again; `folder_to` treats a case-only target as free, so it goes through the op log at all | `crash_sweep_folder_case_rename` |
+| SHOULD 11 | The scan is quadratic: every batch loads all of state for the op log, tracked files are found by a linear search, `put_record` scans every record | `in_flight` reads only `op_log`; the path index serves the scan, `taken` and `put_record`; the folder filter uses a set | Covered by the scan tests |
+| SHOULD 12 | Tests: `first_text_on_twin_merge` may never assert; `Device::text` merges before it reads; sweeps missing | Both twin cases are fixed by which device made a folder first, and both assert (a note first heard of through sync, already edited, gets no first text: `apply_items` drops it). `Device::doc_text` reads the model with no merge; E19a, E25 (a) to (d), `first_text_on_recovery` and every sweep's markers check it first. `crash_sweep_by` compares what a closure looks at (by path for a create, with folders for folder renames). `Device::edit` takes the healed model, as an editor holds only what was committed | `crash_sweep_delete_folder` and the tests above |
+| NIT 13 | `apply_local_update` maps every error to `updateMalformed` | Only an update that does not decode | Existing |
+| NIT 14 | `write_file`'s doc says `modified` is kept | It says the value is accepted and not applied yet | — |
+| NIT 15 | A compacted note row over 1 MiB makes every later commit merge the whole tail again | The byte count leaves out the first row (the last compaction's) | `tail_compacts_past_500_rows` |
+| NIT 16 | A stale envelope hint can outlive a new disk record | Every new disk record clears the note's hint; the merge by hunks sets its hint after its commit | Existing |
+| NIT 17 | `EntryRenamed.from` (and later paths) after a `FolderRenamed` name the old folder | Paths in events after a folder rename are given as the rename leaves them; core-api.md says so, and that a client tracking ids or paths re-paths or drops by prefix on `Folder*` events | `entry_rename_after_folder_rename_uses_the_new_folder` |
+| NIT 18 | The listener channel is unbounded | Left for P1-05a, which adds the sessions that listen | — |
+
+Decisions 2 to 7 of the review are accepted as built (the owner confirms 2).
+
+Known limits left: a crashed create of an attachment in new folders leaves the folders
+(empty) after the entry is deleted; the recovery cannot tell which folders the create
+made. A failed vault-document reload or op-log recovery leaves the vault read-only until
+it is opened again.

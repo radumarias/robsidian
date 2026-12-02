@@ -68,6 +68,9 @@ pub(crate) async fn merge_file(
     source: Source,
     fetched: bool,
 ) -> Result<Outcome> {
+    // A write of this file whose closing commit failed is recovered first: else the
+    // core's own write would be merged as an outside change.
+    super::heal(cx, m).await;
     let Some(record) = m.files.get(&id).cloned() else {
         return Ok(Outcome::Gone);
     };
@@ -177,13 +180,7 @@ async fn merge_bytes(
         let mut rows: Vec<Row> = commit.into_iter().map(Row::Commit).collect();
         rows.push(Row::PutFile(id, new_record.clone()));
         let write = merged != new_text;
-        if write {
-            // The file is written at once, with the envelope of the file as it is now.
-            m.hints.insert(
-                id,
-                (new_record.envelope.clone().unwrap_or_default(), new_text),
-            );
-        } else {
+        if !write {
             rows.push(Row::SetBase {
                 doc: key,
                 base: full_state(&m.note(id).await?.doc),
@@ -191,6 +188,13 @@ async fn merge_bytes(
             });
         }
         m.commit(rows).await?;
+        if write {
+            // The file is written at once, with the envelope of the file as it is now.
+            m.hints.insert(
+                id,
+                (new_record.envelope.clone().unwrap_or_default(), new_text),
+            );
+        }
         changed(cx, id, source);
         return Ok(Outcome::Merged { write });
     }

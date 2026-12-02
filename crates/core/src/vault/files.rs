@@ -55,6 +55,7 @@ pub(crate) fn in_trash(path: &VaultPath) -> bool {
 /// Runs every step once. Returns whether an untracked file was imported or an outside
 /// change merged, so the view must be computed again.
 pub(crate) async fn follow(cx: &Arc<VaultInner>, m: &mut Model) -> Result<bool> {
+    super::heal(cx, m).await;
     if cx.config.options.read_only || m.read_only {
         return Ok(false);
     }
@@ -109,8 +110,13 @@ async fn folder_to(
         return Ok(());
     }
     let current = m.folders.get(&id).cloned();
-    let target_free = cx.files().stat(path).await?.is_none();
-    if let Some(from) = current.filter(|_| target_free) {
+    // A rename by case only, on storage that ignores case, finds its own folder at the
+    // target: it is still a rename.
+    let case_only = current
+        .as_ref()
+        .is_some_and(|from| same_path(m.case, from, path));
+    let target_free = case_only || cx.files().stat(path).await?.is_none();
+    if let Some(from) = current.clone().filter(|_| target_free) {
         if let Some(parent) = path.parent() {
             cx.files().create_dir_all(&parent).await?;
         }
@@ -141,6 +147,12 @@ async fn folder_to(
     cx.files().create_dir_all(path).await?;
     let mut rows: Vec<Row> = holders.into_iter().map(Row::DeleteFolder).collect();
     rows.push(Row::PutFolder(id, path.clone()));
+    // The target was there already: the files move one by one, and the old folder is
+    // kept as a record no entry has, so step 6 removes it once it is empty (the scan
+    // would import it again otherwise).
+    if let Some(from) = current.filter(|from| !same_path(m.case, from, path)) {
+        rows.push(Row::PutFolder(FolderId::generate(cx.env()), from));
+    }
     m.commit(rows).await?;
     Ok(())
 }
@@ -375,7 +387,7 @@ pub(crate) fn moved_record(
 
 /// A target held by a file the core does not track: imported, with a `Warning`.
 async fn taken(cx: &Arc<VaultInner>, m: &mut Model, to: &VaultPath) -> Result<bool> {
-    if to.is_hidden() || m.files.values().any(|r| r.path.as_ref() == Some(to)) {
+    if to.is_hidden() || m.record_at(to).is_some() {
         return Ok(false);
     }
     cx.warn(&crate::error::Error::AlreadyExists {

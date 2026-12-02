@@ -119,7 +119,7 @@ impl Shared {
         }
         if let Some(force) = resync {
             let cx = self.vault.upgrade()?;
-            let mut m = cx.model.lock().await;
+            let mut m = cx.lock_model().await;
             // A note that cannot be loaded any more (deleted for good) keeps its session
             // until the editor closes it; there is nothing to resync to.
             if let Ok(Some(snapshot)) = self.rebind(&mut m, force).await {
@@ -216,7 +216,7 @@ impl DocSession {
         self.vault
             .inner
             .run(move |cx| async move {
-                let mut m = cx.model.lock().await;
+                let mut m = cx.lock_model().await;
                 let target = ops::resolve_for_doc(&m, file_id);
                 let current = m.note(target).await?.lineage;
                 if current != lineage {
@@ -332,7 +332,7 @@ pub(super) async fn open(vault: &Vault, id: FileId) -> Result<(DocSession, DocSn
     let opened = cx
         .run(move |cx| async move {
             let target = {
-                let m = cx.model.lock().await;
+                let m = cx.lock_model().await;
                 let target = ops::resolve_for_doc(&m, id);
                 ops::readable(&m, target)?;
                 target
@@ -341,7 +341,7 @@ pub(super) async fn open(vault: &Vault, id: FileId) -> Result<(DocSession, DocSn
                 // As `read_text` does: an outside change is merged before the editor starts.
                 super::scan::merge_with_fetch(&cx, target, super::persist::Source::Disk).await?;
             }
-            let mut m = cx.model.lock().await;
+            let mut m = cx.lock_model().await;
             let target = ops::resolve_for_doc(&m, id);
             ops::readable(&m, target)?;
             let file = m.vault.view.resolve(id);
