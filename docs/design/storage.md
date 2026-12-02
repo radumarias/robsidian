@@ -239,7 +239,11 @@ any rename. That prefix belongs to the core; backends never create, remove or re
 commit that holds it. A crash can then lose only what never left.
 
 Recovery runs at open, before the scan, for each op-log entry left over. "Content" means
-the bytes now at the path, hashed.
+the bytes now at the path, hashed. The same recovery runs in session for an entry whose
+step 3 commit failed after step 2 succeeded, before anything else touches the path
+(document-model-impl-plan.md, "Diff review"). For an attachment, step 3 also holds the
+entry's new `blob`; a new attachment's entry commits with step 1, and when its file never
+arrived the entry is deleted.
 
 `Write`:
 
