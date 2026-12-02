@@ -284,9 +284,12 @@ vector go past the keeper's.
 | Restore from trash | `state ["live"]`; clash rules apply at the old path |
 | Change an attachment | `blob [hash, size, seen]` |
 
-The API refuses a rename or a create onto a visible path (`AlreadyExists`, comparing
-keys when the local storage ignores case) and a move of a folder into itself or its own
-subfolder (`Invalid`). Clashes and cycles come only from concurrent writes and outside
+The API refuses a create, a rename or a restore onto a visible sibling's name, on every
+backend and whatever its flags, as storage.md's collision rule says: a name equal to a
+sibling's is `alreadyExists`, and a name whose key (NFC plus case folding) equals a
+sibling's is `invalid`/`nameCollision`. The entry itself is not its own sibling, so a
+case-only rename is allowed. The API also refuses a move of a folder into itself or its
+own subfolder (`Invalid`). Clashes and cycles come only from concurrent writes and outside
 changes. A trashed or deleted entry holds no path, so a new note may take it.
 
 Each transaction on the vault document produces events from the change in the view:
@@ -299,8 +302,11 @@ Vaults move between storage that ignores case and Unicode normalization (macOS, 
 Android shared storage) and storage that does not (Linux, OPFS). The rules:
 
 1. Names are stored exactly as the storage reports them. Import never renames a file.
-2. On storage that ignores case, the API refuses to create a name whose key is taken.
-   On storage that does not, the UI warns through `VaultPath::portability()`.
+2. On every storage, the API refuses to create a name, or to rename or restore into a
+   name, whose key a sibling holds (storage.md's collision rule: `alreadyExists` when the
+   names are equal, `invalid`/`nameCollision` when only the keys are). Names that clash
+   by key arrive only from outside the app or from other devices; the UI warns about
+   them through `VaultPath::portability()`.
 3. Names that clash only by key are repaired only by a device whose storage ignores case,
    since only it cannot hold both. Exact clashes are repaired by every device. A vault
    used only on Linux may keep `Foo.md` and `foo.md` (E13).
@@ -675,8 +681,9 @@ never synced stays provisional, which costs nothing beyond the first texts below
    already synced (or a device that lost its private state and attaches again). It never
    uploads its provisional vault document. It downloads the shared vault document and
    every note document, plans the join with the function below, and applies the plan.
-   Its provisional vault document is then dropped, its local `VaultId` is replaced by the
-   shared one, and replaced ids are kept as local aliases. While it attaches, the joiner
+   Its provisional vault document is then dropped and replaced ids are kept as local
+   aliases. Its local `VaultId` is never replaced: it keys the device's private state, and
+   the account side names the shared vault with its own id (P4-01). While it attaches, the joiner
    first applies everything open editors have sent, then holds their sessions read-only
    until it is done, so that no edit is made against a document it is about to replace.
 3. **After attaching**, a note's history is created by the device that creates the note,
@@ -763,7 +770,7 @@ mark and never makes an edit twice:
 | R0 | Local and shared `genesis` are equal and not null, and the local document is at its genesis | Keep the local document and apply the shared state to it. It holds nothing the shared one lacks, so it uploads nothing (E27) | kept |
 | R1 | Local text equals shared text | Take the shared document. Nothing to diff (E28a, E29) | new |
 | R2 | A common base is known, and `merge_text(base, shared text, local text)` does not conflict. The base is: the first text, when the genesis ids are equal; the shared text, when `genesis_id(shared text)` equals the local genesis (the shared note still holds the joiner's first text); the local text, when `genesis_id(local text)` equals the shared genesis (the joiner holds the shared note's first text, so its file is an ancestor of the shared note) | Take the shared document and apply the hunks taken as one update with origin `"sync"`, made on a scratch copy with a fresh client id. There may be none (E28, E28b, E28c, E30, E30a) | new |
-| R3 | Otherwise | Take the shared document at the path, and create a new note `stem (conflict YYYY-MM-DD).md` holding the local text (E28c, E31) | new |
+| R3 | Otherwise | Take the shared document at the path, and create a new note `stem (conflict YYYY-MM-DD).md` holding the local text, the date being today's UTC date (E28c, E31) | new |
 
 All conflict copies of one join are reported in one `Warning` (`conflictCopy`) that lists
 them.
@@ -854,7 +861,7 @@ Every file whose extension is not `md` (compared without case) is an attachment.
 3. Concurrent changes: the register settles on one writer. A device whose write lost
    knows it when the register holds another hash and its own hash is not in the winner's
    `seen` (the winner had not seen its version). It writes its bytes as a new attachment
-   `stem (conflict YYYY-MM-DD).ext`. Only it holds those bytes for certain, so only it
+   `stem (conflict YYYY-MM-DD).ext` (UTC date). Only it holds those bytes for certain, so only it
    does this (E34). A winner that wrote more than 8 times after seeing the loser's version
    causes one needless conflict copy, never a lost version.
 4. Two attachments added at one path with the same hash are merged (E35).
@@ -1009,7 +1016,8 @@ same synced state, work offline, and then exchange all updates. The results mark
 the `yjs` ones against `yjs` 13.6.33.
 
 Each example names, in brackets, the row whose tests cover it. Examples marked [P1-02b]
-are the cases the note assigns to P1-02b; the others need a later row.
+are the cases the note assigns to P1-02b; those marked [P1-02d] (attaching and
+attachment conflicts, split from P1-02b) are that row's; the others need a later row.
 
 ### Path map
 
@@ -1174,7 +1182,7 @@ After: more than 50 files and more than 20% would be deleted, so nothing is writ
 `Warning` (`massDeleteHeld`) is sent and the UI asks. Without the guard, every synced
 device would trash the vault.
 
-**E17. An old id after a merge.** [P1-02b]
+**E17. An old id after a merge.** [P1-02b; the alias half: P1-02d]
 Before: after E5, on B, the editor still holds `f:db`.
 Operation: `read_text(f:db)`.
 After: `f:db` is `state ["merged", f:da]`, so the call reads `f:da` and returns the
@@ -1311,7 +1319,7 @@ client 11) and uploads. Dropbox carries the file to B.
 
 The examples call `plan_join` and check the plan, then apply it.
 
-**E27. The same vault on two devices, no edits.** [P1-02b]
+**E27. The same vault on two devices, no edits.** [P1-02d]
 Before: A and B each imported the same Obsidian vault while offline. On both, `Plan.md`
 holds `# Plan\n- one\n`; A has `f:a1`, B has `f:b1`, both `genesis g(...)` =
 1921648015257371.
@@ -1321,7 +1329,7 @@ genesis: R0 (checked). B's document already holds every shared item, and B uploa
 nothing for this note. B records the alias `f:b1 -> f:a1` and sends `FileIdReplaced`; its
 lineage, and its open editor, stay. The text is `# Plan\n- one\n` on both, once.
 
-**E28. The same vault, both edited one note before attaching.** [P1-02b]
+**E28. The same vault, both edited one note before attaching.** [P1-02d]
 Before: as in E27 with `Hello world\n` (same genesis on both). A made it
 `Hello brave world\n`; B made it `Hello world!\n`.
 Operations: A attaches; B attaches.
@@ -1330,7 +1338,7 @@ After: both documents are past the genesis and the texts differ: R2 with the fir
 update on the shared document, `insert(17, "!")`. Both have `Hello brave world!\n`
 (checked).
 
-**E28a. The same outside change on both devices before attaching.** [P1-02b]
+**E28a. The same outside change on both devices before attaching.** [P1-02d]
 Before: A and B imported `Hello world\n` on Monday (same genesis). On Tuesday the user
 edited the file in Obsidian elsewhere, and Dropbox delivered `Hello world\nTuesday\n` to
 both folders; A diffed it in with client 11, B with client 22.
@@ -1339,7 +1347,7 @@ After: R1: the texts are equal, and B takes the shared document (checked). The t
 `Hello world\nTuesday\n`. Merging the two histories, as R0 did before the review, gives
 `Hello world\nTuesday\nTuesday\n` (checked).
 
-**E28b. The same outside change, and different edits, before attaching.** [P1-02b]
+**E28b. The same outside change, and different edits, before attaching.** [P1-02d]
 Before: as in E28a; then A typed `brave ` (`Hello brave world\nTuesday\n`) and B typed `!`
 (`Hello world!\nTuesday\n`).
 Operation: A attaches; B attaches.
@@ -1350,7 +1358,7 @@ world!\nTuesday\n` (checked). This works although the two diffs from the base pl
 `!\nTuesday`). Merging the histories gives `Hello brave world!\nTuesday\nTuesday\n`
 (checked).
 
-**E28c. Two different additions at one place.** [P1-02b]
+**E28c. Two different additions at one place.** [P1-02d]
 Before: as in E28a, and B also added `Call Ana\n` after `Tuesday\n`.
 Operation: B attaches.
 After: R2. `Call Ana\n` is B's only hunk, at a point A did not change: `insert(20, "Call
@@ -1359,14 +1367,14 @@ Ana\n")`, text `Hello world\nTuesday\nCall Ana\n` (checked). Had B's file instea
 `Wednesday`: the merge conflicts (checked), and R3 keeps A's text with B's as a conflict
 copy.
 
-**E29. The joiner's text equals the shared text.** [P1-02b]
+**E29. The joiner's text equals the shared text.** [P1-02d]
 Before: A imported `v1` and edited it to `v2`; Dropbox carried `v2` to B before B imported,
 so B's genesis is `g(v2)` and A's is `g(v1)`. Neither changed it since.
 Operation: B attaches.
 After: R1. B replaces its document with the shared one (new lineage; an open editor gets
 `Reset` and reloads). No edit. The file's bytes do not change.
 
-**E30. The shared note still holds the joiner's first text.** [P1-02b]
+**E30. The shared note still holds the joiner's first text.** [P1-02d]
 Before: A imported `# Plan\n` and edited it to `# Plan\n- a\n` (shared). Dropbox carried
 that to B before B imported it (B's genesis `g("# Plan\n- a\n")`), and B then added
 `- x\n`.
@@ -1376,7 +1384,7 @@ text. Every hunk is B's: `insert(11, "- x\n")`, and the shared text is `# Plan\n
 x\n` (checked). If A had changed the shared text again in the meantime, the base would not
 be known and R3 would apply.
 
-**E30a. The joiner holds the shared note's first text.** [P1-02b]
+**E30a. The joiner holds the shared note's first text.** [P1-02d]
 Before: B imported `# Plan\n` and edited it to `# Plan\n- a\n`. Dropbox carried that to A
 before A imported it, so the shared genesis is `g("# Plan\n- a\n")`; A then added `- b\n`.
 Operation: B attaches.
@@ -1384,10 +1392,10 @@ After: R2: `genesis_id` of B's text equals the shared genesis, so B's file is an
 of the shared note and the base is B's text. Every hunk is A's; nothing is applied
 (checked: no operations). B takes `# Plan\n- a\n- b\n`. No conflict copy.
 
-**E31. No common base.** [P1-02b]
+**E31. No common base.** [P1-02d]
 Before: A imported `Plan.md` as `v1` and edited it to `v1a` (shared). B's copy had been
 edited in Obsidian to `v1b` before B imported it (genesis `g(v1b)`).
-Operation: B attaches on 2 December 2026.
+Operation: B attaches on 2 December 2026 (UTC).
 After: R3 (checked). B first writes `Plan (conflict 2026-12-02).md` holding `v1b`, a new
 note with its own id and genesis, after checking that its `Plan.md` still has the hash it
 planned with. Then it takes the shared document at `Plan.md` (its file now holds `v1a`).
@@ -1395,7 +1403,7 @@ One `Warning` (`conflictCopy`) lists every copy the join made. Nothing is lost a
 is doubled. Had an earlier run of the join stopped after writing the copy, the second run
 finds a copy with the same bytes and does not make another.
 
-**E32. A note renamed by the joiner before attaching.** [P1-02b]
+**E32. A note renamed by the joiner before attaching.** [P1-02d]
 Before: shared `f:a {name ["Ideas.md", 1, 0, user], genesis g1}`. B imported the same file
 and renamed it to `Ideas 2025.md` while provisional (`name ["Ideas 2025.md", 2, 1, user]`;
 its document is still at its genesis `g1`; no other note has `g1` on either side).
@@ -1404,7 +1412,7 @@ After: no path match; step 3 matches by genesis. R0 for the document. B's `name`
 1 and the shared one is 0, so B writes its name onto the shared entry as a rename: `f:a
 name ["Ideas 2025.md", 2, 1, user]`. One note, not two.
 
-**E32a. A note renamed by the creator, not by the joiner.** [P1-02b]
+**E32a. A note renamed by the creator, not by the joiner.** [P1-02d]
 Before: A imported `Ideas.md` and renamed it `Ideas 2025.md` before attaching (shared
 `name ["Ideas 2025.md", 2, 1, user]`). B imported the same file and did not rename it
 (`name ["Ideas.md", 1, 0, user]`).
@@ -1414,7 +1422,7 @@ moves its file to `Ideas 2025.md` and writes nothing to the entry. Writing B's n
 have undone A's rename. Had both renamed it, the shared name would stay and B's file
 would move to it.
 
-**E33. A note deleted on one side before attaching.** [P1-02b]
+**E33. A note deleted on one side before attaching.** [P1-02d]
 Before: shared `f:o {name ["Old.md", ...], genesis g2}`, whose document is at its genesis.
 B deleted its copy (genesis `g2`) while provisional.
 Operation: B attaches.
@@ -1423,18 +1431,18 @@ After: step 6: the shared document is at its genesis, so B writes `f:o state ["t
 
 ### Attachments
 
-**E34. An attachment changed on two devices.** [P1-02b]
+**E34. An attachment changed on two devices.** [P1-02d]
 Before: `f:p {name ["plot.png", ...], blob [h0, 1000, []]}`.
 Operations: A saves a new version (`blob [h1, 1200, [h0]]`); B saves another (`blob [h2,
 900, [h0]]`).
 After: the register holds B's value. A sees that it holds `h2`, not the `h1` it wrote,
 and that `h1` is not in the winner's `seen`: the winner had not seen A's version. A
-creates `plot (conflict 2026-12-02).png` with its bytes (`h1`). B does nothing. Had B seen
+creates `plot (conflict 2026-12-02).png` (the UTC date) with its bytes (`h1`). B does nothing. Had B seen
 `h1` and then saved twice (`blob [h3, ..., [h2, h1, h0]]`), A would find `h1` in `seen` and
 do nothing; comparing only the hash replaced, as the first draft did, would have made a
 needless copy.
 
-**E35. The same attachment added on two devices.** [P1-02b]
+**E35. The same attachment added on two devices.** [P1-02d]
 Before: no `img.png`.
 Operations: A and B each add `img.png` with the same bytes (`hash h1`, all bases 0).
 After: they clash, same hash, all bases 0: merged, `f:b state ["merged", f:a]`. With
@@ -1572,7 +1580,8 @@ change reached T1 from the core with the `CORE` origin. Undo deletes `x`. Both t
 | P1-04a | Link resolution through the view, case-insensitive as in Obsidian; unresolved links reported, including links left by L4 and by three-way renames |
 | P1-05a | Apply core updates with the `CORE` symbol origin, never `null`; leave CodeMirror's `history()` out; handle `Reset` by lineage; keep the `Y.Text` free of `\r` |
 | P1-08a | L1 to L4: segment-only rewrites replaced whole, `rw` ranges in the register, trashed and deleted notes skipped, the journal with the produced path, the L3 trigger on a changed path, each note's rewrite committed with its progress mark |
-| P1-02c | Random edits, renames, moves, folder operations, deletes, outside changes, imports and joins across several replicas, checking I1 to I7. Outside changes are events of one device; a folder-sync tool between devices is not modelled, since E26a (d) is a known limit. Each random insert carries a unique marker token, and I2 is checked as "every marker appears at most once" |
+| P1-02d | The join as a function and its application with progress marks, local aliases, attachment conflict copies and merges (E17's alias half, E27 to E35) |
+| P1-02c | Random edits, renames, moves, folder operations, deletes, outside changes, imports and (once P1-02d is merged) joins across several replicas, checking I1 to I7. Outside changes are events of one device; a folder-sync tool between devices is not modelled, since E26a (d) is a known limit. Each random insert carries a unique marker token, and I2 is checked as "every marker appears at most once" |
 | P4-02 | Ids, names, genesis ids, client ids and state vectors stay inside the AEAD envelope; the creator uploads its state as it is and joiners never upload a provisional vault document; every attached device holds every live note's document; a fetch of one note's pending updates with a bounded wait (step 4); tombstoned notes' histories kept until purged; compaction merges updates and never restarts a history; a way to know that every device has seen an update (tombstone purge, journal expiry); blob addresses that do not reveal a plain content hash |
 | P4-12 | E6a and E26a with sync; joins under dropped and repeated messages |
 | S-01 | A person a note is shared with learns its genesis id, and with it can confirm a guess of the note's first text, even if that text was later deleted. The sharing spec decides whether a shared note starts a new history from its current text |

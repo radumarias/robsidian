@@ -1,7 +1,7 @@
 # Document model: implementation plan
 
-Row: P1-02b ([#21](https://github.com/radumarias/robsidian/issues/21)). Status: plan for the
-advisor's first review. No code is written before the review.
+Row: P1-02b ([#21](https://github.com/radumarias/robsidian/issues/21)). Status: revised
+after the advisor's review of the plan; implemented on this branch.
 
 This plan turns [document-model.md](document-model.md) (P1-02a) into code in
 `robsidian-core`, on top of the storage trait, `StateStore` and `SqliteVault` of
@@ -9,30 +9,53 @@ This plan turns [document-model.md](document-model.md) (P1-02a) into code in
 modules and types, how the documents are stored, how the op log is used, the test for
 each example the note assigns to P1-02b, what is left for later rows, and the risks.
 
-> **Done when** (docs/plan/tasks-v1.md): A unit test for each case the note assigns to
-> P1-02b passes.
+> **Done when** (docs/plan/tasks-v1.md, narrowed by the split below): A unit test for each
+> example the note assigns to P1-02b passes (E1 to E13, E17's merged half, E18 to E26,
+> E26a).
+
+## The split (proposed; the owner confirms)
+
+The advisor recommended splitting the row, and the coordinator adopted it, pending the
+owner's confirmation in the pull request:
+
+- **P1-02b (this row)**: the pure model layer with the view and its repairs; vault
+  operations (`rename`, `delete` and the folder methods wired in `Vault` now,
+  `update_links: true` still `unsupported`, restore crate-internal); the scan and import;
+  attachments as entries with `blob`; outside changes; writing files; the op log and the
+  crash tests; a minimal replica seam and the two-device harness; the genesis vectors in
+  Rust and in `yjs`; `first_text` written on every path; every version-2 table, including
+  `dm_join` and `dm_alias`. Examples E1 to E13, E17 (the merged half), E18 to E26, E26a.
+- **P1-02d (new row)**: the join (`plan_join`, `apply_join`), aliases, attachment conflict
+  copies and attachment merges. Examples E27 to E33, E17's alias half, E34, E35, and the
+  advisor's point 12 (attachment conflict copies). Opus, xhigh, advise; needs P1-02b;
+  milestone Phase 4, since nothing in Phase 1 waits on it.
+- P1-08a narrows to link rewriting: rename and move semantics are in P1-02b.
 
 Issue #21 still carries the old text ("each case in the note"); the pull request updates
-the issue body to the plan's text.
+the issue body to the narrowed text and asks the owner to create the P1-02d issue.
 
 ## Decisions in one list
 
 1. Two layers. `crate::model` is pure: genesis, the diff, the merge by hunks, the
-   envelope, registers, the view with its repairs, and `plan_join`. It does no I/O and
+   envelope, registers, and the view with its repairs. It does no I/O and
    takes randomness only from `&dyn Env`. `crate::vault` holds the state, the storage
    calls, the op log, the events and the flows.
-2. One `async_lock::Mutex<Model>` per vault serializes every change. A flow takes it,
-   computes in memory, commits to state, then changes files, then emits. The lock may be
-   held across `.await` (it is async); a `yrs` transaction never is.
+2. One `async_lock::Mutex<Model>` per vault serializes every change. Only entry points
+   take it; everything below takes `&mut Model`. Nothing is awaited under it except
+   `StateStore` and `Storage` calls; a `yrs` transaction is never held across an await.
+   See the review points 1 and 2.
 3. A document change is applied in memory, its update taken with
-   `TransactionMut::encode_update_v1`, committed to state, and only then given to
-   listeners (sessions later, the sync outbox later). A failed commit reloads that
-   document from state (decision 16 of the note).
+   `TransactionMut::encode_update_v1` (or, for a received update, the received bytes),
+   committed to state through one function, `persist::append_update(tx, commit)`, and only
+   then given to listeners (sessions later, the sync outbox later). A failed commit
+   reloads that document from state (decision 16 of the note) and tells its listeners
+   with a reload signal.
 4. Each document is stored as a base plus a tail in one generic pair of tables, for the
    vault document and every note document alike. The note's merge base is the stored
    base; the vault document's base is only a compaction point.
-5. The state schema moves to `user_version` 2: one migration adds the document-model
-   tables and `op_log` to the database P1-01b created.
+5. The state schema moves to `user_version` 2: one migration adds every document-model
+   table (including `dm_join` and `dm_alias`, which P1-02d fills) and `op_log` to the
+   database P1-01b created.
 6. Note writes use the colocated transaction (`SqliteStorage::write_in`) when the config
    came from `VaultConfig::from_sqlite`; every other file change (rename, remove, folder,
    trash) goes through the op log on every backend.
@@ -42,14 +65,98 @@ the issue body to the plan's text.
    at once; the repairs are written back after the 0 to 2 s jitter.
 8. Two devices in a test are two `Vault`s on their own `ManualEnv`, `MemoryStorage` and
    `StateStore`, joined by an exchange helper that calls the internal replica seam P4-08
-   will build on. The harness lives in `vault::testkit` under `test-util` so P1-02c
-   reuses it.
+   will build on. The seam is provisional: P4-08 may reshape it. The harness lives in
+   `vault::testkit` under `test-util` so P1-02c reuses it.
 9. In-app edits in tests go through the seam P1-05a's `DocSession::apply_update` will
    call: an editor-side scratch `Doc` per (device, note) makes the edit and sends the diff
    as a v1 update.
-10. Crash tests use `MemoryStorage::crash_after` for files and a new `StateStore`
-    fault tool for state; a restart is a new `Vault` on `files.reopen()` and the same
-    `StateStore`.
+10. Crash tests use one `CrashPoint` shared by `MemoryStorage` and a new `StateStore`
+    fault tool, so a crash after `n` changing calls counts calls to both stores; a restart
+    sets the old vault's kill flag (its queued tasks never run again), then opens a new
+    `Vault` on `files.reopen()` and the reopened `StateStore`.
+
+## The advisor's points, as built
+
+Must:
+
+1. **Cancellation.** Every mutating flow (the public methods, `read_text` when it merges an
+   outside change, the flush, the repair task, `apply_remote`) runs as one task spawned
+   with `Env::spawn`; the caller awaits a oneshot for its result. A caller dropped
+   mid-flow does not stop the flow, so no half-written step is left. Test:
+   `cancel_dropped_caller_finishes_the_flow`.
+2. **Lock discipline.** The lock is taken only at entry points and the functions below
+   take `&mut Model`. Under it only `StateStore` and `Storage` calls are awaited. Events go
+   out with `try_send` to unbounded channels. The scan releases the lock between batches
+   and yields. `RemoteFetch` is never awaited under the lock: the flow drops the lock,
+   fetches, takes it again and restarts the outside-change steps from step 1.
+3. **Open** runs the whole "after every vault-document change" step once, after recovery
+   and before the scan, so repairs, twin merges and files following the view are settled
+   for what was stored.
+4. **Scan decisions** are confirmed with a fresh `stat` under the lock, and skipped for a
+   path with an op-log row in flight. `NotFound` on a file listed as untracked is not an
+   error (it was removed in between).
+5. **`first_text`** is written on every path that leaves the genesis: whatever the origin
+   (local edit, outside change, `write_file`, a received update, a twin merge, recovery),
+   the commit records whether the document was at its genesis before the change and is not
+   after, and `append_update` writes the first text in the same transaction. One test per
+   path.
+6. **Flush retry loop.** A `Conflict` merges the outside change and retries. If the file
+   has turned non-UTF-8, the flush for that note is suspended (no retry, no write) until
+   the file changes again. The conflict-copy path of the scratch merge updates the disk
+   record in the same transaction as the copy, and follows E31's rule: a copy with the
+   same bytes already at the copy's name is not made twice. Tests for both.
+7. **`dm_file.path` is nullable**: `NULL` when the entry has no file at a vault path (in
+   `.trash/` through `trash_path`, or vanished and held by the mass-delete guard). When a
+   twin loser's disk record goes to the keeper, the loser's row is deleted first.
+8. **Origins.** An internal `Source` enum separates what was received (`Received`) from
+   what was made here (`Local`, `Disk`, `Repair`, `Import`, `Recovery`); the public
+   `Origin` is derived from it. Every document commit goes through
+   `persist::append_update(tx, &Commit)` inside the state transaction.
+9. **Temporary move names** use the prefix `.robsidian-move-`, outside the backends'
+   `.rbs-` namespace; storage.md gains a line that backends never touch it.
+
+Should:
+
+10. **A target held by an untracked file.** With `external_writers`, the target is
+    stat'ed before the commit; file writes always use `CreateNew` or `overwrite: false`
+    for new paths; on `AlreadyExists` the file there is imported, the repair runs, and the
+    step is retried. All file I/O goes by `dm_file.path`, never by the view's path. A move
+    that fails stays a difference to retry and sends a `Warning`. Test:
+    `move_onto_an_untracked_file_imports_it`.
+11. **Crash sweeps.** For each of flush, outside merge, rename, trash, folder rename, the
+    temporary-name swap and the twin merge: loop `n` from 0 with `crash_after(n)` on the
+    shared crash point, restart, settle, and compare with the run that did not crash;
+    every marker once.
+12. Attachment conflict copies: moved to P1-02d with the copies themselves.
+13. A twin keeper that takes the loser's disk record takes its base too. A resurrected or
+    restored note whose file sits in `.trash/` with the recorded hash moves it back, then
+    flushes, so CRLF and BOM are kept. `delete` in trash mode flushes a dirty note first.
+14. **Replica seam.** `apply_remote(Vec<SyncItem>)` is one state transaction and one
+    after-change pass per call. Received updates are stored as received, so pending
+    structs survive (`encode_state_as_update_v1` in `yrs` 0.28.2 also includes pending
+    structs, checked in its source and by a test). A delete of an entry whose document is
+    not stored fails with a retryable `busy`. `replica_state` and `export` read stored
+    updates. Test: `out_of_order_note_updates_survive_a_restart`.
+15. Further tests: E5 on A (A writes no file for `f:db` while waiting) and a late edit to
+    the loser carried into the keeper; a merge by hunks that succeeds on one device and
+    Known limit 7; a note whose file turns non-UTF-8; the mass-delete guard; E21 (b)'s
+    appended `d\r\n` half; the migration against a real version-1 database image.
+16. Import writes `genesis_update(text)` straight to `dm_doc` and keeps no `Doc`; note
+    documents load on first use. `dm_doc` and `dm_tail` are ordinary rowid tables.
+17. The listener seam carries a reload signal (`Reset` with the same lineage) after a
+    failed commit.
+
+Nits: 18, the migration list is passed into `db::init` (no layering inversion), and each
+migration and its `user_version` bump are one transaction; `first_text` is a `BLOB`. 19,
+compaction is skipped while a candidate exists. 20, the scan reports a tracked folder that
+is gone; an import that overflows a subscriber's queue sends `Lagged`; the `conflictCopy`
+payload shape is written down in core-api.md; `at_genesis` is decided by the state vector
+and the text's length.
+
+Answers: (Q4) vanished files are trashed behind the guard only with the guard tested
+here, a fresh `stat`, a dirty note never trashed (its file is written again), the held
+state being "entry live, no file", re-evaluated at the next scan. (Q6) the kinds are
+accepted; the UI keys on the code. (Q7) UTC. (Q8) `VaultId` is never replaced.
 
 ## Crates
 
@@ -86,7 +193,7 @@ observer is used, so the `yrs/sync` feature does not matter.
 | `model/vaultdoc.rs` | `VaultDoc` over a `yrs::Doc` with roots `files`, `folders`, `meta { format: 1 }`. Reads: `snapshot() -> Snapshot`. Writes, each inside a caller's `TransactionMut`: `insert_file`, `insert_folder` (`MapRef::insert` of a `MapPrelim`, never `get_or_init`), `set_name`, `set_parent`, `set_state`, `set_blob`, `repair(Repair)` (`Map::try_update`). `max_rev()`. A `meta.format` above 1 marks the vault read-only |
 | `model/snapshot.rs` | `Snapshot { files: BTreeMap<FileId, FileRec>, folders: BTreeMap<FolderId, FolderRec> }`, plain Rust. `FileRec { kind, name, parent, state, genesis, blob }`, `FolderRec { name, parent, state }`. An entry whose registers do not decode is left out and reported once as a `Warning` (`corrupt`/`pathMap`) |
 | `model/view.rs` | `CaseMode { Exact, Key }` (from `StorageCaps`: `Key` unless both `case_sensitive` and `normalization_sensitive`), `LocalFacts { case, held: BTreeSet<FileId>, past_gone: BTreeSet<FileId> }`, `View { files: BTreeMap<FileId, VaultPath>, folders: BTreeMap<FolderId, VaultPath>, by_path, merged_into }`, `compute(&Snapshot, &LocalFacts) -> (View, Vec<Repair>)`, `Repair { Rename, Reparent, Merge, MergeNotes { loser, keeper }, Resurrect }`, `free_name(stem, ext, siblings) -> String` |
-| `model/join.rs` | `plan_join(&Provisional, &Shared, &dyn Env) -> JoinPlan` with the note's `Provisional`, `LocalNote`, `Shared`, `JoinPlan`, `NotePlan`, `ConflictCopy`; `conflict_name(path, date)` |
+| `model/join.rs` | P1-02d: `plan_join(&Provisional, &Shared, &dyn Env) -> JoinPlan`. P1-02b keeps only `conflict_name(path, date)` in `model/view.rs` |
 | `model/date.rs` | `utc_date(Timestamp) -> (i32, u8, u8)` (days-from-civil, no new crate) for `(conflict YYYY-MM-DD)` |
 
 ### `crate::vault`
@@ -94,7 +201,7 @@ observer is used, so the `yrs/sync` feature does not matter.
 | File | Holds |
 |---|---|
 | `vault/mod.rs` | `Vault` and `VaultConfig` (adds `from_sqlite`), the public methods wired below |
-| `vault/model.rs` | `Model { vault: VaultState, notes: HashMap<FileId, NoteState>, files: HashMap<FileId, DiskRecord>, folders: HashMap<FolderId, VaultPath>, aliases: HashMap<FileId, FileId>, attached: bool, read_only: bool }`. `VaultState { doc, snapshot, view, max_rev }`. `NoteState { doc, lineage, base: Vec<u8>, tail_upto: i64, candidate: Option<Candidate>, first_text: Option<String>, dirty_since: Option<Timestamp> }`. `DiskRecord { path, stat: FileStat, hash, envelope: Option<Envelope>, trash_path: Option<VaultPath> }` |
+| `vault/model.rs` | `Model { vault: VaultState, notes: HashMap<FileId, NoteState>` (a cache, loaded on first use), `stored: BTreeSet<FileId>` (notes with a `dm_doc` row), `files: HashMap<FileId, DiskRecord>, folders: HashMap<FolderId, VaultPath>, attached: bool, read_only: bool }`. `VaultState { doc, snapshot, view, max_rev }`. `NoteState { doc, lineage, base: Vec<u8>, tail_last: i64, dirty: bool }`. `DiskRecord { path: Option<VaultPath>, stat: FileStat, hash, envelope: Option<Envelope>, trash_path: Option<VaultPath>, suspended: bool }` |
 | `vault/persist.rs` | The migration SQL and every read and write of the `dm_` tables and `op_log`, as functions over `&Transaction` / `&Connection` that run inside `StateStore::write` / `read` closures |
 | `vault/oplog.rs` | `FileOp` (storage.md's five operations), `begin(tx, op) -> seq`, `finish(tx, seq)`, `recover(model, files)` with the tables below |
 | `vault/open.rs` | `Vault::open`: load, recovery, then the scan as a spawned task; `ready` waits for it |
@@ -102,10 +209,10 @@ observer is used, so the `yrs/sync` feature does not matter.
 | `vault/outside.rs` | The note's steps 1 to 7 for one changed note file, and for `write_file` onto a note |
 | `vault/flush.rs` | The debounce task and "Writing the file" |
 | `vault/ops.rs` | Local vault-document operations: create, rename, move, delete, restore, folder create, rename and delete, attachment change |
-| `vault/after.rs` | What follows every vault-document change, local or remote: snapshot, view, events, files following the view, scheduling repairs, twin merges, resurrection, attachment conflicts |
+| `vault/after.rs` | What follows every vault-document change, local or remote: snapshot, view, events, files following the view, scheduling repairs, twin merges, resurrection |
 | `vault/files.rs` | Files following the view: moves in target order with a hidden temporary name for cycles, folder creation and removal, `.trash/` moves |
-| `vault/replica.rs` | The seam P4-08 builds on: `replica_state()`, `export_since(&ReplicaState) -> Vec<SyncItem>`, `apply_remote(Vec<SyncItem>)`; `SyncItem { Vault(Vec<u8>), Note(FileId, Vec<u8>) }`. Hooks `RemoteFetch` (step 4) and `BlobSource` (attachment bytes, P4-09) |
-| `vault/attach.rs` | `attach_as_creator`, `provisional() -> Provisional`, `export_shared() -> Shared`, `apply_join(JoinPlan)` with progress marks |
+| `vault/replica.rs` | The provisional seam P4-08 builds on: `replica_state()`, `export_since(&ReplicaState) -> Vec<SyncItem>`, `apply_remote(Vec<SyncItem>)`, `attach_as_creator()`; `SyncItem { Vault(Vec<u8>), Note(FileId, Vec<u8>) }`. Hook `RemoteFetch` (step 4). `BlobSource` is P4-09's |
+| `vault/attach.rs` | P1-02d: `provisional()`, `apply_join(JoinPlan)`. P1-02b has `attach_as_creator` in `vault/replica.rs`, which the harness needs |
 | `vault/events.rs` | The view diff to `Entry*`, `Folder*`, `FileIdReplaced` events; `FileChanged`; `Warning`s; emitted after the commit and before the method returns |
 | `vault/testkit.rs` | `cfg(any(test, feature = "test-util"))`: `Device`, `Backend { Memory, Colocated }`, `exchange`, `exchange_vault_only`, `settle`, `assert_converged`, the editor-side scratch docs |
 | `vault/tests/*.rs` | The example tests below |
@@ -115,7 +222,7 @@ Seams other rows call, all `pub(crate)` until their row needs more:
 | Seam | For |
 |---|---|
 | `Vault::apply_local_update(id, update, origin)` and the post-commit listener list per note | P1-05a's `DocSession` (sessions, `Reset`, lineage check) |
-| `Vault::replica_state`, `export_since`, `apply_remote`, `attach_as_creator`, `provisional`, `export_shared`, `apply_join`, `RemoteFetch` | P4-08 |
+| `Vault::replica_state`, `export_since`, `apply_remote`, `attach_as_creator`, `RemoteFetch` (provisional) | P4-08, P1-02d |
 | `BlobSource` | P4-09 |
 | `Vault::check_path(path)` and `rescan()` | P2-04's watcher and P1-15a's rescan on focus |
 | The `index::update(tx, …)` call site in the colocated note write, a no-op | P1-04a |
@@ -155,9 +262,10 @@ worker-protocol.md is updated to say so.
 
 ## Persistence
 
-One migration, `user_version` 1 to 2, run by `db::init` from an ordered list in
-`storage/sqlite/migrations.rs`; the document-model SQL itself lives in
-`vault/persist.rs`. `SCHEMA_VERSION` becomes 2; a fresh database runs the `fs_` schema and
+One migration, `user_version` 1 to 2. `db::init` takes the ordered list of migrations as
+an argument from `StateStore`'s caller side (`vault::persist::MIGRATIONS`), so the storage
+layer does not depend on the vault layer; each migration and its `user_version` bump run
+in one transaction. `SCHEMA_VERSION` becomes 2; a fresh database runs the `fs_` schema and
 then every migration. P1-04a adds version 3 the same way.
 
 ```sql
@@ -168,30 +276,31 @@ CREATE TABLE dm_doc (
   base       BLOB NOT NULL,      -- one update v1; for a note, its merge base
   candidate  BLOB,               -- a note's state when a pending write was encoded
   cand_upto  INTEGER,            -- the last tail seq the candidate covers
-  first_text TEXT                -- provisional vault: written with the first change past genesis
-) WITHOUT ROWID;
+  first_text BLOB                -- provisional vault: written with the first change past genesis
+);
 CREATE TABLE dm_tail (
   doc    TEXT NOT NULL,
   seq    INTEGER NOT NULL,       -- grows per doc; compaction keeps the last seq of what it merged
-  data   BLOB NOT NULL,          -- one update v1, as encode_update_v1 gave it
+  data   BLOB NOT NULL,          -- one update v1: encode_update_v1, or the received bytes
   PRIMARY KEY (doc, seq)
-) WITHOUT ROWID;
+);
 
 -- This device's file for each entry: the disk record and the local path.
 CREATE TABLE dm_file (
   file_id    TEXT PRIMARY KEY,
-  path       TEXT NOT NULL UNIQUE,
+  path       TEXT UNIQUE,        -- NULL: no file at a vault path (in .trash/, or vanished and held)
   size       INTEGER NOT NULL,
   modified   INTEGER NOT NULL,
   version    BLOB,
   identity   BLOB,
   hash       BLOB NOT NULL,      -- SHA-256 of the bytes
   envelope   BLOB,               -- notes held as text
-  trash_path TEXT                -- where this device put it in .trash/
-) WITHOUT ROWID;
-CREATE TABLE dm_folder (folder_id TEXT PRIMARY KEY, path TEXT NOT NULL) WITHOUT ROWID;
-CREATE TABLE dm_alias  (old TEXT PRIMARY KEY, new TEXT NOT NULL) WITHOUT ROWID;
-CREATE TABLE dm_meta   (key TEXT PRIMARY KEY, value) WITHOUT ROWID;   -- attached: 0 or 1
+  trash_path TEXT,               -- where this device put it in .trash/
+  flags      INTEGER NOT NULL DEFAULT 0   -- 1: flush suspended (file not UTF-8)
+);
+CREATE TABLE dm_folder (folder_id TEXT PRIMARY KEY, path TEXT NOT NULL);
+CREATE TABLE dm_alias  (old TEXT PRIMARY KEY, new TEXT NOT NULL);   -- P1-02d fills it
+CREATE TABLE dm_meta   (key TEXT PRIMARY KEY, value);               -- attached: 0 or 1
 
 -- storage.md's op log. One row per file change in flight.
 CREATE TABLE op_log (
@@ -205,11 +314,11 @@ CREATE TABLE op_log (
   files    BLOB                  -- RemoveDir: (FileId, path, hash) triples
 );
 
--- A join being applied: the stored plan, one row per step, marked done in the step's own
--- transaction.
+-- A join being applied (P1-02d): the stored plan, one row per step, marked done in the
+-- step's own transaction. Created here so that version 2 is complete.
 CREATE TABLE dm_join (
   seq   INTEGER PRIMARY KEY,
-  kind  INTEGER NOT NULL,        -- 1 copy, 2 vault update, 3 note plan, 4 local file
+  kind  INTEGER NOT NULL,
   file_id TEXT, path TEXT, data BLOB,
   done  INTEGER NOT NULL DEFAULT 0
 );
@@ -219,10 +328,10 @@ CREATE TABLE dm_join (
 |---|---|
 | Vault document: base and tail | `dm_doc('vault')`, `dm_tail` |
 | Per note: lineage, merge base, tail, candidate, first text | `dm_doc(FileId)`, `dm_tail` |
-| Per file: local path, stat, version, identity, SHA-256, envelope | `dm_file` |
+| Per file: local path, stat, version, identity, SHA-256, envelope, flush suspended | `dm_file` |
 | Local folder paths | `dm_folder` |
-| Local aliases | `dm_alias` |
-| Join progress | `dm_join` |
+| Local aliases (P1-02d) | `dm_alias` |
+| Join progress (P1-02d) | `dm_join` |
 | Provisional or attached | `dm_meta('attached')` |
 | Link-rewrite journal, multi-document operations | Not created here; P1-08a adds them |
 
@@ -238,8 +347,10 @@ Rules:
    the rows up to it are merged separately with `merge_updates_v1`, each into one row
    that keeps the last `seq` it covers, so `cand_upto` stays right. The vault document's
    tail is folded into its base instead, since it has no merge base.
-4. In a provisional vault, the transaction that appends a note's first tail row while
-   the document is at its genesis also writes `first_text`. Attaching clears the column.
+4. In a provisional vault, the transaction that commits a change taking a note document
+   away from its genesis also writes `first_text`, whatever the change's source (point
+   5). Attaching clears the column.
+6. Compaction is skipped while a candidate exists.
 5. A client id is never stored.
 
 ## Flows
@@ -249,8 +360,9 @@ Rules:
 1. Load `dm_meta`, the vault document (base plus tail), `dm_file`, `dm_folder`,
    `dm_alias`. A vault document that fails to load is `corrupt`/`pathMap`.
 2. Op-log recovery, below, before anything else touches files.
-3. Resume a join whose `dm_join` rows are not all done.
-4. Spawn the scan; the state is `Scanning` until it ends, then `Ready`.
+3. The whole after-change step, once (point 3).
+4. Spawn the scan; the state is `Scanning` until it ends, then `Ready`. (Resuming a join
+   is P1-02d's.)
 
 The scan lists storage recursively. Paths with a dot segment are skipped (they get no
 id), except that `.trash/` is where this device's trashed files go.
@@ -261,7 +373,8 @@ id), except that `.trash/` is where this device's trashed files go.
 | A tracked file, other stat | Outside change (steps 1 to 7) |
 | An untracked file | New entry in a vault transaction shared by a batch of a few hundred files (one `rev` per batch, `base` 0, `by: user`), origin `Disk`; a note gets its genesis and document, an attachment or a non-UTF-8 note a `blob` |
 | An untracked folder | Folder entry |
-| A tracked file that is gone | Written as `trashed` (rule 3 of the note's outside-path section), unless the batch would trash more than 50 files and more than 20% of them: then nothing is written and a `Warning` (`massDeleteHeld`) is sent |
+| A tracked file that is gone | Confirmed with a fresh `stat`. A dirty note's file is written again. Otherwise written as `trashed` (rule 3 of the note's outside-path section), unless the scan would trash more than 50 files and more than 20% of the tracked ones: then the entries stay live with `dm_file.path` NULL, a `Warning` (`massDeleteHeld`) is sent, and the next scan decides again |
+| A tracked folder that is gone | Reported in the scan's result; its entries follow from the files |
 
 Matching vanished and new files by identity or content, and one folder rename for a moved
 folder, are P2-04's (E14, E15); here they are a delete plus a create.
@@ -288,6 +401,9 @@ The note's steps, with the op log:
    Unchanged(stat))`; then commit step 3 at once (new disk record, candidate as base,
    covered tail rows deleted, op-log row and candidate removed). On `Conflict`: drop the
    row and the candidate in one commit, merge the outside change, start again.
+4. The retry loop (point 6): if the outside change finds bytes that are not UTF-8, the
+   flush for that note is suspended (`dm_file.flags`) and nothing is written until the
+   file changes again; the note is then read-only like E22 (a).
 
 Step 3 is committed eagerly in this row, which makes the crash points of E25 exact;
 P1-15a may fold it into the next transaction, as storage.md allows.
@@ -297,12 +413,15 @@ P1-15a may fold it into the next transaction, as storage.md allows.
 As the note states, with these choices:
 
 - Step 4 calls `RemoteFetch::fetch(file_id)` only when the vault is attached and a fetch
-  hook is installed. No hook is installed outside tests in this row; the E26a tests
-  install one that returns the other device's updates.
+  hook is installed, with the lock released (point 2); the fetched updates are applied as
+  received, then the steps start again from step 1. No hook is installed outside tests in
+  this row; the E26a tests install one that returns the other device's updates.
 - The scratch merge checks that the base's text, encoded with the disk record's envelope,
   has the disk record's hash. If not, or the base cannot be read, the file's text is
-  written as a conflict copy next to the note with a `Warning` (`conflictCopy`), and the
-  document is left alone.
+  written as a conflict copy `stem (conflict YYYY-MM-DD).md` (UTC date) next to the note
+  with a `Warning` (`conflictCopy`), the disk record takes the file's new stat and hash in
+  the same transaction, and the document is left alone, so the next flush writes it over
+  the file. A copy name already holding the same bytes is reused, not made again.
 - Step 7 is one `StateStore::write`: the update as a tail row, the new or kept base, the
   emptied or kept tail, the new disk record. Listeners see the update after it. A failed
   commit reloads the note from state.
@@ -344,10 +463,8 @@ Local or remote, in this order, under the model lock:
    as a tail row of the keeper), carry the loser's disk record over to the keeper (the
    file is at the keeper's path already), send `FileIdReplaced`. The keeper is dirty and
    gets written.
-6. Attachments: a register whose hash is neither the disk record's hash nor has it in
-   `seen`, while the disk record's hash is this device's own write, makes this device
-   write its bytes as `stem (conflict YYYY-MM-DD).ext`, a new attachment; then the
-   winner's bytes come from `BlobSource` when it has them.
+6. Attachments: conflict copies are P1-02d's. In this row a register whose hash differs
+   from the disk record keeps the local file as it is.
 7. If repairs remain to be written, arm the repair task: sleep a random 0 to 2,000 ms from
    `Env`, take the lock, compute again, write what is still needed with `try_update` in
    one transaction (origin `"sync"`), including `state ["merged", keeper]`, `["live"]`
@@ -366,7 +483,8 @@ Desired paths come from the view, current paths from `dm_file` and `dm_folder`.
    then update the current paths of everything under it in memory.
 2. Files: move each whose local path differs (`Rename`). When the target is held by a
    tracked file that moves too, the chain is broken by moving one file to a hidden
-   `.rbs-move-<16 hex>` name in the same folder first; the op log covers a crash.
+   `.robsidian-move-<16 hex>` name in the same folder first; the op log covers a crash.
+   Moves use `overwrite: false`; a target held by an untracked file is point 10.
 3. Entries that left the view: a trashed note's file moves to `.trash/<name>` (` N` on a
    clash) and its `trash_path` is recorded; a deleted one is removed. Before either, the
    file's hash must match the disk record; if not, the outside change is merged first.
@@ -379,18 +497,10 @@ Desired paths come from the view, current paths from `dm_file` and `dm_folder`.
 
 ### Attaching
 
-- `attach_as_creator`: sets `attached`, clears every `first_text`. The test harness then
-  takes `export_shared()` (the vault document and every note document as full updates).
-- A joiner: scan, build `Provisional` (its notes' states, first texts, texts, file hashes;
-  `deleted` from its tombstones, with their last path and genesis), call `plan_join`, then
-  `apply_join`. The plan is stored as `dm_join` rows first, then applied in the note's
-  order (copies, the shared vault document with the copies' entries and the aliases, each
-  `NotePlan`, local files last), each step committed with its `done` mark. The model lock
-  is held throughout, so no local edit falls between steps. Re-keying a local note to a
-  shared id moves its `dm_doc`, `dm_tail` and `dm_file` rows and adds the alias.
-- The note's "its local `VaultId` is replaced by the shared one" is not done: core-api.md
-  keeps `VaultId` local and permanent, and the account-side id is P4-01's type. P4-02
-  settles the wording.
+P1-02b has only `attach_as_creator` (sets `attached`, clears every `first_text`), which the
+two-device harness uses: A attaches as creator, and B starts empty, attaches, and receives
+A's state through `apply_remote`. The joiner's plan and its application are P1-02d's.
+`VaultId` is never replaced (Q8).
 
 ## The op log
 
@@ -406,7 +516,7 @@ Recovery follows storage.md's tables, with P1-02a's row for a `Write` whose file
 neither hash: of the old base and the candidate, the one whose text has the smaller
 `grapheme_distance` to the file's text (a tie to the candidate) is the base, the file is
 merged against it as an outside change, and the result is written as a new op. A `Rename`
-whose target is a `.rbs-move-` name is finished to its final path from the view.
+whose target is a `.robsidian-move-` name is finished to its final path from the view.
 
 ## Tests
 
@@ -439,7 +549,7 @@ The file and outside-change tests that need no fault tool run on both backends:
 | E11 | `e11_twin_folders_merge` | `merged` folder, both files under `Projects/`, `f:b`'s parent register untouched; a later move of `f:b` stands |
 | E12 | `e12_folder_delete_while_creating_inside` | `Work/new.md` on both, `a.md` in each trash, `FolderCreated` (`Sync`) on A |
 | E13 | `e13_case_clash_only_on_case_insensitive_storage` | (a) both kept on a case-sensitive device; (b) a case-insensitive device repairs `foo 1.md`, the case-sensitive one follows the register |
-| E17 | `e17_old_id_reads_the_keeper` | `read_text`, `entry` on `f:db` answer for `f:da`; an alias does the same after a join |
+| E17 | `e17_old_id_reads_the_keeper` | `read_text`, `entry` on `f:db` answer for `f:da` (the alias half is P1-02d's) |
 
 ### Outside changes and writes: `vault/tests/outside.rs`
 
@@ -457,32 +567,19 @@ The file and outside-change tests that need no fault tool run on both backends:
 | E26 | `e26_restart_replays_base_and_tail` | `xyz\n` written after reopen; base moved, tail empty |
 | E26a | `e26a_a_fetch_makes_it_equal`, `e26a_b_fetch_holds_more`, `e26a_c_file_holds_more` | With the fetch hook: no edit; written `Milk\nEggs\nBread\n`; `insert(10, "Jam\n")` |
 
-### Attaching: `vault/tests/join.rs`
+### The advisor's further tests
 
-Each test calls `plan_join` and checks the plan, then applies it and checks both devices.
-`model/join.rs` also tests `plan_join` alone on the same inputs.
-
-| Example | Test | Checks |
-|---|---|---|
-| E27 | `e27_join_at_genesis_keeps_local` | R0, alias, `FileIdReplaced`, lineage kept, nothing to upload |
-| E28 | `e28_join_merges_both_edits` | R2 on the first text, `insert(17, "!")`, `Hello brave world!\n` |
-| E28a | `e28a_same_outside_change_kept_once` | R1, `Hello world\nTuesday\n` |
-| E28b | `e28b_common_change_and_different_edits` | R2, `insert(17, "!")`, `Tuesday` once |
-| E28c | `e28c_addition_taken_or_conflict_copied` | R2 `insert(20, "Call Ana\n")`; the `Wednesday` variant is R3 |
-| E29 | `e29_equal_texts_take_shared` | R1, new lineage, file bytes unchanged |
-| E30 | `e30_shared_holds_joiners_first_text` | R2 with the shared text as base, `insert(11, "- x\n")` |
-| E30a | `e30a_joiner_holds_shared_first_text` | R2 with the joiner's text as base, no operation, no copy |
-| E31 | `e31_no_base_makes_a_conflict_copy` | R3, `Plan (conflict 2026-12-02).md` holding `v1b` written first, one `conflictCopy` warning; a resumed join after the copy makes no second copy |
-| E32 | `e32_joiners_rename_is_written` | Matched by genesis, R0, the shared `name` register gets `["Ideas 2025.md", 2, 1, user]` |
-| E32a | `e32a_creators_rename_is_adopted` | B's file moves, the register is untouched |
-| E33 | `e33_provisional_delete_trashes_shared_at_genesis` | Shared note trashed; the edited variant keeps it and writes it on B |
-
-### Attachments: `vault/tests/attachments.rs`
-
-| Example | Test | Checks |
-|---|---|---|
-| E34 | `e34_losing_version_becomes_a_copy` | A writes `plot (conflict 2026-12-02).png` with `h1`, B does nothing; the `seen` variant makes no copy |
-| E35 | `e35_identical_attachments_merge` | `merged`; with different bytes, `img 1.png` |
+| Point | Test |
+|---|---|
+| 1 | `cancel_dropped_caller_finishes_the_flow` |
+| 5 | `first_text_on_local_edit`, `first_text_on_outside_change`, `first_text_on_write_file`, `first_text_on_received_update`, `first_text_on_twin_merge`, `first_text_on_recovery` |
+| 6 | `flush_suspended_when_file_turns_non_utf8`, `conflict_copy_updates_disk_record_once` |
+| 10 | `move_onto_an_untracked_file_imports_it` |
+| 11 | `crash_sweep_flush`, `crash_sweep_outside_merge`, `crash_sweep_rename`, `crash_sweep_trash`, `crash_sweep_folder_rename`, `crash_sweep_swap`, `crash_sweep_twin_merge` |
+| 13 | `restore_moves_the_trashed_file_back`, `delete_flushes_a_dirty_note_first` |
+| 14 | `out_of_order_note_updates_survive_a_restart`, `delete_without_the_document_is_retryable` |
+| 15 | `e05_a_side_writes_no_file_while_waiting`, `e05_late_loser_edit_reaches_the_keeper`, `merge_by_hunks_on_one_device`, `known_limit_7`, `note_turns_non_utf8`, `mass_delete_guard_holds`, `e21b_appended_crlf_line`, `migration_from_a_version_1_image` |
+| 17 | `failed_commit_sends_a_reload` |
 
 ### The genesis vector
 
@@ -497,18 +594,19 @@ Both read one fixture, `crates/core/tests/fixtures/genesis-v1.json` (`text`, `ge
 
 ### Pure tests
 
-`model::text`, `model::envelope`, `model::view` and `model::join` also test the "checked"
-values of the note directly (the operations of E18, E19 and E28 to E30a, the distances of
-E25, the repairs of E4, E10, E11 and E13), so a failure in a flow test points at the layer.
+`model::text`, `model::envelope` and `model::view` also test the "checked" values of the
+note directly (the operations of E18 and E19, the distances of E25, the repairs of E4,
+E10, E11 and E13), so a failure in a flow test points at the layer.
 
 ## Changes this row makes to other files
 
 | File | Change |
 |---|---|
 | `docs/design/core-api.md` | Applies the ten changes document-model.md asks for (still pending); adds the warning codes; `VaultConfig::from_sqlite`; adds `similar`, `sha2` and `unicode-segmentation` to the crate table |
-| `docs/design/storage.md` | Applies the four changes document-model.md asks for (the `Write` "Anything else" row is still the old one); `SCHEMA_VERSION` 2 and the migration list; the `StateStore` fault tool |
-| `docs/design/worker-protocol.md` | The dispatcher wiring moves to P1-05a (see above) |
-| `docs/design/document-model.md` | A "Changes made by P1-02b" section for anything the code shows differently |
+| `docs/design/storage.md` | Applies the four changes document-model.md asks for (the `Write` "Anything else" row is still the old one); `SCHEMA_VERSION` 2 and the migration list; the shared crash point and the `StateStore` fault tool; backends never touch `.robsidian-move-` names |
+| `docs/design/worker-protocol.md` | The dispatcher is wired by a separate row (see above) |
+| `docs/design/document-model.md` | Case rule 2 and the Operations paragraph follow storage.md's collision rule; `VaultId` is never replaced on join; conflict copies carry the UTC date; E27 to E35 and E17's alias half retagged P1-02d; a "Changes made by P1-02b" section |
+| `docs/plan/tasks-v1.md` | P1-02b's "Done when" narrowed, the P1-02d row added, P1-08a narrowed to link rewriting |
 | `crates/core/src/api/error.rs`, `apps/web/src/core/protocol.gen.ts` | New `ErrorCode`s, regenerated TypeScript |
 | `crates/core/src/storage/sqlite/` | Migration list; `StateStore::crash_after(n)` and `clear_faults()` under `test-util` |
 | `crates/core/Cargo.toml`, `Cargo.lock` | The five crates above |
@@ -520,7 +618,7 @@ New error codes, all in `Warning`s except `notEditable`:
 | Code | Kind | When |
 |---|---|---|
 | `collisionRenamed` | `conflict` | A clash repair renamed an entry |
-| `conflictCopy` | `conflict` | A join or a failed scratch merge wrote a conflict copy; one per join, listing every copy |
+| `conflictCopy` | `conflict` | A failed scratch merge (here) or a join (P1-02d) wrote a conflict copy; the `target` is the copy's path; a join sends one per join |
 | `resurrected` | `conflict` | An edit brought a deleted note back |
 | `massDeleteHeld` | `conflict` | A scan would have trashed too many files |
 | `notEditable` | `denied` | A note held as bytes; also the error of `read_text` and of a write to it |
@@ -532,23 +630,23 @@ attached vault's first download (P4-12, E6a) needs it.
 
 | What | Row |
 |---|---|
-| Sync transport, outbox, first download, `syncPending` (E6a), the real step-4 fetch, VaultId wording | P4-02, P4-08, P4-12 |
+| The join, aliases, attachment conflict copies and merges (E17's alias half, E27 to E35) | P1-02d |
+| Sync transport, outbox, first download, `syncPending` (E6a), the real step-4 fetch | P4-02, P4-08, P4-12 |
 | Attachment bytes between devices (`BlobSource`) | P4-09 |
 | Index rows in the colocated write (the call site is there, a no-op) | P1-04a |
 | Link rewrites, `rw` written, the journal, L3, `update_links: true` (E7a, E36 to E39) | P1-08a |
-| `DocSession`, `open_doc`, `Reset` delivery, lineage check, echo suppression, dispatcher wiring (E40, E41) | P1-05a |
-| Watching with 300 ms coalescing, moves matched by identity or content, folder-move detection, the mass-delete guard's tests, device-local substitute names (E14 to E16) | P2-04 |
+| `DocSession`, `open_doc`, `Reset` delivery, lineage check, echo suppression (E40, E41) | P1-05a |
+| Dispatcher wiring of `openVault` and the read and write requests | A separate row |
+| Watching with 300 ms coalescing, moves matched by identity or content, folder-move detection, tuning the mass-delete thresholds, device-local substitute names (E14 to E16) | P2-04 |
 | Batched tail commits, step 3 folded lazily, kill tests in the browser | P1-15a |
 | Lazy documents (the note allows skipping them), document cache eviction, state-vector growth | P1-16b |
 | A public restore method | Whichever row adds the trash view (P1-08b) |
 
 ## Risks
 
-1. **Size.** About 40 examples, most with two devices, plus files following the view.
-   The harness and the pure layer come first, so each flow lands on tested parts. If the
-   diff grows past what one review can hold, the natural split is the join and
-   attachments (E27 to E35) into a second pull request; that would change the plan row,
-   so it is the advisor's or the owner's call, not this session's.
+1. **Size.** About 30 examples, most with two devices, plus files following the view and
+   the crash sweeps. The harness and the pure layer come first, so each flow lands on
+   tested parts. The join and attachments moved to P1-02d (the split above).
 2. **Files following the view** is new logic with many edges (swaps, nested folder moves,
    case-only renames on insensitive storage, trash clashes, a target held by an untracked
    file). The order (folders shallowest first, then files, temporary names for chains)
@@ -562,40 +660,22 @@ attached vault's first download (P4-12, E6a) needs it.
    `similar` must never get a deadline.
 5. **The model lock across awaits** serializes the vault: an outside merge waits for a
    slow write. Correct first; P1-16b measures.
-6. **Spec tensions found while planning**, listed under Questions: the collision rule,
-   `VaultId` on join, the colocated path for renames, and the scan's handling of vanished
-   files.
+6. **Spec tensions found while planning** are settled (Questions below).
 7. **Number encoding in registers.** `rev`, `base`, sizes and genesis ids are `f64` in
    `Any`; all stay below 2^53, and a decoded value that is not a whole number below
    2^53 makes the entry undecodable rather than rounded.
 
-## Questions for the advisor
+## Questions for the advisor (answered)
 
-Each has the choice this plan makes and the alternative.
-
-1. **Rename, delete and folder methods.** core-api.md leaves `rename` to P1-08a and
-   `delete` to P1-08b, but E2, E3, E6, E8 to E12 test exactly these operations. This plan
-   wires them in `Vault` now, with `update_links: true` refused until P1-08a. The
-   alternative is to keep the public methods stubbed and test through `pub(crate)` model
-   operations only.
-2. **Dispatcher.** Not wired here (no `openVault` yet); P1-05a wires it. Alternative: wire
-   `openVault` for `StorageSpec::Memory` plus this row's read and write requests now.
-3. **Collisions by key.** storage.md (decision 8, owner question 1) refuses a create or
-   rename onto a key held by a sibling on every backend (`invalid`/`nameCollision`);
-   document-model.md (Case rule 2) refuses only on storage that ignores case and warns
-   elsewhere. This plan follows storage.md: an exact clash is `alreadyExists`, a key-only
-   clash `invalid`/`nameCollision`, everywhere. E13's imports are unaffected.
-4. **Vanished files in the scan.** This plan writes them as `trashed` behind the
-   mass-delete guard, and leaves identity and content matching to P2-04. Alternative:
-   leave all of "Changes to paths made outside the app" to P2-04 and write the file back
-   from the document meanwhile, which never loses data but undoes a user's delete.
-5. **Colocated path.** Only note and attachment writes use `write_in`; renames and
-   removals use the op log even on the web, so one tested path serves every backend.
-   Alternative: add `rename_in` and friends to `SqliteStorage`.
-6. **Warning codes and kinds** as in the table above.
-7. **Conflict-copy dates** use the UTC date of `Env::now`; the core has no time zone.
-   A local date would need a host-provided offset in `Env`.
-8. **`VaultId` on join.** document-model.md says the joiner's local `VaultId` is replaced
-   by the shared one; core-api.md keeps `VaultId` local and permanent and gives the
-   account side its own id (P4-01). This plan leaves `VaultId` alone and asks P4-02 to fix
-   the note's wording.
+1. Rename, delete and folder methods are wired in `Vault` now; `update_links: true` stays
+   `unsupported`; restore is crate-internal.
+2. The dispatcher is not wired; a separate row wires `openVault` and the requests.
+3. Collisions follow storage.md on every backend: an exact clash is `alreadyExists`, a
+   key-only clash `invalid`/`nameCollision`, the entry itself excluded, for create, rename
+   and restore. document-model.md is fixed to match.
+4. Vanished files: trashed behind the guard, with the conditions under "Answers" above.
+5. Only note and attachment writes use `write_in`; moves and removals use the op log on
+   every backend.
+6. The codes and kinds above are accepted.
+7. UTC dates.
+8. `VaultId` is never replaced; document-model.md is fixed to match.
