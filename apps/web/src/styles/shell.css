@@ -28,7 +28,6 @@ input {
 .muted {
   color: var(--text-muted);
 }
-
 .shell {
   display: flex;
   flex-direction: column;
@@ -62,7 +61,6 @@ input {
   min-width: 0;
   display: flex;
 }
-
 .icon-btn {
   display: inline-grid;
   place-items: center;
@@ -83,7 +81,6 @@ input {
   background: var(--accent-soft);
   color: var(--accent);
 }
-
 .ribbon {
   display: flex;
   flex-direction: column;
@@ -138,7 +135,6 @@ input {
 .file-item:hover {
   background: var(--bg-hover);
 }
-
 .resizer {
   flex: none;
   background: var(--border);
@@ -169,7 +165,6 @@ input {
   background: var(--accent);
   outline: none;
 }
-
 .split {
   display: flex;
   flex: 1;
@@ -187,7 +182,6 @@ input {
   min-width: 0;
   min-height: 0;
 }
-
 .pane {
   display: flex;
   flex-direction: column;
@@ -277,7 +271,6 @@ input {
   flex: 1;
   min-height: 0;
 }
-
 .settings {
   min-width: min(360px, calc(100vw - 32px));
   padding: 20px;
@@ -316,7 +309,6 @@ input {
   border-radius: 6px;
   cursor: pointer;
 }
-
 /* Paste a note */
 .btn {
   padding: 4px 10px;
@@ -498,7 +490,6 @@ input {
 .meta-error {
   color: #d1453b;
 }
-}
 .tab-dirty {
   color: var(--accent);
 }
@@ -506,7 +497,6 @@ input {
   outline: 2px dashed var(--accent);
   outline-offset: -4px;
 }
-
 /* Bookmarks, favourites and projects */
 .file-row {
   display: flex;
@@ -661,14 +651,6 @@ input {
   margin: 0 0 4px;
   padding: 0 8px;
 }
-.tab-dirty {
-  color: var(--accent);
-}
-.drop-active .main {
-  outline: 2px dashed var(--accent);
-  outline-offset: -4px;
-}
-
 /* File tree */
 .filetree {
   position: relative;
@@ -829,5 +811,4 @@ input {
 }
 .btn-danger {
   color: #d1453b;
-}
 }
