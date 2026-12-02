@@ -831,3 +831,47 @@ fn import_overflow_sends_lagged() {
     );
     assert_eq!(d.view().len(), n + 1);
 }
+
+// Persistence rule 3.
+
+fn tail_rows(d: &Device, doc: &str) -> i64 {
+    let doc = doc.to_owned();
+    d.run(d.state.read(move |conn| -> crate::error::Result<i64> {
+        Ok(
+            conn.query_row("SELECT COUNT(*) FROM dm_tail WHERE doc = ?1", [&doc], |r| {
+                r.get(0)
+            })?,
+        )
+    }))
+    .unwrap()
+}
+
+#[test]
+fn tail_compacts_past_500_rows() {
+    let env = env(121);
+    let mut d = Device::new(&env, Backend::Memory);
+    let id = note(&d, "a.md", "start\n");
+    let mut want = String::from("start\n");
+    for i in 0..510 {
+        let s = format!("{i} ");
+        d.append(id, &s);
+        want.push_str(&s);
+    }
+    // Compacted once at row 501 into one row; nine more since.
+    assert_eq!(tail_rows(&d, &id.to_string()), 10);
+    // The vault document's tail folds into its base.
+    for i in 0..505 {
+        d.create(&format!("n{i:03}.md"), "");
+    }
+    assert!(tail_rows(&d, "vault") < 10);
+    d.restart();
+    assert_eq!(d.text(id), want);
+    assert_eq!(d.view().len(), 506);
+    d.settle();
+    assert_eq!(
+        String::from_utf8(d.bytes("a.md").unwrap()).unwrap(),
+        want,
+        "the flush after compaction"
+    );
+    assert_eq!(tail_rows(&d, &id.to_string()), 0);
+}

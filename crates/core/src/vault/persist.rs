@@ -455,7 +455,72 @@ pub(crate) fn run(tx: &Transaction<'_>, rows: Vec<Row>) -> Result<Done> {
             }
         }
     }
+    let mut compacted: Vec<DocKey> = Vec::new();
+    for (doc, _) in &done.tail {
+        if !compacted.contains(doc) {
+            compacted.push(*doc);
+            compact(tx, *doc)?;
+        }
+    }
     Ok(done)
+}
+
+/// A document's tail is compacted once it passes this many rows...
+const COMPACT_ROWS: i64 = 500;
+/// ...or this many bytes.
+const COMPACT_BYTES: i64 = 1 << 20;
+
+/// Compacts `doc`'s tail when it has grown past [`COMPACT_ROWS`] or [`COMPACT_BYTES`]
+/// (rule 3): a note's rows are merged into one row that keeps the last `seq` they covered,
+/// so its merge base and `tail_last` stay right; the vault document's tail is folded into
+/// its base, since it has no merge base. Skipped while the note has a candidate, so
+/// `cand_upto` never points into a merged row.
+fn compact(tx: &Transaction<'_>, doc: DocKey) -> Result<()> {
+    let key = doc.key();
+    let (rows, bytes, candidate): (i64, i64, bool) = tx.query_row(
+        "SELECT COUNT(*), COALESCE(SUM(LENGTH(data)), 0),
+                (SELECT candidate IS NOT NULL FROM dm_doc WHERE doc = ?1)
+         FROM dm_tail WHERE doc = ?1",
+        [&key],
+        |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get::<_, Option<bool>>(2)?.unwrap_or(false),
+            ))
+        },
+    )?;
+    if candidate || rows < 2 || (rows <= COMPACT_ROWS && bytes <= COMPACT_BYTES) {
+        return Ok(());
+    }
+    let tail: Vec<(i64, Vec<u8>)> = tx
+        .prepare("SELECT seq, data FROM dm_tail WHERE doc = ?1 ORDER BY seq")?
+        .query_map([&key], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    let Some(last) = tail.last().map(|(seq, _)| *seq) else {
+        return Ok(());
+    };
+    let updates = tail.iter().map(|(_, data)| data.as_slice());
+    tx.execute("DELETE FROM dm_tail WHERE doc = ?1", [&key])?;
+    if doc == DocKey::Vault {
+        let base: Vec<u8> =
+            tx.query_row("SELECT base FROM dm_doc WHERE doc = ?1", [&key], |r| {
+                r.get(0)
+            })?;
+        let merged = yrs::merge_updates_v1(core::iter::once(base.as_slice()).chain(updates))
+            .map_err(crate::model::client::corrupt)?;
+        tx.execute(
+            "UPDATE dm_doc SET base = ?2 WHERE doc = ?1",
+            params![key, merged],
+        )?;
+    } else {
+        let merged = yrs::merge_updates_v1(updates).map_err(crate::model::client::corrupt)?;
+        tx.execute(
+            "INSERT INTO dm_tail (seq, doc, data) VALUES (?1, ?2, ?3)",
+            params![last, key, merged],
+        )?;
+    }
+    Ok(())
 }
 
 /// A stored document: its row and its tail.
