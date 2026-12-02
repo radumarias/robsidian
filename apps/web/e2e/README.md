@@ -39,3 +39,10 @@ artifact. Whether the job passes can only be seen once the branch is pushed.
   missing underline. If the CI runner's rendering still differs, download the `e2e-failures`
   artifact, check the diffs, and regenerate the baselines with `pnpm --filter web e2e:snapshots:update`
   on the runner's rendering (or raise `MAX_DIFF_RATIO` with the reason written next to it).
+
+## Performance on a 5,000-note vault
+
+`perf-5000.mjs` (P1-16b, [docs/design/performance.md](../../../docs/design/performance.md)) is
+not part of `pnpm e2e`: filling the vault takes minutes. Run it with `pnpm --filter web perf`.
+It fails only on a clear regression (limits several times today's numbers), and prints every
+measurement; `PERF_PROFILE=/some/dir` keeps the filled browser profile for the next run.

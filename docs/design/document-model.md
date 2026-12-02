@@ -1620,8 +1620,9 @@ Considered and not used: `imara-diff` 0.2.0 (faster, lines only), `dissimilar` 1
 
 1. **State vector growth.** A fresh client id per load, and per editor session that types,
    adds about 10 bytes to each note's state vector, forever. Storing client ids is ruled
-   out ([Client ids](#client-ids), rule 3). P1-16b measures the growth before anything
-   else is tried.
+   out ([Client ids](#client-ids), rule 3). P1-16b measured it: about 9 bytes a client;
+   after 2,000 sessions a note's state vector is 19.7 KB and `open_doc` takes 2.4 ms
+   ([performance.md](performance.md)). Nothing is changed before sync adds clients.
 2. **Conflict copy names** (`(conflict YYYY-MM-DD)`) and clash suffixes (` 1`) are not
    localized and may clash with real names; the suffix search handles the clash, not the
    meaning.

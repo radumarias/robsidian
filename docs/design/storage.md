@@ -1125,6 +1125,8 @@ old or new bytes.
 On the reference laptop, p95, for a 5,000-note vault. P1-16b measures them; P5-09b
 again across platforms. Web numbers are Chromium's until the P0-S1 gap is closed, and
 the web write budget is provisional until P1-16b measures it.
+P1-16b's measurements, the misses and their owners are in
+[performance.md](performance.md).
 
 | Measure | Web | Native | Basis |
 |---|---|---|---|

@@ -127,13 +127,21 @@ if (!process.env.E2E_URL) {
 /** Keeps the core worker reachable and marks, in the page's clock, when the vault reports its states. */
 const instrument = () => {
   window.__perf = { marks: {}, keys: [], requests: new Map(), done: [] };
-  // Folders to show expanded, asked for by the script before a reload (`expandOnNextLoad`).
+  // The shell state the script asks for before a load (`perf-shell`): folders to expand, and
+  // whether to start without tabs and with the default sidebars.
   // Written here, before the app reads it: the page being left writes its own state as it goes.
-  const want = localStorage.getItem("perf-expand");
+  const want = localStorage.getItem("perf-shell");
   if (want !== null) {
-    localStorage.removeItem("perf-expand");
+    localStorage.removeItem("perf-shell");
+    const { expanded, fresh } = JSON.parse(want);
     const raw = JSON.parse(localStorage.getItem("robsidian.shell.v1") ?? "{}");
-    localStorage.setItem("robsidian.shell.v1", JSON.stringify({ ...raw, v: 1, expandedFolders: JSON.parse(want) }));
+    const next = { ...raw, v: 1, expandedFolders: expanded };
+    // A fresh start: no tabs, the Files panel showing, the right sidebar closed.
+    if (fresh) {
+      delete next.layout;
+      delete next.sidebars;
+    }
+    localStorage.setItem("robsidian.shell.v1", JSON.stringify(next));
   }
   const Original = window.Worker;
   window.Worker = class extends Original {
@@ -240,7 +248,6 @@ async function timed(page, action, predicate, arg, timeout = 60_000) {
   await action();
   const handle = await page.waitForFunction(
     ({ src, arg }) => {
-      // eslint-disable-next-line no-new-func
       const ok = new Function("arg", `return (${src})(arg)`)(arg);
       return ok ? performance.now() : false;
     },
@@ -290,7 +297,7 @@ try {
   // A profile kept from an earlier run may have folders expanded: start collapsed.
   const reset = await ctx.newPage();
   await reset.goto(new URL("?vault=sample", url).href);
-  await reset.evaluate(() => localStorage.setItem("perf-expand", "[]"));
+  await reset.evaluate(() => localStorage.setItem("perf-shell", JSON.stringify({ expanded: [], fresh: true })));
   await reset.close();
 
   // ---- Open it again, PERF_OPENS times ----
@@ -354,7 +361,7 @@ try {
   const rowCount = () => page.evaluate(() => document.querySelectorAll('[role="tree"][aria-label="Files"] [role="treeitem"]').length);
   /** Reload the app with `paths` expanded. */
   const reloadExpanded = async (paths) => {
-    await page.evaluate((paths) => localStorage.setItem("perf-expand", JSON.stringify(paths)), paths);
+    await page.evaluate((expanded) => localStorage.setItem("perf-shell", JSON.stringify({ expanded, fresh: false })), paths);
     await page.reload();
   };
   // One folder: a click to the rows on screen.
@@ -367,16 +374,19 @@ try {
     ),
   );
   await reloadExpanded(folders);
+  // The first folder's files on screen (a long tree renders only the rows near the view).
   const all = await page.waitForFunction(
-    (n) => document.querySelector('[role="treeitem"][data-path="Long.md"]') !== null && document.querySelectorAll('[role="treeitem"][aria-expanded="true"]').length >= n && performance.now(),
-    folders.length,
+    () => document.querySelector('[role="treeitem"][data-path="Attachments/image-0.png"]') !== null && performance.now(),
+    null,
     { polling: "raf", timeout: 120_000 },
   );
   results.treeAllExpanded = { rowsInDom: await rowCount(), firstRowsMs: ms(await all.jsonValue()) };
   // Wait for Ready again before the rest.
   await page.waitForFunction(() => window.__perf.marks["state:ready"] !== undefined, null, { timeout: 180_000 }).catch(() => {});
   const scroll = await page.evaluate(async () => {
-    const tree = document.querySelector('[role="tree"][aria-label="Files"]');
+    // The tree scrolls inside the sidebar: its nearest scrolling ancestor.
+    let tree = document.querySelector('[role="tree"][aria-label="Files"]');
+    while (tree && !(tree.scrollHeight > tree.clientHeight && /auto|scroll/.test(getComputedStyle(tree).overflowY))) tree = tree.parentElement;
     const frames = [];
     const steps = Math.min(400, Math.ceil(tree.scrollHeight / 120));
     for (let i = 0; i < steps; i++) {
@@ -396,8 +406,8 @@ try {
   results.treeCollapseOneMs = ms(
     await timed(
       page,
-      () => page.evaluate(() => document.querySelector('[role="treeitem"][data-path="Folder 0"]')?.click()),
-      () => document.querySelector('[role="treeitem"][data-path="Folder 0/Note 0.md"]') === null,
+      () => page.evaluate(() => document.querySelector('[role="treeitem"][data-path="Attachments"]')?.click()),
+      () => document.querySelector('[role="treeitem"][data-path="Attachments/image-0.png"]') === null,
     ),
   );
   console.log(`perf: tree ${JSON.stringify({ one: results.treeExpandOneMs, all: results.treeAllExpanded, scroll: results.treeScroll, collapse: results.treeCollapseOneMs })}`);
@@ -485,6 +495,8 @@ try {
     await page.locator('[role="toolbar"][aria-label="Right sidebar panels"]').getByRole("button", { name, exact: true }).click();
     await page.getByRole("heading", { name, exact: true, level: 2 }).waitFor();
   };
+  await page.keyboard.press("Escape");
+  await page.locator('[role="toolbar"][aria-label="Left sidebar panels"]').getByRole("button", { name: "Files", exact: true }).click();
   await page.locator('[role="treeitem"][data-path="Long.md"]').click();
   await page.waitForFunction(synced, "Long.md");
   await showPanel("Backlinks");
@@ -510,7 +522,7 @@ try {
       fresh,
     ),
   );
-  console.log(`perf: outline shows a typed heading ${results.outlineMs} ms after typing (500 ms debounce included)`);
+  console.log(`perf: outline shows a typed heading ${results.outlineMs} ms after the first key typed`);
 
   // ---- Rename with link rewriting ----
   await page.waitForFunction(synced, "Hub.md");

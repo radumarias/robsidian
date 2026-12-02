@@ -255,7 +255,7 @@ impl SqliteVault {
         self.state.close()
     }
 
-    /// The database's size in bytes, free pages included (feature `test-util`): the
+    /// The database's size in bytes, without its free pages (feature `test-util`): the
     /// storage budget "database size against the bytes of all files" (performance.md).
     ///
     /// # Errors
@@ -268,7 +268,8 @@ impl SqliteVault {
             .db
             .read(|c| {
                 c.query_row(
-                    "SELECT page_count * page_size FROM pragma_page_count(), pragma_page_size()",
+                    "SELECT (page_count - freelist_count) * page_size
+                     FROM pragma_page_count(), pragma_freelist_count(), pragma_page_size()",
                     [],
                     |r| r.get(0),
                 )

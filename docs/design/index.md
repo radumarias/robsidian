@@ -257,6 +257,8 @@ laptop and on phones. Each budget leaves about 1.5 to 2 times the measured value
 The native build went from 0.94–1.0 s to 1.2–1.3 s when P1-03's rules replaced the
 first stand-in resolver (`LinkIndex` is built over the candidates for each link); that
 leaves less than the usual margin natively, still under the budget.
+P1-16b measured them again with the app around them: all met
+([performance.md](performance.md)).
 
 | Measure, 5,000-note synthetic vault (13 MB of text) | Web budget | Web measured | Native budget | Native measured |
 |---|---|---|---|---|
