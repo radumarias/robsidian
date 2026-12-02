@@ -88,7 +88,8 @@ robsidian-sync-worker  does not depend on these types (see "What never crosses")
 | `env` | `Env`, `MaybeSend`, `MaybeSync`, `BoxFuture`, `BoxStream`, `TokioEnv` (feature) |
 | `error` | `Error`, `Result`, the mapping to `CoreError` |
 | `markdown` | `parse_note`, the metadata types (P0-04) |
-| `index`, `agent`, `sync` | Later rows |
+| `index` | The in-memory index: schema, `Index::apply`, link resolution (P1-04a, [index.md](index.md)); queries are P1-04b's |
+| `agent`, `sync` | Later rows |
 
 `api` types are also the domain types where possible (`FileId`, `VaultPath`). There is
 no second set of transfer types to keep in step.
@@ -741,6 +742,7 @@ pub enum Event {
     /// Content changed. Metadata and index rows may now differ. Coalesced.
     FileChanged { id: FileId, origin: Origin },
     FileIdReplaced { old: FileId, new: FileId },
+    /// The files whose index rows changed and those whose backlinks changed (P1-04a).
     /// At most 256 ids. Above that, `ids` is empty and `all` is true: refetch everything.
     IndexUpdated { ids: Vec<FileId>, all: bool },
     /// A background failure no request is waiting for.
