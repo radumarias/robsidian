@@ -225,12 +225,14 @@ async fn write_logged(
             .await?;
             Ok(Written::Done)
         }
-        Err(e)
-            if matches!(
-                e.kind,
-                StorageErrorKind::Conflict | StorageErrorKind::AlreadyExists
-            ) =>
-        {
+        // The write did not happen (storage replaces a file atomically, or reports an
+        // error): the row and the candidate end, as every other file operation's row
+        // does. Left open, a later recovery would judge the file by this write's hashes
+        // and candidate after the file or the record had moved on: a file changed outside
+        // meanwhile matches neither hash, and the candidate it was never written from
+        // can become the base and lose the in-app edits. A crash never gets here, since
+        // the commit fails with it; its row stays for recovery.
+        Err(e) => {
             m.commit(vec![
                 Row::OpEnd(seq),
                 Row::SetCandidate {
@@ -239,13 +241,12 @@ async fn write_logged(
                 },
             ])
             .await?;
-            Ok(if e.kind == StorageErrorKind::Conflict {
-                Written::Conflict
-            } else {
-                Written::Exists
-            })
+            match e.kind {
+                StorageErrorKind::Conflict => Ok(Written::Conflict),
+                StorageErrorKind::AlreadyExists => Ok(Written::Exists),
+                _ => Err(e.into()),
+            }
         }
-        Err(e) => Err(e.into()),
     }
 }
 

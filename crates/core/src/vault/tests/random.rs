@@ -2496,6 +2496,41 @@ fn crash_sweep_folder_move_under_its_own_path() {
     );
 }
 
+/// I3: a flush whose write failed (a storage error, not a crash) left its op-log row, with
+/// the candidate it wrote from, although the file still held the old bytes. Recovered
+/// later, after the file had changed outside the app, the row matched neither hash; the
+/// candidate was nearer the file than the base, so it became the base, and the merge then
+/// took the in-app edit for one the file had deleted: `b` was lost. A storage error now
+/// ends the row (the write did not happen), as every other file operation's does; a crash
+/// still leaves it, since the commit fails with it.
+#[test]
+fn failed_write_ends_its_row() {
+    let env = env(0x02CB);
+    let mut d = Device::new(&env, Backend::Memory);
+    let id = d.create("x.md", "a\n");
+    d.settle();
+    d.memory.as_ref().unwrap().fail_next(
+        crate::storage::OpKind::Write,
+        crate::storage::StorageErrorKind::Io,
+    );
+    d.append(id, "b\n");
+    // One try of the flush, which fails; the next is seconds away.
+    for step in [0, 600] {
+        env.advance(Duration::from_millis(step));
+        for _ in 0..50 {
+            env.run_pending();
+        }
+    }
+    assert_eq!(d.file("x.md").as_deref(), Some("a\n"));
+    assert_eq!(d.op_rows(), 0);
+    d.write_outside("x.md", b"a\nc\n");
+    d.restart();
+    let text = d.text(id);
+    assert!(text.contains("b\n") && text.contains("c\n"), "{text:?}");
+    assert_eq!(d.file("x.md"), Some(text));
+    assert_eq!(d.op_rows(), 0);
+}
+
 /// A merge loser waiting for its keeper's document keeps its file at the path it was made
 /// at (E5), standing for the keeper. Its keeper renamed meanwhile and a new note at that
 /// path: the new note's file could never be written there, and the flush tried again
