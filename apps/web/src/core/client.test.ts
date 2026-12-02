@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { CoreClient, CoreRequestError, normalizeError, type WorkerLike } from "./client.ts";
-import { PROTOCOL_VERSION, type ClientMessage, type CoreError, type NoteMetadata, type ServerMessage } from "./protocol.gen.ts";
+import { PROTOCOL_VERSION, type ClientMessage, type CoreError, type FileId, type NoteMetadata, type ServerMessage } from "./protocol.gen.ts";
 
 class MockWorker implements WorkerLike {
   sent: ClientMessage[] = [];
@@ -76,6 +76,32 @@ describe("CoreClient", () => {
     const reply = await p;
     expect(reply.type).toBe("noteMetadata");
     expect(reply.value).toBe(meta);
+  });
+
+  it("sends the index queries and returns the reply's value", async () => {
+    const { worker, client } = started();
+    const id = "0b9f6a2e-6f1c-4d0e-9a51-2c7f3e8b1d44" as FileId;
+    const ask = async <T>(call: Promise<T>, request: object, reply: { type: string; value: unknown }): Promise<T> => {
+      await tick();
+      const sent = worker.sent.filter((m) => m.type === "request").at(-1) as { id: number; request: object };
+      expect(sent.request).toEqual(request);
+      worker.emit({ type: "reply", id: sent.id, outcome: { status: "ok", value: reply } } as ServerMessage);
+      return call;
+    };
+    const tag = { name: "a/b", count: 2, notes: 1 };
+    await expect(ask(client.tags(), { type: "tags" }, { type: "tagCounts", value: [tag] })).resolves.toEqual([tag]);
+    await expect(ask(client.backlinks(id), { type: "backlinks", id }, { type: "linkRefs", value: [] })).resolves.toEqual([]);
+    await expect(ask(client.outgoingLinks(id), { type: "outgoingLinks", id }, { type: "linkRefs", value: [] })).resolves.toEqual([]);
+    await expect(ask(client.unresolvedLinks(), { type: "unresolvedLinks", id: null }, { type: "linkRefs", value: [] })).resolves.toEqual([]);
+    await expect(ask(client.unlinkedMentions(id), { type: "unlinkedMentions", id }, { type: "mentions", value: [] })).resolves.toEqual([]);
+    await expect(ask(client.filesWithTag("#a"), { type: "filesWithTag", tag: "#a" }, { type: "fileRefs", value: [] })).resolves.toEqual([]);
+    await expect(ask(client.aliases(id), { type: "aliases", id }, { type: "aliasRefs", value: [] })).resolves.toEqual([]);
+    await expect(ask(client.outline(id), { type: "outline", id }, { type: "headings", value: [] })).resolves.toEqual([]);
+    await expect(ask(client.tasks(), { type: "tasks", id: null }, { type: "taskRefs", value: [] })).resolves.toEqual([]);
+    await expect(ask(client.search("grace"), { type: "search", query: "grace", limit: 50 }, { type: "searchHits", value: [] })).resolves.toEqual([]);
+    const target = { path: "Note", heading: null, block: null };
+    await expect(ask(client.resolveLinks(id, [target]), { type: "resolveLinks", from: id, targets: [target] }, { type: "resolvedTargets", value: [] })).resolves.toEqual([]);
+    await expect(ask(client.suggestLinks(id, "Pl"), { type: "suggestLinks", from: id, query: "Pl", limit: 50 }, { type: "linkSuggestions", value: [] })).resolves.toEqual([]);
   });
 
   it("rejects an error outcome with a CoreRequestError", async () => {

@@ -121,7 +121,8 @@ impl Vaults {
         })
     }
 
-    /// The tree, content, file and folder requests, on the open vault.
+    /// The tree, content, file, folder and index requests, on the open vault.
+    #[allow(clippy::too_many_lines, reason = "one arm per request")]
     async fn on_vault(vault: Vault, request: Request) -> Result<Reply> {
         use Request as R;
         Ok(match request {
@@ -195,6 +196,42 @@ impl Vaults {
                     value: Box::new(meta),
                 }
             }
+            R::Backlinks { id } => Reply::LinkRefs {
+                value: vault.backlinks(id).await?,
+            },
+            R::OutgoingLinks { id } => Reply::LinkRefs {
+                value: vault.outgoing_links(id).await?,
+            },
+            R::UnresolvedLinks { id } => Reply::LinkRefs {
+                value: vault.unresolved_links(id).await?,
+            },
+            R::UnlinkedMentions { id } => Reply::Mentions {
+                value: vault.unlinked_mentions(id).await?,
+            },
+            R::Tags => Reply::TagCounts {
+                value: vault.tags().await?,
+            },
+            R::FilesWithTag { tag } => Reply::FileRefs {
+                value: vault.files_with_tag(tag).await?,
+            },
+            R::Aliases { id } => Reply::AliasRefs {
+                value: vault.aliases(id).await?,
+            },
+            R::Outline { id } => Reply::Headings {
+                value: vault.outline(id).await?,
+            },
+            R::Tasks { id } => Reply::TaskRefs {
+                value: vault.tasks(id).await?,
+            },
+            R::Search { query, limit } => Reply::SearchHits {
+                value: vault.search(query, limit).await?,
+            },
+            R::ResolveLinks { from, targets } => Reply::ResolvedTargets {
+                value: vault.resolve_targets(from, &targets).await?,
+            },
+            R::SuggestLinks { from, query, limit } => Reply::LinkSuggestions {
+                value: vault.suggest_links(from, &query, limit).await?,
+            },
             // Document sessions (P1-05a), ranged reads and uploads (P1-15b), and anything
             // a later row adds.
             _ => return Err(Error::not_yet()),

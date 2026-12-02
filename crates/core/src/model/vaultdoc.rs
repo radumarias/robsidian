@@ -64,6 +64,69 @@ impl<T> Reg<T> {
     }
 }
 
+/// A register's `rw` (P1-08a): for each note whose links a rename or move rewrote, the
+/// core's client id in that note's document and the clock range `from..to` its rewrite
+/// used.
+pub(crate) type Rewrites = BTreeMap<FileId, (u64, u64, u64)>;
+
+/// `rw` as stored: a map from each note's `FileId` to `[client, from, to]`.
+pub(crate) fn rewrites_any(rw: &Rewrites) -> Any {
+    let map: std::collections::HashMap<String, Any> = rw
+        .iter()
+        .map(|(id, (client, from, to))| {
+            (
+                id.to_string(),
+                Any::Array(vec![num(*client), num(*from), num(*to)].into()),
+            )
+        })
+        .collect();
+    Any::Map(Arc::new(map))
+}
+
+/// The rewrites a stored `rw` lists; entries that do not decode are left out.
+pub(crate) fn rewrites_of(any: &Any) -> Rewrites {
+    let Any::Map(map) = any else {
+        return Rewrites::new();
+    };
+    map.iter()
+        .filter_map(|(id, range)| {
+            let Any::Array(items) = range else {
+                return None;
+            };
+            Some((
+                FileId::parse(id).ok()?,
+                (
+                    as_u64(items.first()?)?,
+                    as_u64(items.get(1)?)?,
+                    as_u64(items.get(2)?)?,
+                ),
+            ))
+        })
+        .collect()
+}
+
+impl Snapshot {
+    /// Every clock range the `rw` of any register lists, by note and client: what a link
+    /// rewrite wrote into a note, which does not bring a deleted note back (E7a).
+    pub(crate) fn rewrites(&self) -> BTreeMap<FileId, Vec<(u64, u64, u64)>> {
+        let files = self
+            .files
+            .values()
+            .flat_map(|r| [r.name.rw.as_ref(), r.parent.rw.as_ref()]);
+        let folders = self
+            .folders
+            .values()
+            .flat_map(|r| [r.name.rw.as_ref(), r.parent.rw.as_ref()]);
+        let mut out: BTreeMap<FileId, Vec<(u64, u64, u64)>> = BTreeMap::new();
+        for rw in files.chain(folders).flatten() {
+            for (id, range) in rewrites_of(rw) {
+                out.entry(id).or_default().push(range);
+            }
+        }
+        out
+    }
+}
+
 /// A `parent` register's value: the root (`""`) or a folder.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
 pub(crate) enum Parent {

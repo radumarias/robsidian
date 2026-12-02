@@ -144,6 +144,18 @@ change fail with `interrupted`/`leaderChanged` (see [Leader change](#leader-chan
 | `deleteFolder` | `path`, `mode` | `unit` | write | | `Vault::delete_folder` |
 | `metadata` | `id` | `noteMetadata` | read | yes | `Vault::metadata` (not in the skeleton yet) |
 | `parseMarkdown` | `text` | `noteMetadata` | local | | `markdown::parse_note`; works now |
+| `backlinks` | `id` | `linkRefs` | read | | `Vault::backlinks` |
+| `outgoingLinks` | `id` | `linkRefs` | read | | `Vault::outgoing_links` |
+| `unresolvedLinks` | `id` (or `null`) | `linkRefs` | read | | `Vault::unresolved_links` |
+| `unlinkedMentions` | `id` | `mentions` | read | | `Vault::unlinked_mentions` |
+| `tags` | | `tagCounts` | read | | `Vault::tags` |
+| `filesWithTag` | `tag` | `fileRefs` | read | | `Vault::files_with_tag` |
+| `aliases` | `id` (or `null`) | `aliasRefs` | read | | `Vault::aliases` |
+| `outline` | `id` | `headings` | read | | `Vault::outline` |
+| `tasks` | `id` (or `null`) | `taskRefs` | read | | `Vault::tasks` |
+| `search` | `query`, `limit` | `searchHits` | read | | `Vault::search` |
+| `resolveLinks` | `from`, `targets` | `resolvedTargets` | read | yes | `Vault::resolve_targets` (P1-06c) |
+| `suggestLinks` | `from`, `query`, `limit` | `linkSuggestions` | read | yes | `Vault::suggest_links` (P1-06c) |
 | `openDoc` | `id` | `docSnapshot` | session | yes | `Vault::open_doc` |
 | `applyUpdate` | `session`, `lineage`, `update` | `unit` | session | yes | `DocSession::apply_update` |
 | `closeDoc` | `session` | `unit` | session | yes | `DocSession::close` |
@@ -155,7 +167,8 @@ P1-01c wired the registry (`listVaults`, `createVault`, `deleteVault`), `openVau
 `listFiles`, `subscribe` and `unsubscribe` (see [What P1-01c wired](#what-p1-01c-wired)).
 P1-05a wired the document requests (`openDoc`, `applyUpdate`, `closeDoc`). The dispatcher
 still answers `unsupported`/`capability` for `readFileRange` and the uploads (P1-15b). `rename` and `renameFolder` with
-`updateLinks: true` are refused until P1-08a. `writeFile`'s `modified` is accepted and not
+`updateLinks: true` rewrite links (P1-08a, link-resolution.md "Rewriting links"), and the
+web's file tree always sends it. `writeFile`'s `modified` is accepted and not
 yet applied by `Vault::write_file`.
 
 `deleteVault` and `delete`/`deleteFolder` with mode `permanent` destroy user data: the UI
@@ -189,6 +202,14 @@ this note:
 | `bytes` | `Uint8Array` (base64 on B) |
 | `upload` | `UploadId` |
 | `noteMetadata` | `NoteMetadata` |
+| `linkRefs` | `LinkRef[]` |
+| `mentions` | `Mention[]` |
+| `tagCounts` | `TagCount[]` |
+| `fileRefs` | `FileRef[]` |
+| `aliasRefs` | `AliasRef[]` |
+| `headings` | `Heading[]` |
+| `taskRefs` | `TaskRef[]` |
+| `searchHits` | `SearchHit[]` |
 | `docSnapshot` | `DocSnapshot` |
 | `subscribed` | `SubscriptionId` |
 
@@ -398,7 +419,7 @@ messages, as JSON:
 
 No vault events, no writes other than `applyUpdate`, and no `local` requests travel on B.
 The editor reaches the vault list and settings through the native UI, not through the web
-view. `ResolveLink` and `SuggestLinks` join the subset when P1-04b and P1-06c add them.
+view. `ResolveLinks` and `SuggestLinks` (P1-06c) are on B: they are what the editor asks while it draws links and offers the list after `[[`. The index queries of P1-04b are not on B (the panels that use them are in the web UI). `ReadBytes`, which the editor uses for image embeds, is not on B yet; the native bridges serve images through the attachment URL scheme (A-04).
 
 `Request::on_editor_host` (and `editorHost` in `REQUESTS`) is the list the bridge checks.
 Bytes on B are base64 strings, written by the bridge codec, not by a `serde` impl on the
@@ -561,6 +582,24 @@ never be read. The loss window measured, and the kill test, are in
 
 Still a gap: a second tab on the same vault is told the vault is open elsewhere; follower
 forwarding is a later row.
+
+## What P1-04b wired
+
+The index queries ([index.md](index.md#queries)): ten `read` requests, so a leader change
+resends them as they are. They wait for the vault's first index build, so one sent while
+the vault is `scanning` is answered after `Ready` (a client that wants to show something
+at once subscribes and refetches on `indexUpdated`).
+
+| Piece | Where |
+|---|---|
+| Requests and replies | `crates/core/src/api/protocol.rs`; arms in `crates/core/src/protocol/serve.rs` |
+| Records | `crates/core/src/api/query.rs`, exported with the other types (`core-api-types.txt`) |
+| Typed client methods | `CoreClient.backlinks`, `.outgoingLinks`, `.unresolvedLinks`, `.unlinkedMentions`, `.tags`, `.filesWithTag`, `.aliases`, `.outline`, `.tasks`, `.search` in `apps/web/src/core/client.ts`; each returns the reply's `value` |
+| Tests | `index_queries_are_served_through_the_dispatcher` in `protocol/vault_tests.rs`; the samples cover every request and reply; `client.test.ts` |
+
+Errors: `notFound`/`file` for an id the vault does not hold, `closed` after `closeVault`;
+a query that finds nothing is an empty list. Adding the requests did not raise
+`PROTOCOL_VERSION`.
 
 ## Open questions
 

@@ -477,9 +477,14 @@ pub(crate) async fn write_onto_note(
     Ok(())
 }
 
-/// Whether a trashed or deleted note's stored document has edits past `gone` (ranges a
-/// link rewrite listed in `rw` are P1-08a's and not counted here).
-pub(crate) async fn past_gone(m: &mut Model, id: FileId, rec: &FileRec) -> Result<bool> {
+/// Whether a trashed or deleted note's stored document has edits past `gone`. The clock
+/// ranges `rewrites` lists for the note (a link rewrite's, from `rw`) do not count (E7a).
+pub(crate) async fn past_gone(
+    m: &mut Model,
+    id: FileId,
+    rec: &FileRec,
+    rewrites: &[(u64, u64, u64)],
+) -> Result<bool> {
     let (FileState::Trashed(gone) | FileState::Deleted(gone)) = &rec.state else {
         return Ok(false);
     };
@@ -490,5 +495,5 @@ pub(crate) async fn past_gone(m: &mut Model, id: FileId, rec: &FileRec) -> Resul
         return Ok(false);
     };
     let sv = m.note_sv(id).await?;
-    Ok(!client::covers(&gone, &sv))
+    Ok(!client::covers_except(&gone, &sv, rewrites))
 }

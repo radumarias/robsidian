@@ -429,7 +429,7 @@ fn an_open_vault_serves_the_tree_content_and_folders_and_survives_a_reopen() {
     );
     let other = f.entry(Request::CreateNote {
         path: path("Ideas.md"),
-        text: String::new(),
+        text: "See [[Plan]] and [p](Notes/Plan.md).\n".into(),
     });
 
     assert_eq!(
@@ -487,12 +487,16 @@ fn an_open_vault_serves_the_tree_content_and_folders_and_survives_a_reopen() {
         assert!(listed.contains(&want), "{want:?} in {listed:?}");
     }
 
-    // Rename a note and a folder; the note keeps its id.
+    // Rename a note and a folder; the note keeps its id, and links to it follow (P1-08a).
     let renamed = f.entry(Request::Rename {
         id: note.id,
         to: path("Notes/Roadmap.md"),
-        options: RenameOptions::default(),
+        options: RenameOptions { update_links: true },
     });
+    assert_eq!(
+        f.text(other.id),
+        "See [[Roadmap]] and [p](Notes/Roadmap.md).\n"
+    );
     assert_eq!(renamed.id, note.id);
     assert!(f.events(sub).iter().any(|e| matches!(
         e,
@@ -502,9 +506,13 @@ fn an_open_vault_serves_the_tree_content_and_folders_and_survives_a_reopen() {
     f.ok(Request::RenameFolder {
         from: path("Notes"),
         to: path("Work"),
-        options: RenameOptions::default(),
+        options: RenameOptions { update_links: true },
     });
     assert_eq!(f.id_for("Work/Roadmap.md"), Some(note.id));
+    assert_eq!(
+        f.text(other.id),
+        "See [[Roadmap]] and [p](Work/Roadmap.md).\n"
+    );
     assert_eq!(f.id_for("Notes/Roadmap.md"), None);
 
     // Delete a note, make and delete a folder.
@@ -754,4 +762,147 @@ fn document_sessions_follow_the_open_vault() {
     );
     f.open(vault.vault_id).unwrap();
     assert_eq!(f.text(note.id), "abc");
+}
+
+#[test]
+fn link_queries_are_served_through_the_dispatcher() {
+    let mut f = Fixture::new();
+    let vault = f.create("V");
+    f.open(vault.vault_id).unwrap();
+    let mut make = |p: &str, text: &str| {
+        f.entry(Request::CreateNote {
+            path: path(p),
+            text: text.to_owned(),
+        })
+    };
+    let target = make(
+        "Target.md",
+        "---\naliases: [Goal]\n---\n# Target\n\n## Part\n\nbody\n",
+    );
+    let source = make("Source.md", "[[Target#Part]]\n");
+
+    let wanted = |path: &str, heading: Option<&str>| crate::api::LinkTarget {
+        path: path.to_owned(),
+        heading: heading.map(str::to_owned),
+        block: None,
+    };
+    let Reply::ResolvedTargets { value } = f.ok(Request::ResolveLinks {
+        from: source.id,
+        targets: vec![wanted("Target", Some("Part")), wanted("Nope", None)],
+    }) else {
+        panic!("resolved targets")
+    };
+    assert_eq!(value.len(), 2);
+    assert!(matches!(
+        value[0].resolution,
+        crate::api::Resolution::Resolved { id, fragment: crate::api::Fragment::Heading, .. } if id == target.id
+    ));
+    assert!(value[0].range.is_some());
+    assert_eq!(value[1].resolution, crate::api::Resolution::Unresolved);
+
+    let Reply::LinkSuggestions { value } = f.ok(Request::SuggestLinks {
+        from: source.id,
+        query: "go".to_owned(),
+        limit: 10,
+    }) else {
+        panic!("link suggestions")
+    };
+    let inserts: Vec<_> = value.iter().map(|s| s.insert.as_str()).collect();
+    assert_eq!(inserts, ["Target|Goal"]);
+}
+
+#[test]
+fn index_queries_are_served_through_the_dispatcher() {
+    let mut f = Fixture::new();
+    let vault = f.create("V");
+    f.open(vault.vault_id).unwrap();
+    let make = |f: &mut Fixture, p: &str, text: &str| {
+        f.entry(Request::CreateNote {
+            path: path(p),
+            text: text.to_owned(),
+        })
+    };
+    let target = make(
+        &mut f,
+        "Target.md",
+        "---\naliases: [Goal]\ntags: [a/b]\n---\n# Target\n\n## Part\n\n- [ ] do #a/c\n",
+    );
+    let source = make(
+        &mut f,
+        "Source.md",
+        "# Source\n\nSee [[Target#Part|part]], [[Nowhere]] and the goal.\n",
+    );
+
+    let Reply::LinkRefs { value } = f.ok(Request::Backlinks { id: target.id }) else {
+        panic!("link refs")
+    };
+    assert_eq!(value.len(), 1);
+    assert_eq!(value[0].from, source.id);
+    assert_eq!(value[0].target.heading.as_deref(), Some("Part"));
+    assert_eq!(value[0].alias.as_deref(), Some("part"));
+    assert_eq!(
+        value[0].to_path.as_ref().map(crate::api::VaultPath::as_str),
+        Some("Target.md")
+    );
+
+    let Reply::LinkRefs { value } = f.ok(Request::OutgoingLinks { id: source.id }) else {
+        panic!("link refs")
+    };
+    assert_eq!(value.len(), 2);
+    let Reply::LinkRefs { value } = f.ok(Request::UnresolvedLinks { id: None }) else {
+        panic!("link refs")
+    };
+    assert_eq!(value.len(), 1);
+    assert_eq!(value[0].target.path, "Nowhere");
+
+    let Reply::Mentions { value } = f.ok(Request::UnlinkedMentions { id: target.id }) else {
+        panic!("mentions")
+    };
+    assert_eq!(value.len(), 1);
+    assert_eq!(value[0].name, "Goal");
+
+    let Reply::TagCounts { value } = f.ok(Request::Tags) else {
+        panic!("tags")
+    };
+    let tags: Vec<_> = value.iter().map(|t| (t.name.as_str(), t.count)).collect();
+    assert_eq!(tags, [("a", 2), ("a/b", 1), ("a/c", 1)]);
+    let Reply::FileRefs { value } = f.ok(Request::FilesWithTag { tag: "#A".into() }) else {
+        panic!("files")
+    };
+    assert_eq!(value.len(), 1);
+
+    let Reply::AliasRefs { value } = f.ok(Request::Aliases { id: None }) else {
+        panic!("aliases")
+    };
+    assert_eq!(value[0].alias, "Goal");
+    let Reply::Headings { value } = f.ok(Request::Outline { id: target.id }) else {
+        panic!("headings")
+    };
+    let outline: Vec<_> = value.iter().map(|h| (h.level, h.text.as_str())).collect();
+    assert_eq!(outline, [(1, "Target"), (2, "Part")]);
+    let Reply::TaskRefs { value } = f.ok(Request::Tasks {
+        id: Some(target.id),
+    }) else {
+        panic!("tasks")
+    };
+    assert_eq!(value[0].task.text, "do #a/c");
+    let Reply::SearchHits { value } = f.ok(Request::Search {
+        query: "targ".into(),
+        limit: 10,
+    }) else {
+        panic!("hits")
+    };
+    assert_eq!(value[0].title, "Target");
+
+    // An id the vault does not know is not found; with no vault open, so is the vault.
+    let missing = crate::protocol::samples::other_file_id();
+    assert_eq!(
+        f.err(Request::Backlinks { id: missing }),
+        (ErrorKind::NotFound, ErrorCode::File)
+    );
+    f.ok(Request::CloseVault);
+    assert_eq!(
+        f.err(Request::Tags),
+        (ErrorKind::Closed, ErrorCode::VaultClosed)
+    );
 }
