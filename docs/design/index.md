@@ -281,6 +281,12 @@ is what the build uses. The scan of an unchanged vault has the same cost today: 
 code. Running each scan batch in one read transaction should bring it near the index's
 numbers. It is not changed here; it is P1-15a's.
 
+Done by P1-15a, in another way: the browser connection keeps its lock between
+transactions (`locking_mode = EXCLUSIVE`, storage.md), so a statement outside a
+transaction no longer costs a transaction of its own. The scan of the unchanged vault takes
+0.58 to 0.65 s, with no change to the scan's code, and a whole reopen to `Ready` 3.6 to 5.5
+s.
+
 ## How it is checked
 
 | Check | Command |

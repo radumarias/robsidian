@@ -79,7 +79,7 @@ by a Web Lock).
 | P1-02a/b | `version` and `identity`, the op log and its recovery tables, the name-collision rule |
 | P1-04a | Changed by P1-04a: the index is an in-memory database of its own, not in the `StateStore` ([index.md](index.md)) |
 | P1-08a/b | Folder rename and delete are one storage call and one op-log entry |
-| P1-15a | Crash safety in the browser; kill tests |
+| P1-15a | Crash safety in the browser; kill tests. Changed by P1-15a: see [Changes made by P1-15a](#changes-made-by-p1-15a) |
 | P1-15b | Export and import: byte-exact content, path-addressed reads, chunked writes, file times kept |
 | P1-16b | The budgets in [Budgets](#budgets) |
 | P2-04 | The native backend sketch, the native registry, watching, the case probe |
@@ -190,7 +190,8 @@ impl SqliteVault {
   `locking_mode = EXCLUSIVE` is not used, since it would shut out the reader.
 - **On Wasm** there is one connection and the closure runs inline (`spawn_blocking` is
   inline there). Journal mode `delete`, `synchronous = FULL`; WAL is not available on
-  sahpool. The Web Lock keeps other tabs out.
+  sahpool. `locking_mode = EXCLUSIVE` (P1-15a): the connection keeps its lock and page
+  cache between transactions. The Web Lock keeps other tabs out.
 - The schema of the path map and documents belongs to P1-02a and P1-02b. This
   note owns the `fs_` tables ([Schema](#schema)), the `op_log` table's operations and
   recovery rules, and `fs_meta` with the schema version (`PRAGMA user_version`). A core
@@ -751,7 +752,15 @@ PRAGMA journal_mode = DELETE;         -- WAL is not available on sahpool
 PRAGMA synchronous = FULL;
 PRAGMA foreign_keys = ON;
 PRAGMA temp_store = MEMORY;
+PRAGMA locking_mode = EXCLUSIVE;      -- the browser only (P1-15a); natively the reader needs WAL
 ```
+
+Without `locking_mode = EXCLUSIVE`, every statement outside an explicit transaction is a
+transaction of its own on sahpool: it takes the lock, reads the header again and drops the
+cache's validity, about a millisecond each. With it, the journal is kept after each commit
+with a zeroed header instead of being deleted and created again; a zeroed header is not a
+hot journal, so recovery is as with `DELETE`. Nothing else can open the file: the pool's
+sync access handles are exclusive, and the vault's Web Lock keeps other tabs out.
 
 ```sql
 -- One row per file or folder. The root is the row with id 1 and no parent.
@@ -822,7 +831,10 @@ note fixes:
    the leader; the others are followers and queue for it.
 2. The leader checks that OPFS sync access handles exist. In a browser or mode without
    them (some private windows), opening fails with `unsupported`/`capability`, and the UI
-   offers a memory vault with a warning that nothing is saved.
+   says that vaults cannot be stored in this browser. It does not fall back to a memory
+   vault on its own (P1-15a): notes typed there would be lost at the next reload without
+   warning. The in-memory sample vault stays an explicit choice, labelled "nothing is
+   saved".
 3. The leader installs a sahpool VFS named `rbs-<VaultId>` on the OPFS directory
    `robsidian/<VaultId>/` with an initial capacity of 6 (the database and its journal
    need two slots; the rest is headroom), and opens `vault.sqlite3`. One pool per vault
@@ -856,6 +868,45 @@ quick_check` runs in the background after `Ready`, not during open; a failure is
 
 Data in OPFS is not encrypted at rest, as files on a desktop disk are not. Locked vaults
 (L-01) answer both.
+
+### Crash safety in the browser
+
+Built and measured by P1-15a. What a killed tab (a renderer crash, a closed tab, the whole
+browser killed) loses, and why no more:
+
+| Step | Where an edit is | Lost at a kill? |
+|---|---|---|
+| A keystroke changes the editor's `Y.Doc` | the page | Yes, until it is sent |
+| The update is posted to the worker, in the same task (edits of one task merged) | in transit | Yes, until the worker commits it |
+| `applyUpdate` waits its turn: one session's updates in a strict FIFO; the one that gets the turn applies every update waiting, merged, in one commit | the worker | Yes, until the commit |
+| The commit: the update in the note's document state (`dm_tail`), one SQLite transaction, `synchronous = FULL` | OPFS | No: SQLite rolls back an unfinished transaction from its journal at the next open |
+| The debounced write of the `.md` file (`write_debounce_ms`), colocated with the document's state | OPFS | No: a note whose document has updates its file lacks is loaded as dirty at open, and the scan arms the same flush |
+
+So the loss window is the time from a keystroke to the end of the group commit that holds
+it: one post, at most the commit before its own, and its own. The editor never waits for
+an answer before sending the next edit, so a slow reply (Chromium runs the page's message
+tasks after pending input) cannot hold edits in the page, and the group commit keeps the
+worker from falling behind the keyboard. A `pagehide` flush would add nothing: nothing
+waits in the page, and a worker is terminated with its document, so a message posted
+during `pagehide` may never be read.
+
+The index is not in OPFS: it is rebuilt from the documents at every open, after the scan
+([index.md](index.md)), which is the "index rebuild on load" of P1-15a.
+
+Measured with `apps/web/e2e/vault-kill.mjs` in Chromium on a profile directory, seed 4242,
+106 kills while typing and 20 inside a commit:
+
+| | Before P1-15a | After |
+|---|---|---|
+| Typing at about 25 ms a key, renderer killed (50 kills): oldest lost key, acknowledged by the page before the kill by | 107 ms | none: only keys acknowledged after the kill was sent were lost |
+| Typing at machine speed, about 4 ms a key (50 kills) | 365 ms | 61 ms |
+| Keys lost over the 106 kills | 992 | 74 |
+| Whole browser killed (SIGKILL of its process tree), 0 to 25 ms a key | not measured | 58 ms at most in 8 kills |
+| Killed inside a commit (the worker held between two OPFS writes of one transaction) | the vault opens, the text is a prefix of what was typed | the same |
+
+The check asserts 100 ms: a key the page acknowledged more than 100 ms before the kill is
+never lost. "The last keystrokes" of the row are those of the last 100 ms, one or two keys
+for a fast typist.
 
 ### Export and import
 
@@ -1082,9 +1133,11 @@ the web write budget is provisional until P1-16b measures it.
 | Export throughput, worker to zip | 30 MB/s | | `ReadFileRange` in 4 MB ranges |
 | Leader takeover until requests flow again | 250 ms plus the open | | P0-S1: 60 to 94 ms for the lock |
 
-"Durable" in every row means the change survives a kill of the process. From keystroke
-to durable is `write_debounce_ms` plus the write budget; killing the tab loses at most
-what was typed in that time, which is P1-15a's check.
+"Durable" in every row means the change survives a kill of the process. On the web an
+edit is durable once its group commit is done, not after `write_debounce_ms`: the
+debounce delays only the `.md` file, which a note left dirty by a kill gets after the
+next open. Killing the tab loses at most what was typed in the last 100 ms, P1-15a's check (see
+[Crash safety in the browser](#crash-safety-in-the-browser)).
 
 ## Proposed shape for E-07a
 
@@ -1244,7 +1297,8 @@ The lock, channel and pool names are the core API's, unchanged.
 4. **Firefox and Safari.** The P0-S1 gap must close (the suite runs there) before P1-01b
    is done; the web budgets are Chromium's until then.
 5. **Private windows.** Which browsers lack OPFS sync access handles in private mode
-   today; P1-01b lists them. The fallback is a memory vault with a warning.
+   today; P1-01b lists them. There is no automatic fallback (P1-15a): the picker says that
+   vaults cannot be stored in this browser, and the sample vault is an explicit choice.
 6. **Tie-breaking for moves without `identity`.** Answered by P1-02a: two vanished files
    with one content and no identity are not paired; each is a delete, and the new files
    are new entries.
@@ -1314,6 +1368,19 @@ error), `navigator.storage.estimate()` in settings, and the background `quick_ch
 |---|---|---|---|
 | 1 | The index lives in the `StateStore` and its rows commit with the note on the web (`index::update` in the colocated write) | An in-memory database of its own, rebuilt at open and kept current after every change; nothing of the index is in state | Derived data needs no durability; edits stay off the OPFS commit path ([index.md](index.md), "Where the index lives") |
 | 2 | P1-04a appends state schema version 3 | No version 3: `SCHEMA_VERSION` stays 2 | The index is not in state |
+
+## Changes made by P1-15a
+
+| # | Was | Now | Why |
+|---|---|---|---|
+| 1 | Browser pragmas without a locking mode | `locking_mode = EXCLUSIVE` on the browser connection | Each statement outside a transaction cost about 1 ms on sahpool: the scan of an unchanged 5,000-note vault took 8.25 s here (4.8 to 9.6 s in P1-04a). Now 0.58 to 0.65 s; the first open of that vault went from 29.8 s to 15 to 17 s. `index_browser` asserts 2 s for the scan |
+| 2 | Without sync access handles, "the UI offers a memory vault with a warning" | The picker says vaults cannot be stored in this browser; the sample vault is an explicit, labelled choice; no automatic fallback | A memory vault the user did not choose loses notes at the next reload without warning |
+| 3 | "Killing the tab loses at most what was typed in `write_debounce_ms` plus the write budget" | At most what was typed in the last 100 ms, measured | The document state commits at once; only the `.md` file is debounced. See [Crash safety in the browser](#crash-safety-in-the-browser) |
+| 4 | Cancellation: a dropped write leaves the old state or the new | Also: on `SqliteStorage`, the outcome is decided when the drop returns: a write whose commit had not started rolls back, and a drop during the commit waits for it | Natively the transaction ran on a thread that outlived the future, so it could commit after the drop: a `read` then saw the old bytes and a `stat` the new size (the flaky conformance case `dropped_write_future`) |
+| 5 | The web `Env` yields with `setTimeout(0)` | A message on a `MessageChannel` in the worker | Browsers clamp nested timers to 4 ms; with requests overlapping, every yield of the core paid it |
+
+Kill tests in the browser are `apps/web/e2e/vault-kill.mjs` (in `pnpm e2e`). The
+browser's own crash safety under power loss (open question 3) is still not measured.
 
 ## Advisor review
 
