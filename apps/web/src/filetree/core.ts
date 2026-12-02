@@ -26,25 +26,29 @@ export class CoreTreeSource implements VaultTreeSource {
     this.client = client;
   }
 
-  /** Walk the vault with `list`, one folder at a time. Also starts listening for events. */
+  /**
+   * Walk the vault with `list`, one request per folder, sibling folders at once. Also starts
+   * listening for events. Each request waits for the vault's lock, which the scan at open
+   * holds a batch at a time: asked one after another, 50 folders waited for about 50 batches
+   * (P1-16b, docs/design/performance.md).
+   */
   async load(): Promise<TreeEntry[]> {
     this.listen();
-    const out: TreeEntry[] = [];
     const ids = new Map<string, FileId>();
-    const walk = async (dir: string | null) => {
+    const walk = async (dir: string | null): Promise<TreeEntry[]> => {
       const { folders, files } = (await this.client.request<"list">({ type: "list", dir })).value;
+      const out: TreeEntry[] = [];
       for (const f of files) {
         if (isHidden(f.path)) continue;
         ids.set(f.path, f.id);
         out.push({ path: f.path, type: "file" });
       }
-      for (const folder of folders) {
-        if (isHidden(folder)) continue;
-        out.push({ path: folder, type: "folder" });
-        await walk(folder);
-      }
+      const shown = folders.filter((folder) => !isHidden(folder));
+      const inside = await Promise.all(shown.map((folder) => walk(folder)));
+      shown.forEach((folder, i) => out.push({ path: folder, type: "folder" }, ...(inside[i] ?? [])));
+      return out;
     };
-    await walk(null);
+    const out = await walk(null);
     // Swapped in at the end, so a rename while the walk runs still finds its id.
     this.ids.clear();
     for (const [p, id] of ids) this.ids.set(p, id);

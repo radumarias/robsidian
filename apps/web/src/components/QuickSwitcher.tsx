@@ -8,6 +8,12 @@ import { Highlight, Picker } from "./Picker.tsx";
 
 type Row = { kind: "note"; result: NoteResult } | { kind: "create"; name: string };
 
+/**
+ * The most notes the list shows. Rendering every match of a short query in a 5,000-note vault
+ * took 150 to 380 ms a keystroke (P1-16b, docs/design/performance.md); a longer query narrows it.
+ */
+const MAX_ROWS = 100;
+
 /** Mod-o: jump to a note by name, path, alias or heading; Shift-Enter makes a note of what was typed. */
 export function QuickSwitcher() {
   const close = useOverlay((s) => s.close);
@@ -25,7 +31,7 @@ export function QuickSwitcher() {
   }, [source]);
 
   const rows = useMemo<Row[]>(() => {
-    const found: Row[] = searchNotes(notes, query, recentNotes()).map((result) => ({ kind: "note", result }));
+    const found: Row[] = searchNotes(notes, query, recentNotes(), MAX_ROWS).map((result) => ({ kind: "note", result }));
     const name = query.trim();
     if (canCreate && name && !hasExactMatch(notes, name)) found.push({ kind: "create", name });
     return found;

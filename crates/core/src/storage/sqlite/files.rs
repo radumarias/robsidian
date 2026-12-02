@@ -393,13 +393,20 @@ fn file_row(conn: &Connection, path: &VaultPath) -> Result<Row, StorageError> {
     }
 }
 
-/// The chunks of `id` from `first` to `last`, joined.
-fn chunks(conn: &Connection, id: i64, first: i64, last: i64) -> Result<Vec<u8>, StorageError> {
+/// The chunks of `id` from `first` to `last`, joined. `capacity` is the bytes expected, so
+/// that the buffer is not grown, and copied, chunk by chunk.
+fn chunks(
+    conn: &Connection,
+    id: i64,
+    first: i64,
+    last: i64,
+    capacity: usize,
+) -> Result<Vec<u8>, StorageError> {
     let mut statement = conn.prepare_cached(
         "SELECT data FROM fs_chunk WHERE entry = ?1 AND seq BETWEEN ?2 AND ?3 ORDER BY seq",
     )?;
     let mut rows = statement.query(params![id, first, last])?;
-    let mut data = Vec::new();
+    let mut data = Vec::with_capacity(capacity);
     while let Some(r) = rows.next()? {
         data.extend_from_slice(
             r.get_ref(0)?
@@ -412,7 +419,9 @@ fn chunks(conn: &Connection, id: i64, first: i64, last: i64) -> Result<Vec<u8>, 
 
 fn read_q(conn: &Connection, path: &VaultPath) -> Result<Vec<u8>, StorageError> {
     let row = file_row(conn, path)?;
-    chunks(conn, row.id, 0, i64::MAX)
+    // The size is a hint only: a damaged row must not make a huge allocation.
+    let size = usize::try_from(row.size).unwrap_or(0).min(64 << 20);
+    chunks(conn, row.id, 0, i64::MAX, size)
 }
 
 fn read_range_q(
@@ -429,18 +438,23 @@ fn read_range_q(
     let end = offset.saturating_add(len).min(size);
     let chunk = CHUNK_BYTES as u64;
     let (first, last) = (offset / chunk, (end - 1) / chunk);
-    let data = chunks(
+    let mut data = chunks(
         conn,
         row.id,
         i64::try_from(first).unwrap_or(i64::MAX),
         i64::try_from(last).unwrap_or(i64::MAX),
+        usize::try_from(end - first * chunk).unwrap_or(0),
     )?;
-    let start = usize::try_from(offset - first * chunk).unwrap_or(usize::MAX);
-    let stop = usize::try_from(end - first * chunk).unwrap_or(usize::MAX);
-    Ok(data
-        .get(start..stop.min(data.len()))
-        .unwrap_or_default()
-        .to_vec())
+    let stop = usize::try_from(end - first * chunk)
+        .unwrap_or(usize::MAX)
+        .min(data.len());
+    let start = usize::try_from(offset - first * chunk)
+        .unwrap_or(usize::MAX)
+        .min(stop);
+    // Cut in place: a copy of the range held it twice (P1-16b, docs/design/performance.md).
+    data.truncate(stop);
+    data.drain(..start);
+    Ok(data)
 }
 
 /// Publishes a staging row's chunks at `path` in one transaction.
@@ -749,7 +763,9 @@ impl SqliteWriter {
         if full == 0 {
             return Ok(());
         }
-        let data: Vec<u8> = self.buffer.drain(..full).collect();
+        // The full chunks leave without a copy; only the remainder (under a chunk) is copied.
+        let rest = self.buffer.split_off(full);
+        let data = std::mem::replace(&mut self.buffer, rest);
         let (staging, first) = (self.staging, self.next_seq);
         let (id, next) = self
             .files

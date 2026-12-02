@@ -14,7 +14,9 @@ const host = createHost({
   load: async (post) => {
     // Loaded here, in the worker, so the page itself never fetches the module.
     const { default: init, CoreWorker } = await import("./pkg/core.js");
-    await init();
+    const wasm = await init();
+    // For the performance script (e2e/perf-5000.mjs): the Wasm memory's size is read here.
+    (self as unknown as { robsidianWasmMemory?: WebAssembly.Memory }).robsidianWasmMemory = wasm.memory;
     // The registry and the vault locks are browser APIs the glue owns (vaultHost.ts).
     return new CoreWorker(post, createVaultHost());
   },

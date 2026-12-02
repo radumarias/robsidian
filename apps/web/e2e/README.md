@@ -43,6 +43,14 @@ artifact. Whether the job passes can only be seen once the branch is pushed.
   same layout but lighter glyph edges (0.3-1.6% of pixels differ from the local pictures, found
   by reading the runner's actual images from the job log), so it needs its own set. On CI a
   missing baseline fails the script instead of being written: the picture goes to the
-  `e2e-failures` artifact and into the log as a `CI-BASELINE <name> <base64>` line. When a scene changes on purpose, regenerate both: `pnpm --filter web
-  e2e:snapshots:update` locally, and for the CI set take the `*.actual.png` files from the
-  `e2e-failures` artifact into `e2e/snapshots-ci/` as the baselines.
+  `e2e-failures` artifact and into the log as a `CI-BASELINE <name> <base64>` line. When a
+  scene changes on purpose, regenerate both: `pnpm --filter web e2e:snapshots:update` locally,
+  and for the CI set take the runner's pictures (the `*.actual.png` files in the `e2e-failures`
+  artifact, or the `CI-BASELINE` lines) into `e2e/snapshots-ci/`.
+
+## Performance on a 5,000-note vault
+
+`perf-5000.mjs` (P1-16b, [docs/design/performance.md](../../../docs/design/performance.md)) is
+not part of `pnpm e2e`: filling the vault takes minutes. Run it with `pnpm --filter web perf`.
+It fails only on a clear regression (limits several times today's numbers), and prints every
+measurement; `PERF_PROFILE=/some/dir` keeps the filled browser profile for the next run.

@@ -395,6 +395,71 @@ fn e41c_a_merged_notes_session_moves_to_the_keeper() {
     assert_eq!(b.text(da), format!("x{}", super::path_map::MERGED));
 }
 
+/// P1-16b (docs/design/performance.md, "State-vector growth"): how a note's state vector and
+/// stored document grow over many sessions. Each session reloads the vault (a fresh core
+/// client) and opens an editor that types one character (a fresh editor client); every
+/// tenth session an outside edit is merged first, so the core's own client writes too. A
+/// measurement: run alone, optimized
+/// (`cargo test --release -p robsidian-core --lib -- --test-threads=1 state_vector_growth --nocapture`).
+#[cfg(not(target_family = "wasm"))]
+#[test]
+#[cfg_attr(debug_assertions, ignore = "a measurement: run alone with --release")]
+fn state_vector_growth_over_many_sessions() {
+    use std::time::Instant;
+
+    const SESSIONS: usize = 2_000;
+
+    let env = env(511);
+    let mut d = Device::new(&env, Backend::Colocated);
+    let id = note(&d, "Daily.md", "# Daily\n\n");
+    let mut rows = Vec::new();
+    for i in 1..=SESSIONS {
+        d.restart();
+        if i % 10 == 0 {
+            let text = format!("{}outside {i}\n", d.file("Daily.md").expect("the file"));
+            d.write_outside("Daily.md", text.as_bytes());
+            d.run(d.vault.rescan()).expect("rescan");
+            d.settle();
+        }
+        let start = Instant::now();
+        let editor = Editor::open(&d, id);
+        let open = start.elapsed();
+        let len = editor.text.len(&editor.doc.transact());
+        let u = editor.type_at(len, "x");
+        let start = Instant::now();
+        editor.send(&d, u).expect("send");
+        let apply = start.elapsed();
+        d.run(editor.session.close()).expect("close");
+        d.settle();
+        if [1, 10, 100, 500, 1_000, SESSIONS].contains(&i) {
+            let (session, snapshot) = d.run(d.vault.open_doc(id)).expect("open_doc");
+            d.run(session.close()).expect("close");
+            let sv = StateVector::decode_v1(&snapshot.state_vector).expect("state vector");
+            rows.push((
+                i,
+                sv.len(),
+                snapshot.state_vector.len(),
+                snapshot.update.len(),
+                d.text(id).len(),
+                open,
+                apply,
+            ));
+        }
+    }
+    for (i, clients, sv, update, text, open, apply) in &rows {
+        eprintln!(
+            "state vector after {i} sessions: {clients} clients, {sv} bytes; document \
+             {update} bytes for {text} bytes of text; open_doc {} us, apply_update {} us",
+            open.as_micros(),
+            apply.as_micros()
+        );
+    }
+    let &(_, clients, sv, ..) = rows.last().expect("rows");
+    // About ten bytes a client, one client per session that wrote.
+    assert!(clients <= SESSIONS + SESSIONS / 10 + 2, "{clients} clients");
+    assert!(sv <= 12 * clients + 16, "{sv} bytes for {clients} clients");
+}
+
 /// Polls every future until all are done; their outputs in order.
 async fn join_all<F: core::future::Future + Unpin>(mut futures: Vec<F>) -> Vec<F::Output> {
     let mut out: Vec<Option<F::Output>> = futures.iter().map(|_| None).collect();

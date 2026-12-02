@@ -22,8 +22,10 @@ data stays on screen while a refetch is on its way, so a panel does not flicker 
 The queries wait for the vault's first index build ([worker-protocol.md](worker-protocol.md)),
 so a panel opened while the vault scans shows "Loading" and then fills.
 
-An edit reaches the index through the vault's after-change step, after the editor's write
-debounce (500 ms), so the outline follows typing with that delay, not per keystroke.
+An edit reaches the index through the vault's after-change step as soon as the editor sends
+it (since P1-15a each edit is sent at once; only the `.md` file is debounced). On the
+5,000-note vault a typed heading shows in the outline 120 to 250 ms after its first key
+([performance.md](performance.md)).
 
 ## What each panel shows
 

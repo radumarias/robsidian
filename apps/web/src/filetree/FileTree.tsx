@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type DragEvent, type KeyboardEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent } from "react";
 import { exportOpenVault } from "../export/index.ts";
 import { useVaultSession } from "../vault/instance.ts";
 import { useShell } from "../state/index.ts";
@@ -9,6 +9,7 @@ import { findPane, listPanes } from "../layout/model.ts";
 import { fileIconKind, buildTree, isNote, parentOf, visibleRows, type EntryType, type FileIconKind, type Row } from "./model.ts";
 import type { TreeStore } from "./store.ts";
 import { canDropInto, checkName } from "./validate.ts";
+import { useRowWindow } from "./virtual.ts";
 
 const ICONS: Record<FileIconKind | "folder", string> = {
   folder: "▤",
@@ -42,7 +43,8 @@ interface MenuState {
 }
 
 export function FileTree({ store }: { store: TreeStore }) {
-  const { entries, notice, focusPath, renaming, deleting, revealTick } = store.use();
+  const entries = store.use((s) => s.entries);
+  const { notice, focusPath, renaming, deleting, revealTick } = store.use();
   const vaultOpen = useVaultSession((s) => s.phase.phase === "open");
   const expandedList = useShell((s) => s.expandedFolders);
   const setExpanded = useShell((s) => s.setFolderExpanded);
@@ -55,21 +57,47 @@ export function FileTree({ store }: { store: TreeStore }) {
   const dragging = useRef<{ path: string; type: EntryType } | null>(null);
   const treeRef = useRef<HTMLDivElement>(null);
 
-  const expanded = new Set(expandedList);
-  const rows = visibleRows(buildTree(entries), expanded, inScope);
+  const expanded = useMemo(() => new Set(expandedList), [expandedList]);
+  // Built once per change of the entries or of what is expanded, not on every render (a
+  // 5,000-note vault re-sorted its tree on each hover of a drop target).
+  const tree = useMemo(() => buildTree(entries), [entries]);
+  const rows = useMemo(() => visibleRows(tree, expanded, inScope), [tree, expanded, inScope]);
   const rowAt = (path: string | null) => rows.findIndex((r) => r.node.path === path);
   // Roving tabindex: the focused row, else the active note, else the first row.
   const tabStop = rowAt(focusPath) >= 0 ? focusPath : rowAt(activePath) >= 0 ? activePath : (rows[0]?.node.path ?? null);
+  // A long tree renders only the rows near the view (P1-16b).
+  const win = useRowWindow(treeRef, rows.length);
+  const rowElement = (path: string) => treeRef.current?.querySelector<HTMLElement>(`[data-path="${CSS.escape(path)}"]`) ?? null;
+  /** A row to focus or show once it is rendered: it was outside the rendered window. */
+  const pending = useRef<{ path: string; focus: boolean } | null>(null);
 
   const focusRow = (path: string) => {
     store.focus(path);
-    treeRef.current?.querySelector<HTMLElement>(`[data-path="${CSS.escape(path)}"]`)?.focus();
+    const el = rowElement(path);
+    if (el) return el.focus();
+    pending.current = { path, focus: true };
+    win.scrollToRow(rowAt(path));
   };
+
+  useEffect(() => {
+    const want = pending.current;
+    if (!want) return;
+    const el = rowElement(want.path);
+    if (!el) return;
+    pending.current = null;
+    el.scrollIntoView?.({ block: "nearest" });
+    if (want.focus) el.focus();
+  });
 
   // Scroll a revealed or newly made row into view.
   useEffect(() => {
     if (revealTick === 0 || !focusPath) return;
-    treeRef.current?.querySelector(`[data-path="${CSS.escape(focusPath)}"]`)?.scrollIntoView?.({ block: "nearest" });
+    const el = rowElement(focusPath);
+    if (el) el.scrollIntoView?.({ block: "nearest" });
+    else {
+      pending.current = { path: focusPath, focus: false };
+      win.scrollToRow(rowAt(focusPath));
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [revealTick]);
 
@@ -219,7 +247,8 @@ export function FileTree({ store }: { store: TreeStore }) {
           setDropTarget(null);
         }}
       >
-        {rows.map((row) => {
+        {win.start > 0 && <div role="none" aria-hidden="true" style={{ height: win.start * win.rowHeight }} />}
+        {rows.slice(win.start, win.end).map((row) => {
           const { node, depth } = row;
           const isFolder = node.type === "folder";
           const open = expanded.has(node.path);
@@ -276,6 +305,7 @@ export function FileTree({ store }: { store: TreeStore }) {
             </div>
           );
         })}
+        {win.end < rows.length && <div role="none" aria-hidden="true" style={{ height: (rows.length - win.end) * win.rowHeight }} />}
         {rows.length === 0 && store.use.getState().ready && (
           <p className="muted tree-empty">{project ? "Nothing in this project yet." : "No notes yet."}</p>
         )}
