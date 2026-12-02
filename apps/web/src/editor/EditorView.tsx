@@ -1,0 +1,36 @@
+import { useEffect, useRef } from "react";
+import type { EditorViewProps } from "../panels/registry.tsx";
+import { createEditor } from "./create.ts";
+import { openDocumentSource } from "./source.ts";
+
+/**
+ * The editor for a note tab. It only hosts `createEditor`: all editing behavior lives in the
+ * CodeMirror extensions, which know nothing about React.
+ */
+export function EditorView({ path, title }: EditorViewProps) {
+  const host = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const parent = host.current;
+    if (!parent) return;
+    const source = openDocumentSource(path);
+    const editor = createEditor({
+      parent,
+      doc: source.initialText(),
+      extensions: source.extensions(),
+      ariaLabel: `Editing ${path}`,
+      placeholder: "Start writing",
+    });
+    return () => {
+      editor.destroy();
+      source.dispose();
+    };
+  }, [path]);
+
+  return (
+    <article className="editor-view" aria-label={title}>
+      <h1 className="editor-title">{title}</h1>
+      <div className="editor-host" ref={host} data-testid="editor" />
+    </article>
+  );
+}
