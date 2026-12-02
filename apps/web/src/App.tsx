@@ -1,7 +1,5 @@
+import { Shell } from "./components/Shell.tsx";
+
 export default function App() {
-  return (
-    <main>
-      <h1>Robsidian</h1>
-    </main>
-  );
+  return <Shell />;
 }
