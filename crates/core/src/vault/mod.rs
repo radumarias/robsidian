@@ -537,6 +537,30 @@ impl Vault {
             .await
     }
 
+    /// Up to `len` bytes of the file at `path`, from `offset`: shorter only at the end of
+    /// the file, empty past it. For export in ranges. Notes with edits not yet written are
+    /// written first, so the bytes are what the file will hold, not what it held a moment
+    /// ago.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Closed`]; [`Error::NotFound`] when there is no file at `path` (a folder
+    /// included); a storage error.
+    pub async fn read_file_range(&self, path: VaultPath, offset: u64, len: u32) -> Result<Vec<u8>> {
+        self.inner.check_open()?;
+        self.inner
+            .run(move |cx| async move {
+                {
+                    let mut m = cx.lock_model().await;
+                    if flush::pending(&m) {
+                        flush::flush_all(&cx, &mut m).await?;
+                    }
+                }
+                Ok(cx.files().read_range(&path, offset, u64::from(len)).await?)
+            })
+            .await
+    }
+
     /// Creates a note. `\r\n` and a BOM in `text` are kept in the file, as for imported
     /// bytes.
     ///

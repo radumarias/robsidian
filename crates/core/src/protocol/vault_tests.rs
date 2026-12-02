@@ -668,10 +668,10 @@ fn requests_left_to_later_rows_are_unsupported() {
         text: String::new(),
     });
     assert_eq!(
-        f.err(Request::ReadFileRange {
-            path: path("a.md"),
-            offset: 0,
-            len: 4,
+        f.err(Request::WriteFileBegin {
+            path: path("a.bin"),
+            overwrite: false,
+            modified: None,
         }),
         (ErrorKind::Unsupported, ErrorCode::Capability)
     );
@@ -680,6 +680,73 @@ fn requests_left_to_later_rows_are_unsupported() {
         f.ok(Request::OpenDoc { id: note.id }),
         Reply::DocSnapshot { .. }
     ));
+}
+
+#[test]
+fn files_are_read_in_ranges_by_path() {
+    let mut f = Fixture::new();
+    let vault = f.create("V");
+    f.open(vault.vault_id).unwrap();
+    f.ok(Request::CreateFolder {
+        path: path(".obsidian"),
+    });
+    let data: Vec<u8> = (0..=255u8).cycle().take(10_000).collect();
+    for p in [".obsidian/app.json", "pic.bin"] {
+        f.entry(Request::WriteFile {
+            path: path(p),
+            bytes: data.clone(),
+            overwrite: false,
+            modified: None,
+        });
+    }
+    f.entry(Request::CreateNote {
+        path: path("a.md"),
+        text: "hello".into(),
+    });
+    let read =
+        |f: &mut Fixture, p: &str, offset: u64, len: u32| match f.ok(Request::ReadFileRange {
+            path: path(p),
+            offset,
+            len,
+        }) {
+            Reply::Bytes { value } => value,
+            other => panic!("{other:?}"),
+        };
+    // Ranges of a dot-folder's file and an attachment put the file back together.
+    for p in [".obsidian/app.json", "pic.bin"] {
+        let mut all = Vec::new();
+        loop {
+            let part = read(&mut f, p, all.len() as u64, 3_000);
+            if part.is_empty() {
+                break;
+            }
+            assert!(part.len() <= 3_000);
+            all.extend(part);
+        }
+        assert_eq!(all, data, "{p}");
+    }
+    assert_eq!(read(&mut f, "a.md", 1, 3), b"ell");
+    assert_eq!(read(&mut f, "a.md", 99, 3), b"");
+    assert_eq!(read(&mut f, "a.md", 0, 0), b"");
+    // No file there.
+    assert_eq!(
+        f.err(Request::ReadFileRange {
+            path: path("missing.md"),
+            offset: 0,
+            len: 4,
+        })
+        .0,
+        ErrorKind::NotFound
+    );
+    // A folder is not a file.
+    assert!(
+        f.err(Request::ReadFileRange {
+            path: path(".obsidian"),
+            offset: 0,
+            len: 4,
+        })
+        .0 != ErrorKind::Internal
+    );
 }
 
 #[test]
