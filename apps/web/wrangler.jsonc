@@ -1,0 +1,12 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  // Static assets only: no Worker script. The app is a client-side SPA (OPFS, Web Workers, Wasm).
+  "name": "robsidian-web",
+  "compatibility_date": "2026-11-01",
+  "assets": {
+    "directory": "./dist",
+    "not_found_handling": "single-page-application"
+  },
+  // Gives every version a preview URL (and the pr-<number> alias used by the deploy workflow).
+  "preview_urls": true
+}
