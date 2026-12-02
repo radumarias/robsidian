@@ -19,8 +19,9 @@ export function VaultPicker() {
   const [name, setName] = useState("My vault");
   const [confirming, setConfirming] = useState<VaultSummary | null>(null);
   const [busy, setBusy] = useState(false);
-  const [protect, setProtect] = useState(false);
   const offerPasskey = passkeysOffered();
+  // On the hosts that offer passkeys, new vaults are protected unless the user opts out.
+  const [protect, setProtect] = useState(offerPasskey);
 
   const run = async (fn: () => Promise<void>) => {
     setBusy(true);

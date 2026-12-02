@@ -60,6 +60,7 @@ try {
     await page.locator("#vault-name").fill(name);
     const protect = page.getByRole("checkbox", { name: /Protect with a passkey/ });
     assert.equal(await protect.count(), 1, `"Protect with a passkey" is offered on ${url.hostname}`);
+    assert.equal(await protect.isChecked(), true, "a new vault is protected with a passkey by default");
     await protect.check();
     await page.getByRole("button", { name: "Create vault" }).click();
     await page.getByTestId("protect-vault").waitFor();

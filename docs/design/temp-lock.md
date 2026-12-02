@@ -247,8 +247,9 @@ editors, the command palette, the quick switcher and the window hotkey listener 
 so their hotkeys do nothing.
 
 **Create.** The "Create your first vault" / "New vault" form has a checkbox "Protect with a
-passkey", off by default (an unprotected vault is created exactly as before), on the hosts
-above only. With it on:
+passkey", on by default (the owner asked on 2026-12-02 that the first visit leads straight to
+adding a passkey), on the hosts above only. Unticking it creates an unprotected vault exactly as
+before. With it on:
 
 1. The core creates the vault. The phase becomes `protecting`; the vault is not opened yet.
 2. "Protect with a passkey": the not-encryption line, "Create passkey" and "Continue without
@@ -380,8 +381,8 @@ script fails if the host does not offer passkeys).
    and offers neither unlock button; restored, the buttons are back.
 8. A second protected vault: a different fingerprint. The picker shows the first as "Locked".
 
-`vault.mjs`, `journey.mjs` and the rest of the chain run unchanged: the checkbox is off by
-default.
+`vault.mjs`, `journey.mjs` and the rest of the chain run unchanged: they use 127.0.0.1, where
+passkeys are not offered, so no checkbox is shown.
 
 Not verified: Safari (PRF with iCloud Keychain passkeys from Safari 18), Firefox, Android,
 Windows Hello and hardware keys. Chrome's virtual authenticator is the only authenticator the
