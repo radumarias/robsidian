@@ -1,0 +1,128 @@
+[
+  {
+    "name": "search_notes",
+    "description": "Full-text search over every note in the vault. Returns matching note paths with a short snippet each. Give a query, a tag, or both.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "query": { "type": "string", "minLength": 1, "description": "Words to look for in note titles and bodies." },
+        "tag": { "type": "string", "minLength": 1, "description": "Only return notes with this tag, written without the leading #." },
+        "limit": { "type": "integer", "minimum": 1, "maximum": 50, "description": "Maximum number of results. Defaults to 10." }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "read_note",
+    "description": "Return the full Markdown of one note, frontmatter included.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "path": { "type": "string", "minLength": 1, "description": "Vault-relative path of the note, such as \"Project Atlas.md\"." }
+      },
+      "required": ["path"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "create_note",
+    "description": "Create a new note. Fails if a note already exists at the path. The user reviews the change before it is written.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "path": { "type": "string", "minLength": 1, "description": "Vault-relative path of the new note, ending in .md." },
+        "content": { "type": "string", "description": "Full Markdown of the note, frontmatter included if any." }
+      },
+      "required": ["path", "content"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "append_to_note",
+    "description": "Append Markdown to the end of an existing note. The user reviews the change before it is written.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "path": { "type": "string", "minLength": 1, "description": "Vault-relative path of an existing note." },
+        "content": { "type": "string", "minLength": 1, "description": "Markdown to append, such as a list item or a task line." }
+      },
+      "required": ["path", "content"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "list_notes",
+    "description": "List note paths in the vault, or in one folder of it.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "folder": { "type": "string", "minLength": 1, "description": "Vault-relative folder. Omit it to list the whole vault." }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "list_tags",
+    "description": "List every tag used in the vault, with the number of notes that use it.",
+    "parameters": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "get_backlinks",
+    "description": "List the notes that link to a note with a [[wikilink]].",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "path": { "type": "string", "minLength": 1, "description": "Vault-relative path of the linked-to note." }
+      },
+      "required": ["path"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "set_property",
+    "description": "Set one frontmatter property of a note, creating the property if it is missing. The user reviews the change before it is written.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "path": { "type": "string", "minLength": 1, "description": "Vault-relative path of the note." },
+        "key": { "type": "string", "minLength": 1, "description": "Property name, such as \"status\"." },
+        "value": {
+          "type": ["string", "number", "boolean", "array"],
+          "items": { "type": "string" },
+          "description": "New value. Use a number for numeric properties and an array of strings for list properties."
+        }
+      },
+      "required": ["path", "key", "value"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "complete_task",
+    "description": "Mark one open task (\"- [ ]\") in a note as done. The task is found by its text; part of the text is enough if it matches one task only.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "path": { "type": "string", "minLength": 1, "description": "Vault-relative path of the note that holds the task." },
+        "task": { "type": "string", "minLength": 1, "description": "Text of the task, or a unique part of it." }
+      },
+      "required": ["path", "task"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "get_daily_note",
+    "description": "Return the daily note for a date. Daily notes live at YYYY-MM-DD.md in the vault root.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "date": { "type": "string", "format": "date", "description": "The date, as YYYY-MM-DD." }
+      },
+      "required": ["date"],
+      "additionalProperties": false
+    }
+  }
+]
