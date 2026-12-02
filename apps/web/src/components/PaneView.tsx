@@ -2,6 +2,8 @@ import { useRef } from "react";
 import type { PaneNode } from "../layout/model.ts";
 import { useShell } from "../state/index.ts";
 import { getView } from "../panels/registry.tsx";
+import { StarButton } from "../panels/StarButton.tsx";
+import { isViewPath } from "../views/paths.ts";
 import { EditorView } from "./EditorView.tsx";
 
 export function PaneView({ pane, canClose }: { pane: PaneNode; canClose: boolean }) {
@@ -58,6 +60,7 @@ export function PaneView({ pane, canClose }: { pane: PaneNode; canClose: boolean
                 >
                   {tab.title}
                 </button>
+                {!isViewPath(tab.path) && <StarButton path={tab.path} title={tab.title} className="icon-btn tab-star" />}
                 <button
                   type="button"
                   className="icon-btn tab-close"
