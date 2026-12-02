@@ -1,18 +1,19 @@
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
+import { registerAppCommands, installHotkeys, runCommand, useOverlay, formatHotkey } from "../commands/index.ts";
 import { registerBuiltinPanels } from "../panels/builtin.tsx";
 import { useShell } from "../state/index.ts";
-import type { ThemeSetting } from "../state/shell.ts";
-import { anyDirty, installDropTarget, installSingleFileSource, openFileDialog } from "../singlefile/index.ts";
+import { anyDirty, installDropTarget, installSingleFileSource } from "../singlefile/index.ts";
 import { listPanes } from "../layout/model.ts";
 import { isSingleFilePath } from "../singlefile/files.ts";
 import { PaneTree } from "./PaneTree.tsx";
 import { SettingsDialog } from "./SettingsDialog.tsx";
 import { Sidebar } from "./Sidebar.tsx";
+import { CommandPalette } from "./CommandPalette.tsx";
+import { QuickSwitcher } from "./QuickSwitcher.tsx";
 
 registerBuiltinPanels();
 installSingleFileSource();
-
-const NEXT_THEME: Record<ThemeSetting, ThemeSetting> = { system: "light", light: "dark", dark: "system" };
+registerAppCommands();
 
 function useApplySettings() {
   const { theme, fontSize } = useShell((s) => s.settings);
@@ -26,10 +27,9 @@ function useApplySettings() {
 
 export function Shell() {
   useApplySettings();
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  const overlay = useOverlay((s) => s.open);
+  const closeOverlay = useOverlay((s) => s.close);
   const theme = useShell((s) => s.settings.theme);
-  const update = useShell((s) => s.updateSettings);
-  const toggle = useShell((s) => s.toggleSidebar);
 
   // Single files do not survive a reload, so tabs restored for them would be empty.
   useEffect(() => {
@@ -50,29 +50,14 @@ export function Shell() {
     };
   }, []);
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === "b") {
-        e.preventDefault();
-        toggle("left");
-      } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === "o") {
-        e.preventDefault();
-        void openFileDialog();
-      } else if ((e.ctrlKey || e.metaKey) && e.key === ",") {
-        e.preventDefault();
-        setSettingsOpen(true);
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [toggle]);
+  useEffect(() => installHotkeys(), []);
 
   return (
     <div className="shell">
       <header className="titlebar">
         <span className="app-name">Robsidian</span>
         <div className="titlebar-actions">
-          <button type="button" className="btn" title="Open file… (Ctrl+O)" data-testid="open-file" onClick={() => void openFileDialog()}>
+          <button type="button" className="btn" title={`Open file… (${formatHotkey("Mod-Shift-o")})`} data-testid="open-file" onClick={() => void runCommand("app:open-file")}>
             Open file…
           </button>
           <button
@@ -81,11 +66,11 @@ export function Shell() {
             aria-label={`Theme: ${theme}. Switch theme`}
             title={`Theme: ${theme}`}
             data-testid="theme-toggle"
-            onClick={() => update({ theme: NEXT_THEME[theme] })}
+            onClick={() => void runCommand("app:cycle-theme")}
           >
             {theme === "dark" ? "☾" : theme === "light" ? "☀" : "◐"}
           </button>
-          <button type="button" className="icon-btn" aria-label="Settings" title="Settings (Ctrl+,)" onClick={() => setSettingsOpen(true)}>
+          <button type="button" className="icon-btn" aria-label="Settings" title={`Settings (${formatHotkey("Mod-,")})`} onClick={() => void runCommand("app:open-settings")}>
             ⚙
           </button>
         </div>
@@ -97,7 +82,9 @@ export function Shell() {
         </main>
         <Sidebar side="right" />
       </div>
-      {settingsOpen && <SettingsDialog onClose={() => setSettingsOpen(false)} />}
+      {overlay === "settings" && <SettingsDialog onClose={closeOverlay} />}
+      {overlay === "palette" && <CommandPalette />}
+      {overlay === "switcher" && <QuickSwitcher />}
     </div>
   );
 }
