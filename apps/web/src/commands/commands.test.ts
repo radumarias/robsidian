@@ -135,9 +135,14 @@ describe("every command is reachable from the palette", () => {
   }
   /** Make a command's `when` true where the situation above is not enough. */
   const moreTabs = () => useShell.getState().dispatch({ type: "openTab", path: singlePath(), title: "Second" });
+  const vaultOpen = () => vaultSession.use.setState({ phase: { phase: "open", info: { name: "V" } as VaultInfo } });
   const prepare: Record<string, () => void> = {
     // Closing goes back to the picker; with no worker in jsdom the core requests just fail.
-    "vault:switch": () => vaultSession.use.setState({ phase: { phase: "open", info: { name: "V" } as VaultInfo } }),
+    "vault:switch": vaultOpen,
+    "daily:open-today": vaultOpen,
+    "daily:open-yesterday": vaultOpen,
+    "daily:open-tomorrow": vaultOpen,
+    "templates:insert": vaultOpen,
     "app:next-tab": moreTabs,
     "app:previous-tab": moreTabs,
     "app:unbookmark-note": () => {

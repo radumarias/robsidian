@@ -12,6 +12,7 @@ import type { ThemeSetting } from "../state/shell.ts";
 import { useBookmarks, useProjects } from "../state/vaultData.ts";
 import { vaultSession } from "../vault/instance.ts";
 import { isViewPath, PASTE_NOTE_PATH } from "../views/paths.ts";
+import { registerDailyNoteCommands } from "../daily/commands.ts";
 import { registerEditorCommands } from "./editorCommands.ts";
 import { useOverlay } from "./overlay.ts";
 import { registerCommand } from "./registry.ts";
@@ -302,5 +303,6 @@ export function registerAppCommands(): void {
   registerProjectCommands();
   registerFileTreeCommands();
   registerEditorCommands();
+  registerDailyNoteCommands();
   registerPanelCommands();
 }
