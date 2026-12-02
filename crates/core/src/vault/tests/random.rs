@@ -2391,7 +2391,6 @@ fn write_file_over_an_unseen_outside_change_keeps_in_app_edits() {
 /// (its `E1l` sits inside a changed line), and the hunk went in whole at the end, so `E1l`
 /// is there twice (I2).
 #[test]
-#[ignore = "P1-02b bug: the merge by hunks can drop or undo a delete next to a hunk, and double text"]
 fn merge_by_hunks_keeps_deletes_next_to_a_hunk() {
     use crate::model::text::{merge_text, merged_string};
     for (base, onto, other, want) in [
