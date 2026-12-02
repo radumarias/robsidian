@@ -2380,10 +2380,10 @@ fn new_folder_at_a_moved_folders_path() {
 
 /// Two concurrent folder moves, each into the other (seed run 9429, 0xae3f64d836a7633d).
 /// The view breaks the cycle (E10), but on B, whose storage has `z` at `y/y`, following
-/// the view moves a folder under itself on the way: storage rejects the rename
-/// (`PathRejected`), and the folder stays at `y/y` while the view says `y/z`.
+/// the view moves a folder under itself on the way: storage rejected the rename
+/// (`PathRejected`), nothing tried another way, and the folder stayed at `y/y` while the
+/// view said `y/z`. Also seed run 6608 (0x2bed59cdc2c0f5ff).
 #[test]
-#[ignore = "P1-02b bug: a folder move the view needs is rejected by storage and never retried"]
 fn folders_moved_into_each_other() {
     let env = env(0x02C6);
     let (a, b) = pair(&env, Backend::Memory);
@@ -2412,11 +2412,11 @@ fn folders_moved_into_each_other() {
 
 /// A folder whose path another folder takes, while it moves under that folder (seed run
 /// 2766, 0x439516b7ff65a6d2). On B, `y` is at `x` and must go to `x/x`, while `o` takes
-/// `x`: files.rs `folder_to` renames `x` to `x/x` in one step, a move into itself that
-/// storage rejects, and `o` waits for `x` to be free for good. Notes created there are
-/// never written, and the flush retries without end. It needs a step through a free name.
+/// `x`: files.rs `folder_to` renamed `x` to `x/x` in one step, a move into itself that
+/// storage rejects, and `o` waited for `x` to be free for good. Notes created there were
+/// never written, and the flush retried without end. The folder now steps aside to a free
+/// hidden name first.
 #[test]
-#[ignore = "P1-02b bug: a folder that must move under its own path is never moved"]
 fn folder_moves_under_the_folder_that_takes_its_path() {
     let env = env(0x02C7);
     let (a, b) = pair(&env, Backend::Memory);
@@ -2447,6 +2447,53 @@ fn folder_moves_under_the_folder_that_takes_its_path() {
     assert_eq!(a.folders(), b.folders());
     assert_eq!(a.dirs(), a.folders());
     assert_eq!(b.dirs(), b.folders());
+}
+
+/// The same move with a note in the folder, crashed after each changing call on B: the
+/// step aside and the step on are each one op-log row, so every crash ends as the run
+/// without one, the note's file under its folder and no row left.
+#[test]
+fn crash_sweep_folder_move_under_its_own_path() {
+    super::extra::crash_sweep_by(
+        || {
+            let env = env(0x02CA);
+            let (a, b) = pair(&env, Backend::Memory);
+            a.run(a.vault.create_folder(Device::path("o"))).unwrap();
+            a.create("y/n.md", "N1n\n");
+            a.settle();
+            crate::vault::testkit::exchange(&a, &b);
+            a.run(a.vault.rename_folder(
+                Device::path("o"),
+                Device::path("x"),
+                RenameOptions::default(),
+            ))
+            .unwrap();
+            a.run(a.vault.rename_folder(
+                Device::path("y"),
+                Device::path("x/y"),
+                RenameOptions::default(),
+            ))
+            .unwrap();
+            b.run(b.vault.rename_folder(
+                Device::path("y"),
+                Device::path("x"),
+                RenameOptions::default(),
+            ))
+            .unwrap();
+            a.settle();
+            b.settle();
+            let since = b.run(b.vault.replica_state()).unwrap();
+            let items = a.run(a.vault.export_since(since)).unwrap();
+            (a, b, items)
+        },
+        |s| &mut s.1,
+        |s| {
+            let _ = s.1.run(s.1.vault.apply_remote(s.2.clone()));
+        },
+        |_| {},
+        &["N1n"],
+        |d| (d.view(), d.folders(), d.dirs(), d.tree()),
+    );
 }
 
 /// A merge loser waiting for its keeper's document keeps its file at the path it was made
