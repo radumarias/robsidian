@@ -501,6 +501,10 @@ struct World {
     /// A file edit whose call succeeded on a device that crashed meanwhile, checked after
     /// the restart for a conflict copy: `(home, added, gone)`.
     recheck: Vec<(FileId, Vec<u32>, Vec<u32>)>,
+    /// Conflict copies and the markers each held when it was made: a copy holds the
+    /// whole file (Known limit 7), so those markers may be in its note too, whatever the
+    /// copy is renamed to later.
+    copies: BTreeMap<FileId, BTreeSet<u32>>,
     trace: Vec<String>,
     stats: Stats,
 }
@@ -552,6 +556,7 @@ impl World {
             strict: env_number("ROBSIDIAN_PROP_STRICT").is_some_and(|v| v != 0),
             kept: Vec::new(),
             recheck: Vec::new(),
+            copies: BTreeMap::new(),
             trace: Vec::new(),
             stats: Stats::default(),
         }
@@ -756,9 +761,11 @@ impl World {
     fn drain(&mut self) -> Result<(), Fail> {
         for d in 0..self.devs.len() {
             let crashed = self.devs[d].crash.crashed();
+            let mut copied = false;
             while let Some(Some(event)) = self.env.run_until(self.subs[d].next(), 1) {
                 if let Event::Warning { error } = event {
                     let code = error.fields().code;
+                    copied |= code == crate::api::ErrorCode::ConflictCopy;
                     self.stats.bump(format!("warning {code:?}"));
                     self.log(format!(
                         "    d{d} warning {code:?}: {}",
@@ -774,8 +781,34 @@ impl World {
                     }
                 }
             }
+            if copied && !crashed {
+                self.note_copies(d);
+            }
         }
         Ok(())
+    }
+
+    /// Records the conflict copies visible on a device that were not known yet.
+    fn note_copies(&mut self, d: usize) {
+        let new: Vec<FileId> = self.devs[d]
+            .view()
+            .into_iter()
+            .filter(|(id, path)| is_copy(path) && !self.copies.contains_key(id))
+            .map(|(id, _)| id)
+            .collect();
+        if new.is_empty() {
+            return;
+        }
+        let Ok(docs) = self.devs[d].doc_texts() else {
+            return;
+        };
+        for id in new {
+            let held = docs
+                .get(&id)
+                .map(|t| tokens(t).into_iter().map(|(_, _, m)| m).collect())
+                .unwrap_or_default();
+            self.copies.insert(id, held);
+        }
     }
 
     fn restart(&mut self, d: usize) {
@@ -1834,7 +1867,7 @@ impl World {
                     if mark.token != text[s..e] {
                         return Err(format!("mangled: {path} on d{d} holds {:?}", &text[s..e]));
                     }
-                    if is_copy(path) {
+                    if is_copy(path) || self.copies.get(id).is_some_and(|held| held.contains(&m)) {
                         self.stats.bump("marker in a conflict copy");
                         continue;
                     }
