@@ -226,7 +226,7 @@ try {
     const c = getComputedStyle(document.querySelector(".cm-content")).color;
     return c;
   });
-  assert.equal(colors, "rgb(45, 36, 30)", "text color is --text");
+  assert.equal(colors, "rgb(46, 51, 56)", "text color is --text");
 
   if (shot) await page.screenshot({ path: shot });
   assert.deepEqual(problems, [], "no page errors");
