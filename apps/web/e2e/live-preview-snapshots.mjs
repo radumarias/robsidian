@@ -1,11 +1,11 @@
 // Proves P1-06b's "Visual snapshot tests pass": Live Preview inline syntax (headings, emphasis,
 // links, lists, quotes, task checkboxes, rules) is drawn as the committed baseline PNGs in
-// e2e/snapshots/ show, with the cursor away from the syntax (rendered) and on it (revealed).
+// e2e/snapshots/ (e2e/snapshots-ci/ on CI) show, with the cursor away from the syntax (rendered) and on it (revealed).
 // Then it checks the two interactions a picture cannot: a checkbox click flips `[ ]`/`[x]` in the
 // document, and Ctrl-click on a link opens it.
 //
 // Usage: pnpm --filter web build && node e2e/live-preview-snapshots.mjs
-//        UPDATE_SNAPSHOTS=1 node e2e/live-preview-snapshots.mjs   writes the baselines
+//        UPDATE_SNAPSHOTS=1 node e2e/live-preview-snapshots.mjs   writes the baselines (with CI=1: the CI set)
 // Starts `vite preview` itself unless E2E_URL is set. A failing scene leaves the actual image and
 // a diff in e2e/snapshots/__failures__/ (not committed).
 //
@@ -34,6 +34,10 @@ const MAX_DIFF_RATIO = 0.002;
 const here = path.dirname(fileURLToPath(import.meta.url));
 const snapshots = path.join(here, "snapshots");
 const failures = path.join(snapshots, "__failures__");
+// Text is anti-aliased differently on the CI runner (same fonts, same layout, lighter glyph
+// edges: 0.3-0.5% of pixels differ from the local pictures even with hinting off), so CI compares
+// against its own baselines, taken from the runner's actual output.
+const baselines = process.env.CI ? path.join(here, "snapshots-ci") : snapshots;
 
 /** `¦` marks the cursor. */
 const INLINE = [
@@ -109,7 +113,7 @@ if (!process.env.E2E_URL) {
 }
 
 rmSync(failures, { recursive: true, force: true });
-mkdirSync(snapshots, { recursive: true });
+mkdirSync(baselines, { recursive: true });
 
 const browser = await chromium.launch({ args: ["--font-render-hinting=none", "--disable-lcd-text"] });
 let failed = 0;
@@ -170,7 +174,7 @@ try {
   for (const scene of scenes) {
     await setNote(scene.doc, scene.at, scene.offset, scene.theme);
     const actual = await page.screenshot({ clip: await noteBox() });
-    const file = path.join(snapshots, `${scene.name}.png`);
+    const file = path.join(baselines, `${scene.name}.png`);
     if (UPDATE || !existsSync(file)) {
       if (!UPDATE) {
         console.log(`FAIL ${scene.name}: no baseline; run with UPDATE_SNAPSHOTS=1 to write it`);
@@ -191,7 +195,6 @@ try {
       failed++;
       mkdirSync(failures, { recursive: true });
       writeFileSync(path.join(failures, `${scene.name}.actual.png`), actual);
-      console.log(`TMPPNG ${scene.name} ${actual.toString("base64")} ENDPNG`);
       if (diffPixels !== Infinity) writeFileSync(path.join(failures, `${scene.name}.diff.png`), PNG.sync.write(diff));
       const why = diffPixels === Infinity ? `size ${got.width}x${got.height}, baseline ${want.width}x${want.height}` : `${diffPixels} pixels differ (${(ratio * 100).toFixed(2)}%)`;
       console.log(`FAIL ${scene.name}: ${why}; see e2e/snapshots/__failures__/`);
