@@ -24,6 +24,10 @@ pub(crate) mod persist;
 pub(crate) mod replica;
 mod scan;
 mod subscription;
+#[cfg(test)]
+pub(crate) mod testkit;
+#[cfg(test)]
+mod tests;
 
 use core::future::Future;
 use core::pin::Pin;
