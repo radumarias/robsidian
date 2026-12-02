@@ -1,6 +1,44 @@
 # robsidian
 
-Obsidian opinionated clone
+> [!WARNING]
+> Robsidian is in active development: things change and break often, and notes are not encrypted at rest yet. Do not use it for data you cannot afford to lose.
+
+Robsidian is an opinionated, Obsidian-compatible Markdown notes app. Your notes stay plain
+`.md` files that open unchanged in Obsidian. One Rust core runs the web, desktop and mobile
+apps, every AI model runs on your device, and sync goes through servers that only ever see
+ciphertext. Today the web app works; desktop, the on-device agent, sync and mobile are
+planned.
+
+Try the web app: <https://robsidian-web.42dev.workers.dev>
+
+## How it works
+
+```mermaid
+flowchart LR
+  web["Web app<br/>React + CodeMirror 6"] -- "Wasm in a Web Worker" --> core["robsidian-core<br/>(Rust, yrs)"]
+  desk["Desktop<br/>GPUI + editor webview"] -.-> core
+  mobile["Android, iOS<br/>editor WebView"] -.->|"UniFFI"| core
+  core --> files[("Vault files<br/>.md, OPFS on web")]
+  core -.->|"encrypted updates"| relay["Cloudflare Durable Object<br/>ciphertext only"]
+  classDef planned stroke-dasharray: 5 5,color:#777
+  class desk,mobile,relay planned
+```
+
+Dashed parts are planned.
+
+- **One core.** `robsidian-core` holds all the logic: the vault, the document model, the
+  index and search. The web app runs it as Wasm in a Web Worker; desktop and mobile will
+  call it natively.
+- **Notes are Yjs documents.** The editor (CodeMirror 6 with `yjs`) and the core (`yrs`)
+  exchange Yjs updates, and the core writes the Markdown back to the note's file.
+- **Built today:** the web app, with vaults stored in SQLite in the browser's private
+  storage (OPFS), Live Preview, backlinks, tags, full-text search and a temporary passkey
+  lock.
+- **Planned:** a GPUI desktop app (Phase 2), an on-device agent (Phase 3), end-to-end
+  encrypted sync with post-quantum keys (Phase 4), Android and iOS (Phases 6 and 9).
+
+Read [docs/architecture.md](docs/architecture.md) for the diagrams, the code map and the
+design notes.
 
 ## Build
 
