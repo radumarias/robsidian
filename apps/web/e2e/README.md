@@ -34,8 +34,14 @@ artifact. Whether the job passes can only be seen once the branch is pushed.
 - There is no automatic retry: a flaky script should be fixed, not repeated.
 - `livepreview-math-mermaid.mjs` compared PNGs byte for byte, which fails on any other machine
   (the same pixels, a different encoding); it now uses pixelmatch with the same 0.2% tolerance.
-- `live-preview-snapshots.mjs` pins DejaVu Sans / Mono and a 1000x900 viewport and tolerates 0.2%
-  of the pixels differing, which absorbs anti-aliasing differences between machines but not a
-  missing underline. If the CI runner's rendering still differs, download the `e2e-failures`
-  artifact, check the diffs, and regenerate the baselines with `pnpm --filter web e2e:snapshots:update`
-  on the runner's rendering (or raise `MAX_DIFF_RATIO` with the reason written next to it).
+- `live-preview-snapshots.mjs` pins DejaVu Sans / Mono, a 1000x900 viewport and a tolerance of
+  0.2% of the pixels, which absorbs anti-aliasing noise but not a missing underline.
+- The four picture-comparing scripts (`live-preview-snapshots`, `live-preview-blocks`,
+  `live-preview-tables`, `livepreview-math-mermaid`) share `lib/snapshot-env.mjs`: Chromium runs
+  with `--font-render-hinting=none`, and with `CI` set they compare against `e2e/snapshots-ci/`,
+  local runs against `e2e/snapshots/`. The CI runner's Chromium draws the same fonts with the
+  same layout but lighter glyph edges (0.3-1.6% of pixels differ from the local pictures, found
+  by reading the runner's actual images from the job log), so it needs its own set. On CI a
+  missing baseline fails the script instead of being written. When a scene changes on purpose, regenerate both: `pnpm --filter web
+  e2e:snapshots:update` locally, and for the CI set take the `*.actual.png` files from the
+  `e2e-failures` artifact into `e2e/snapshots-ci/` as the baselines.

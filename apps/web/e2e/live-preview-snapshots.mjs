@@ -1,11 +1,11 @@
 // Proves P1-06b's "Visual snapshot tests pass": Live Preview inline syntax (headings, emphasis,
 // links, lists, quotes, task checkboxes, rules) is drawn as the committed baseline PNGs in
-// e2e/snapshots/ show, with the cursor away from the syntax (rendered) and on it (revealed).
+// e2e/snapshots/ (e2e/snapshots-ci/ on CI) show, with the cursor away from the syntax (rendered) and on it (revealed).
 // Then it checks the two interactions a picture cannot: a checkbox click flips `[ ]`/`[x]` in the
 // document, and Ctrl-click on a link opens it.
 //
 // Usage: pnpm --filter web build && node e2e/live-preview-snapshots.mjs
-//        UPDATE_SNAPSHOTS=1 node e2e/live-preview-snapshots.mjs   writes the baselines
+//        UPDATE_SNAPSHOTS=1 node e2e/live-preview-snapshots.mjs   writes the baselines (with CI=1: the CI set)
 // Starts `vite preview` itself unless E2E_URL is set. A failing scene leaves the actual image and
 // a diff in e2e/snapshots/__failures__/ (not committed).
 //
@@ -16,10 +16,11 @@
 // Baselines are rendered on Linux with DejaVu installed; regenerate them on another platform.
 import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 import assert from "node:assert/strict";
+import { baselineDir, launchOptions, mayWriteMissing } from "./lib/snapshot-env.mjs";
 
 const require = createRequire(import.meta.url);
 const { chromium } = require("playwright");
@@ -34,6 +35,10 @@ const MAX_DIFF_RATIO = 0.002;
 const here = path.dirname(fileURLToPath(import.meta.url));
 const snapshots = path.join(here, "snapshots");
 const failures = path.join(snapshots, "__failures__");
+// Text is anti-aliased differently on the CI runner (same fonts, same layout, lighter glyph
+// edges: 0.3-0.5% of pixels differ from the local pictures even with hinting off), so CI compares
+// against its own baselines, taken from the runner's actual output.
+const baselines = baselineDir(here);
 
 /** `¦` marks the cursor. */
 const INLINE = [
@@ -109,9 +114,9 @@ if (!process.env.E2E_URL) {
 }
 
 rmSync(failures, { recursive: true, force: true });
-mkdirSync(snapshots, { recursive: true });
+mkdirSync(baselines, { recursive: true });
 
-const browser = await chromium.launch();
+const browser = await chromium.launch(launchOptions);
 let failed = 0;
 try {
   const ctx = await browser.newContext({ viewport: { width: 1000, height: 900 }, deviceScaleFactor: 1, colorScheme: "light", reducedMotion: "reduce" });
@@ -170,8 +175,8 @@ try {
   for (const scene of scenes) {
     await setNote(scene.doc, scene.at, scene.offset, scene.theme);
     const actual = await page.screenshot({ clip: await noteBox() });
-    const file = path.join(snapshots, `${scene.name}.png`);
-    if (UPDATE || !existsSync(file)) {
+    const file = path.join(baselines, `${scene.name}.png`);
+    if (UPDATE || mayWriteMissing(file)) {
       if (!UPDATE) {
         console.log(`FAIL ${scene.name}: no baseline; run with UPDATE_SNAPSHOTS=1 to write it`);
         failed++;
