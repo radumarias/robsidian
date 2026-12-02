@@ -7,6 +7,7 @@ import {
   type DocEvent,
   type Epoch,
   type Event as CoreEvent,
+  type FileEntry,
   type ReplyFor,
   type Request,
   type RequestId,
@@ -87,6 +88,8 @@ export class CoreClient {
   private readonly docListeners = new Set<(session: SessionId, event: DocEvent) => void>();
   private readonly epochListeners = new Set<(epoch: Epoch) => void>();
   private waiting: Array<() => void> = [];
+  private readonly devPending = new Map<number, { resolve: (value: unknown) => void; reject: (error: Error) => void }>();
+  private nextDevId = 1;
   private nextId = 1;
   private current: CoreStatus = { state: "starting" };
 
@@ -159,6 +162,20 @@ export class CoreClient {
         },
         { once: true },
       );
+    });
+  }
+
+  /**
+   * TEMPORARY, for development and the end-to-end tests (`DevRequest` in `host.ts`): opens an
+   * in-memory vault in the worker with `notes` (`[path, text]` pairs) and resolves with their
+   * entries. Goes once `openVault` with the `memory` spec and `createNote` are wired (P1-01c).
+   */
+  async openScratchVault(notes: [string, string][]): Promise<FileEntry[]> {
+    await this.whenReady();
+    const id = this.nextDevId++;
+    return new Promise<FileEntry[]>((resolve, reject) => {
+      this.devPending.set(id, { resolve: resolve as (value: unknown) => void, reject });
+      this.worker.postMessage({ type: "dev", id, op: "openScratchVault", notes } as unknown as ClientMessage);
     });
   }
 
@@ -238,6 +255,14 @@ export class CoreClient {
       case "fatal":
         this.fail("the core crashed");
         break;
+      case "devReply" as ServerMessage["type"]: {
+        const reply = data as unknown as { id: number; ok: boolean; value: unknown };
+        const pending = this.devPending.get(reply.id);
+        this.devPending.delete(reply.id);
+        if (reply.ok) pending?.resolve(reply.value);
+        else pending?.reject(new Error(String(reply.value)));
+        break;
+      }
       default:
         // An unknown ServerMessage type is ignored (worker-protocol.md, "Envelope").
         break;

@@ -4,6 +4,7 @@ import { registerBuiltinPanels } from "../panels/builtin.tsx";
 import { useShell } from "../state/index.ts";
 import { anyDirty, installDropTarget, installSingleFileSource } from "../singlefile/index.ts";
 import { installFileTree } from "../filetree/index.ts";
+import { installScratchVault, wantsScratchVault } from "../editor/yjs/scratchVault.ts";
 import { listPanes } from "../layout/model.ts";
 import { isSingleFilePath } from "../singlefile/files.ts";
 import { PaneTree } from "./PaneTree.tsx";
@@ -16,6 +17,8 @@ registerBuiltinPanels();
 installSingleFileSource();
 registerAppCommands();
 installFileTree();
+// TEMPORARY until the vault picker (P1-01c): `?scratch-vault` binds notes to the core.
+if (wantsScratchVault()) void installScratchVault();
 
 function useApplySettings() {
   const { theme, fontSize } = useShell((s) => s.settings);

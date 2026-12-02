@@ -150,8 +150,9 @@ change fail with `interrupted`/`leaderChanged` (see [Leader change](#leader-chan
 | `subscribe` | | `subscribed` | session | | `Vault::subscribe` |
 | `unsubscribe` | `sub` | `unit` | session | | `Subscription::close` |
 
-The dispatcher answers every request but `parseMarkdown` with `unsupported`/`capability`
-until a row wires it: P1-05a, P1-08a and P1-08b for the requests their `Vault` methods
+The dispatcher answers every request but `parseMarkdown` and the document requests
+(`openDoc`, `applyUpdate`, `closeDoc`, wired by P1-05a) with `unsupported`/`capability`
+until a row wires it: P1-08a and P1-08b for the requests their `Vault` methods
 serve, P1-01b for the registry, and P1-15b for `listFiles`, `readFileRange` and the
 uploads, which add their `Vault` methods then. P1-02b filled in the tree, content, file
 and folder methods of `Vault` but does not wire them: a separate row wires `openVault`
