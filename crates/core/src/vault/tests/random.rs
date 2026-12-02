@@ -2340,6 +2340,54 @@ fn crash_sweep_create_over_an_untracked_file() {
     panic!("the sweep never finished");
 }
 
+/// I2, seed run 17417 (0xd8d7159e7d965137): a note's file changed outside the app, not
+/// merged yet, and the note moved. A crash after the file's rename and before the move's
+/// record left the `Rename` row; recovery found the file at the new path, but with bytes
+/// that matched neither the record's hash nor anything else it knew, so it ended the row
+/// and left the record at the old path. The scan then imported the moved file as a new
+/// note, holding the note's text a second time (or, as here, the note went to the trash
+/// as gone and the import took its place). The file moved is the note's: it is recorded
+/// at the new path with its old stat, so the outside change is merged.
+#[test]
+fn crash_sweep_move_of_a_file_changed_outside() {
+    for n in 0..200 {
+        let env = env(0x02D0);
+        let mut d = Device::new(&env, Backend::Memory);
+        let id = d.create("a.md", "A1a\n");
+        d.settle();
+        d.write_outside("a.md", b"A1aI8r\n");
+        d.crash_after(n);
+        let moved = d
+            .run(
+                d.vault
+                    .rename(id, Device::path("b.md"), RenameOptions::default()),
+            )
+            .is_ok();
+        d.settle();
+        let crashed = d.crash.crashed();
+        d.revive();
+        d.restart();
+        d.settle();
+        let texts: Vec<String> = d.view().keys().map(|id| d.text(*id)).collect();
+        let count = |marker: &str| texts.iter().filter(|t| t.contains(marker)).count();
+        assert_eq!(count("A1a"), 1, "after a crash at {n}: {texts:?}");
+        assert_eq!(count("I8r"), 1, "after a crash at {n}: {texts:?}");
+        if moved {
+            let view = d.view();
+            assert_eq!(
+                view.get(&id).map(String::as_str),
+                Some("b.md"),
+                "after a crash at {n}: {view:?}"
+            );
+        }
+        assert_eq!(d.op_rows(), 0, "op-log rows left after a crash at {n}");
+        if !crashed {
+            return;
+        }
+    }
+    panic!("the sweep never finished");
+}
+
 /// I3 (deleted text back), seed run 1257 (0x4a4d1685ad114474) in strict mode: a twin
 /// loser's edits reach its keeper as the loser's diff against the keeper's state vector,
 /// made only when that state vector did not cover the loser's. A delete adds nothing to a
