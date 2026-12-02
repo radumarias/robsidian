@@ -3,8 +3,9 @@
 //!
 //! - A 5,000-note synthetic vault indexes within [`BUILD_MS`], and an edit of a 20 KB
 //!   note updates the index within [`EDIT_MS`], writing only that note's rows.
-//! - The same vault in OPFS, reopened: the index phase after the scan (every stored
-//!   document decoded, the index built) takes at most [`REOPEN_INDEX_MS`].
+//! - The same vault in OPFS, reopened: the scan of the unchanged files takes at most
+//!   [`SCAN_MS`] (P1-15a), and the index phase after it (every stored document decoded, the
+//!   index built) at most [`REOPEN_INDEX_MS`].
 //!
 //! Run with `scripts/test-wasm-browser.sh --release --test index_browser -- --nocapture`
 //! (see that script).
@@ -32,6 +33,10 @@ wasm_bindgen_test_configure!(run_in_dedicated_worker);
 const BUILD_MS: f64 = 3_000.0;
 const EDIT_MS: f64 = 8.0;
 const REOPEN_INDEX_MS: f64 = 5_000.0;
+/// The scan of an unchanged 5,000-note vault at open, in OPFS. It took 4.8 to 9.6 s while
+/// each statement was its own transaction; with the connection's lock kept (P1-15a), 0.6 to
+/// 0.9 s.
+const SCAN_MS: f64 = 2_000.0;
 
 #[wasm_bindgen]
 extern "C" {
@@ -239,7 +244,9 @@ async fn a_five_thousand_note_vault_reopens_within_the_budget() {
         reopen - scanned
     );
     let build = reopen - scanned;
+    let scan = scanned - opened;
     if !cfg!(debug_assertions) {
+        assert!(scan <= SCAN_MS, "the scan took {scan} ms");
         assert!(build <= REOPEN_INDEX_MS, "the index phase took {build} ms");
     }
 }
