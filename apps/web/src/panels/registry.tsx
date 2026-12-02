@@ -22,7 +22,7 @@ export interface ViewDefinition {
   render: () => ReactNode;
 }
 
-/** Context handed to an editor view; P1-05 replaces the placeholder with CodeMirror. */
+/** Context handed to the note editor (`editor/EditorView.tsx`) for a note tab. */
 export interface EditorViewProps {
   path: string;
   title: string;

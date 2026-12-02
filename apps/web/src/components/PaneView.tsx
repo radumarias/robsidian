@@ -1,10 +1,12 @@
-import { useRef } from "react";
+import { lazy, Suspense, useRef } from "react";
 import type { PaneNode } from "../layout/model.ts";
 import { useShell } from "../state/index.ts";
 import { getView } from "../panels/registry.tsx";
 import { StarButton } from "../panels/StarButton.tsx";
 import { isViewPath } from "../views/paths.ts";
-import { EditorView } from "./EditorView.tsx";
+
+// CodeMirror and the HTML converter load when the first note opens, not with the shell.
+const EditorView = lazy(() => import("../editor/EditorView.tsx").then((m) => ({ default: m.EditorView })));
 
 export function PaneView({ pane, canClose }: { pane: PaneNode; canClose: boolean }) {
   const dispatch = useShell((s) => s.dispatch);
@@ -108,7 +110,11 @@ export function PaneView({ pane, canClose }: { pane: PaneNode; canClose: boolean
       </div>
       <div role="tabpanel" id={`${pane.id}-panel`} aria-labelledby={active ? `${active.id}-tab` : undefined} className="pane-body">
         {active ? (
-          (getView(active.path)?.render() ?? <EditorView path={active.path} title={active.title} />)
+          (getView(active.path)?.render() ?? (
+            <Suspense fallback={<div className="pane-empty muted">Loading editor</div>}>
+              <EditorView path={active.path} title={active.title} />
+            </Suspense>
+          ))
         ) : (
           <div className="pane-empty muted">No note open. Pick one from the sidebar.</div>
         )}
