@@ -4,6 +4,8 @@ import { useShell } from "../state/index.ts";
 import { getView } from "../panels/registry.tsx";
 import { StarButton } from "../panels/StarButton.tsx";
 import { isViewPath } from "../views/paths.ts";
+import { confirmClose } from "../singlefile/close.ts";
+import { useDirty } from "../singlefile/hooks.ts";
 
 // CodeMirror and the HTML converter load when the first note opens, not with the shell.
 const EditorView = lazy(() => import("../editor/EditorView.tsx").then((m) => ({ default: m.EditorView })));
@@ -13,6 +15,10 @@ export function PaneView({ pane, canClose }: { pane: PaneNode; canClose: boolean
   const focused = useShell((s) => s.layout.focusedPaneId === pane.id);
   const tabRefs = useRef(new Map<string, HTMLElement>());
   const active = pane.tabs.find((t) => t.id === pane.activeTabId);
+
+  const closeTab = (tabId: string) => {
+    if (confirmClose(useShell.getState().layout, pane.id, [tabId])) dispatch({ type: "closeTab", paneId: pane.id, tabId });
+  };
 
   const moveTo = (index: number) => {
     const tab = pane.tabs[(index + pane.tabs.length) % pane.tabs.length];
@@ -48,19 +54,20 @@ export function PaneView({ pane, canClose }: { pane: PaneNode; canClose: boolean
                   className="tab-label"
                   onClick={() => dispatch({ type: "activateTab", paneId: pane.id, tabId: tab.id })}
                   onAuxClick={(e) => {
-                    if (e.button === 1) dispatch({ type: "closeTab", paneId: pane.id, tabId: tab.id });
+                    if (e.button === 1) closeTab(tab.id);
                   }}
                   onKeyDown={(e) => {
                     if (e.key === "ArrowRight") moveTo(i + 1);
                     else if (e.key === "ArrowLeft") moveTo(i - 1);
                     else if (e.key === "Home") moveTo(0);
                     else if (e.key === "End") moveTo(pane.tabs.length - 1);
-                    else if (e.key === "Delete") dispatch({ type: "closeTab", paneId: pane.id, tabId: tab.id });
+                    else if (e.key === "Delete") closeTab(tab.id);
                     else return;
                     e.preventDefault();
                   }}
                 >
                   {tab.title}
+                  <DirtyDot path={tab.path} />
                 </button>
                 {!isViewPath(tab.path) && <StarButton path={tab.path} title={tab.title} className="icon-btn tab-star" />}
                 <button
@@ -68,7 +75,7 @@ export function PaneView({ pane, canClose }: { pane: PaneNode; canClose: boolean
                   className="icon-btn tab-close"
                   aria-label={`Close ${tab.title}`}
                   tabIndex={-1}
-                  onClick={() => dispatch({ type: "closeTab", paneId: pane.id, tabId: tab.id })}
+                  onClick={() => closeTab(tab.id)}
                 >
                   ×
                 </button>
@@ -101,7 +108,9 @@ export function PaneView({ pane, canClose }: { pane: PaneNode; canClose: boolean
               className="icon-btn"
               aria-label="Close pane"
               title="Close pane"
-              onClick={() => dispatch({ type: "closePane", paneId: pane.id })}
+              onClick={() => {
+                if (confirmClose(useShell.getState().layout, pane.id, pane.tabs.map((t) => t.id))) dispatch({ type: "closePane", paneId: pane.id });
+              }}
             >
               ×
             </button>
@@ -120,5 +129,16 @@ export function PaneView({ pane, canClose }: { pane: PaneNode; canClose: boolean
         )}
       </div>
     </section>
+  );
+}
+
+/** A dot after the tab title while a single file has unsaved edits. */
+function DirtyDot({ path }: { path: string }) {
+  const dirty = useDirty(path);
+  if (!dirty) return null;
+  return (
+    <span className="tab-dirty" role="img" aria-label="unsaved changes" data-testid="dirty-indicator">
+      {" ●"}
+    </span>
   );
 }

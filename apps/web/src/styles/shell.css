@@ -653,3 +653,10 @@ input {
   margin: 0 0 4px;
   padding: 0 8px;
 }
+.tab-dirty {
+  color: var(--accent);
+}
+.drop-active .main {
+  outline: 2px dashed var(--accent);
+  outline-offset: -4px;
+}

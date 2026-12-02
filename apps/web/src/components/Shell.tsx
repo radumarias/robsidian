@@ -2,11 +2,15 @@ import { useEffect, useState } from "react";
 import { registerBuiltinPanels } from "../panels/builtin.tsx";
 import { useShell } from "../state/index.ts";
 import type { ThemeSetting } from "../state/shell.ts";
+import { anyDirty, installDropTarget, installSingleFileSource, openFileDialog } from "../singlefile/index.ts";
+import { listPanes } from "../layout/model.ts";
+import { isSingleFilePath } from "../singlefile/files.ts";
 import { PaneTree } from "./PaneTree.tsx";
 import { SettingsDialog } from "./SettingsDialog.tsx";
 import { Sidebar } from "./Sidebar.tsx";
 
 registerBuiltinPanels();
+installSingleFileSource();
 
 const NEXT_THEME: Record<ThemeSetting, ThemeSetting> = { system: "light", light: "dark", dark: "system" };
 
@@ -27,11 +31,33 @@ export function Shell() {
   const update = useShell((s) => s.updateSettings);
   const toggle = useShell((s) => s.toggleSidebar);
 
+  // Single files do not survive a reload, so tabs restored for them would be empty.
+  useEffect(() => {
+    const { layout, dispatch } = useShell.getState();
+    for (const pane of listPanes(layout.root))
+      for (const tab of pane.tabs) if (isSingleFilePath(tab.path)) dispatch({ type: "closeTab", paneId: pane.id, tabId: tab.id });
+  }, []);
+
+  useEffect(() => {
+    const stop = installDropTarget();
+    const warn = (e: BeforeUnloadEvent) => {
+      if (anyDirty()) e.preventDefault();
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => {
+      stop();
+      window.removeEventListener("beforeunload", warn);
+    };
+  }, []);
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === "b") {
         e.preventDefault();
         toggle("left");
+      } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === "o") {
+        e.preventDefault();
+        void openFileDialog();
       } else if ((e.ctrlKey || e.metaKey) && e.key === ",") {
         e.preventDefault();
         setSettingsOpen(true);
@@ -46,6 +72,9 @@ export function Shell() {
       <header className="titlebar">
         <span className="app-name">Robsidian</span>
         <div className="titlebar-actions">
+          <button type="button" className="btn" title="Open file… (Ctrl+O)" data-testid="open-file" onClick={() => void openFileDialog()}>
+            Open file…
+          </button>
           <button
             type="button"
             className="icon-btn"
