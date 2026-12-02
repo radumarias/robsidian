@@ -6,7 +6,7 @@ use crate::markdown::{LinkTarget, NoteMetadata};
 
 /// A heading as Obsidian compares it: the characters that cannot appear in a link
 /// (`# | ^ : [ ]`) count as spaces, runs of white space are one space, case is ignored.
-fn heading_key(text: &str) -> String {
+pub(crate) fn heading_key(text: &str) -> String {
     let spaced: String = text
         .chars()
         .map(|c| {
@@ -20,14 +20,13 @@ fn heading_key(text: &str) -> String {
     fold(&spaced.split_whitespace().collect::<Vec<_>>().join(" "))
 }
 
-/// Whether `wanted` (the parts of `A#B#C`, in order) names a heading of the note: the last
-/// part is the heading, and each earlier part is one of its ancestors, in order.
-fn has_heading(meta: &NoteMetadata, wanted: &[String]) -> bool {
-    let Some((last, parents)) = wanted.split_last() else {
-        return false;
-    };
+/// The index in `meta.headings` of the heading `wanted` (the parts of `A#B#C`, in order)
+/// names: the last part is the heading, and each earlier part is one of its ancestors, in
+/// order. The first such heading wins.
+pub(crate) fn find_heading(meta: &NoteMetadata, wanted: &[String]) -> Option<usize> {
+    let (last, parents) = wanted.split_last()?;
     let mut stack: Vec<(u8, String)> = Vec::new();
-    for heading in &meta.headings {
+    for (at, heading) in meta.headings.iter().enumerate() {
         while stack
             .last()
             .is_some_and(|(level, _)| *level >= heading.level)
@@ -38,12 +37,21 @@ fn has_heading(meta: &NoteMetadata, wanted: &[String]) -> bool {
         if key == *last {
             let mut ancestors = stack.iter().map(|(_, k)| k);
             if parents.iter().all(|p| ancestors.any(|a| a == p)) {
-                return true;
+                return Some(at);
             }
         }
         stack.push((heading.level, key));
     }
-    false
+    None
+}
+
+/// The parts of a link's `heading` (`A#B#C`) as comparison keys; empty parts are dropped.
+pub(crate) fn heading_parts(heading: &str) -> Vec<String> {
+    heading
+        .split('#')
+        .map(heading_key)
+        .filter(|k| !k.is_empty())
+        .collect()
 }
 
 /// What the heading or block of `target` came to, in the note described by `meta`. Call it
@@ -54,12 +62,7 @@ fn has_heading(meta: &NoteMetadata, wanted: &[String]) -> bool {
 #[must_use]
 pub fn check_fragment(meta: &NoteMetadata, target: &LinkTarget) -> Fragment {
     if let Some(heading) = &target.heading {
-        let wanted: Vec<String> = heading
-            .split('#')
-            .map(heading_key)
-            .filter(|k| !k.is_empty())
-            .collect();
-        if has_heading(meta, &wanted) {
+        if find_heading(meta, &heading_parts(heading)).is_some() {
             Fragment::Heading
         } else {
             Fragment::MissingHeading

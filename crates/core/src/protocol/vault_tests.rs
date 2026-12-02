@@ -757,6 +757,53 @@ fn document_sessions_follow_the_open_vault() {
 }
 
 #[test]
+fn link_queries_are_served_through_the_dispatcher() {
+    let mut f = Fixture::new();
+    let vault = f.create("V");
+    f.open(vault.vault_id).unwrap();
+    let mut make = |p: &str, text: &str| {
+        f.entry(Request::CreateNote {
+            path: path(p),
+            text: text.to_owned(),
+        })
+    };
+    let target = make(
+        "Target.md",
+        "---\naliases: [Goal]\n---\n# Target\n\n## Part\n\nbody\n",
+    );
+    let source = make("Source.md", "[[Target#Part]]\n");
+
+    let wanted = |path: &str, heading: Option<&str>| crate::api::LinkTarget {
+        path: path.to_owned(),
+        heading: heading.map(str::to_owned),
+        block: None,
+    };
+    let Reply::ResolvedTargets { value } = f.ok(Request::ResolveLinks {
+        from: source.id,
+        targets: vec![wanted("Target", Some("Part")), wanted("Nope", None)],
+    }) else {
+        panic!("resolved targets")
+    };
+    assert_eq!(value.len(), 2);
+    assert!(matches!(
+        value[0].resolution,
+        crate::api::Resolution::Resolved { id, fragment: crate::api::Fragment::Heading, .. } if id == target.id
+    ));
+    assert!(value[0].range.is_some());
+    assert_eq!(value[1].resolution, crate::api::Resolution::Unresolved);
+
+    let Reply::LinkSuggestions { value } = f.ok(Request::SuggestLinks {
+        from: source.id,
+        query: "go".to_owned(),
+        limit: 10,
+    }) else {
+        panic!("link suggestions")
+    };
+    let inserts: Vec<_> = value.iter().map(|s| s.insert.as_str()).collect();
+    assert_eq!(inserts, ["Target|Goal"]);
+}
+
+#[test]
 fn index_queries_are_served_through_the_dispatcher() {
     let mut f = Fixture::new();
     let vault = f.create("V");

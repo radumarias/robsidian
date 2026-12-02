@@ -37,6 +37,7 @@ pub use model::{
     BlockId, Callout, Fold, Frontmatter, Heading, Link, LinkKind, LinkTarget, NoteMetadata,
     PropertyLink, PropertyValue, Span, Tag, Task,
 };
+pub(crate) use utf16::offsets_to_utf16;
 
 use comrak::{Arena, Options, parse_document};
 use source::SourceMap;

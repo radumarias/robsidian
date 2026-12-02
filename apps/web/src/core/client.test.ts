@@ -99,6 +99,9 @@ describe("CoreClient", () => {
     await expect(ask(client.outline(id), { type: "outline", id }, { type: "headings", value: [] })).resolves.toEqual([]);
     await expect(ask(client.tasks(), { type: "tasks", id: null }, { type: "taskRefs", value: [] })).resolves.toEqual([]);
     await expect(ask(client.search("grace"), { type: "search", query: "grace", limit: 50 }, { type: "searchHits", value: [] })).resolves.toEqual([]);
+    const target = { path: "Note", heading: null, block: null };
+    await expect(ask(client.resolveLinks(id, [target]), { type: "resolveLinks", from: id, targets: [target] }, { type: "resolvedTargets", value: [] })).resolves.toEqual([]);
+    await expect(ask(client.suggestLinks(id, "Pl"), { type: "suggestLinks", from: id, query: "Pl", limit: 50 }, { type: "linkSuggestions", value: [] })).resolves.toEqual([]);
   });
 
   it("rejects an error outcome with a CoreRequestError", async () => {
