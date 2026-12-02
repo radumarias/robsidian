@@ -805,8 +805,7 @@ impl World {
         for id in new {
             let held = docs
                 .get(&id)
-                .map(|t| tokens(t).into_iter().map(|(_, _, m)| m).collect())
-                .unwrap_or_default();
+                .map_or_default(|t| tokens(t).into_iter().map(|(_, _, m)| m).collect());
             self.copies.insert(id, held);
         }
     }

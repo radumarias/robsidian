@@ -755,7 +755,9 @@ with an ignored test: `three_twins_decided_apart_double` (seed runs 11677 and 16
 The harness also learned the mass-delete guard (an entry held with its file gone), no
 longer skips `write_file` over an unmerged outside change (it predicts both merges), and
 accepts a change that went to a conflict copy under Known limit 7 when it was left for a
-later scan or when the device crashed after the call.
+later scan or when the device crashed after the call. It knows a conflict copy by its id
+(from the `conflictCopy` warning), with the markers the copy held when it was made, so a
+copy renamed later still counts as one for I2.
 
 ## Diff review
 
