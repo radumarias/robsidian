@@ -194,6 +194,12 @@ impl SqliteVault {
   note owns the `fs_` tables ([Schema](#schema)), the `op_log` table's operations and
   recovery rules, and `fs_meta` with the schema version (`PRAGMA user_version`). A core
   refuses state whose schema version is newer than its own.
+- **Migrations.** `SCHEMA_VERSION` is 2. A new database starts at version 1 (the `fs_`
+  schema); the vault brings it up at open with `StateStore::migrate(list)`, which runs
+  each migration the database has not had, each in one transaction with its
+  `user_version` bump. The list is the vault's (`vault::persist::MIGRATIONS`): version 2
+  is the document model's tables, op log included (P1-02b); P1-04a appends version 3. The
+  storage layer is handed the list, so it does not depend on the vault's tables.
 
 ### The op log: ordered writes and recovery
 
@@ -201,7 +207,8 @@ Every change to files is described in state before it happens. One shape for eve
 backend, so the path tested most is the path every platform uses:
 
 ```rust
-// A row of op_log in state. P1-02a may add fields; the operations and rules are fixed here.
+// A row of op_log in state. The operations and rules are fixed here; P1-02a adds no field
+// (a write's candidate is kept with the note's document, keyed by FileId).
 pub(crate) enum FileOp {
     Write      { file_id: FileId, path: VaultPath, old_hash: Option<Hash>, new_hash: Hash },
     Rename     { file_id: FileId, from: VaultPath, to: VaultPath, hash: Hash },
@@ -217,10 +224,16 @@ pub(crate) enum FileOp {
 3. **Record the result:** the path map, the file's `{ hash, version, identity }`, the
    index rows, and the op-log entry removed. This does not need its own durable commit:
    it is folded into the next state transaction or a lazy flush, because recovery can
-   redo it from the file alone.
+   redo it from the file alone. It takes effect in memory as soon as step 2 returns;
+   only its commit may be lazy (P1-02b commits it at once).
 
-Hashes are computed by the core over the bytes (P1-02a picks the function), never by
-storage.
+Hashes are computed by the core over the bytes, never by storage: SHA-256, for notes and
+attachments alike.
+
+Temporary names: a move that has to go through a temporary name (two files swapping
+paths) uses `.robsidian-move-<random>` in the file's own folder, through the op log like
+any rename. That prefix belongs to the core; backends never create, remove or rename a
+`.robsidian-move-` name on their own, and keep their own temporary files under `.rbs-`.
 
 **Invariant:** no Yjs update leaves the device (sync outbox, P4-08) before the state
 commit that holds it. A crash can then lose only what never left.
@@ -235,7 +248,7 @@ the bytes now at the path, hashed.
 | Content hash is `old_hash` (or nothing, when `old_hash` is `None`) | Crashed before step 2 | Write the file again from the document, then step 3 |
 | Content hash is `new_hash` | Crashed before step 3 | Step 3 |
 | Nothing, but `old_hash` was `Some` | The file was removed between steps, or a non-atomic backend lost it | Write the file again from the document, then step 3 |
-| Anything else | An outside edit raced the write | Diff the file into the document against the recorded base (the content as last written, which P1-02a keeps), then write the merged text as a new op |
+| Anything else | An outside edit raced the write | Of the note's old base and the write's candidate (the state the new bytes were encoded from, kept with the document), take as the base the one whose text is nearer the file's by grapheme distance, a tie going to the candidate; merge the file into the document against it as an outside change, then write the result as a new op. The old base alone would double the text the core had just written (document-model.md, E25 c) |
 
 `Rename`:
 
@@ -681,8 +694,14 @@ With the `test-util` feature it also has:
 | `outside()` | A second handle whose calls count as outside changes: logged with `outside: true` and, with `watch`, seen by every watcher (a watcher sees every handle's changes, as events are hints). Tests of the P1-02a diff-in rule |
 | `fail_next(op, kind)`, `fail_after(n, kind)` | Error paths: quota, busy, I/O in the middle of a scan. Each fires once; `fail_after` counts calls of any kind |
 | `crash_after(n)` | After `n` more changing calls the process "dies": that call and every later call on any handle fails with `Io` and changes nothing, until `reopen()`. Drives the op-log recovery tables at every step |
+| `crash_point(Some(point))` | Shares a `CrashPoint` with a `StateStore` (below), so one count of changing calls covers both stores: a crash stops file calls and state transactions alike (P1-02b) |
 | `latency(op, duration)` | Slow storage, through `Env::sleep` |
 | `ops()`, `clear_ops()` | The log of calls (`OpKind`, path, outside or not), to assert that an edit wrote one file and nothing else |
+
+`StateStore` has matching tools under `test-util` (P1-02b): `crash_point(Some(point))`,
+where each write transaction is one changing call and reads fail too after the crash;
+`fail_writes(n)`, where the next `n` write transactions fail with `Io` and change nothing;
+and `clear_faults()`, the restart.
 
 ## The browser backend
 
@@ -783,7 +802,8 @@ CREATE TABLE fs_meta (key TEXT PRIMARY KEY, value) WITHOUT ROWID;
   undone on rollback; P1-16b adds one, updated after commit, only if the budgets need it.
   A recursive `list` is one recursive CTE.
 - **`fs_meta`** holds `next_version`, `name_key_unicode` (the normalization and
-  case-folding table versions) and `vault_id`. `PRAGMA user_version` is 1.
+  case-folding table versions) and `vault_id`. A new database has `PRAGMA user_version`
+  1; the vault migrates it to 2 at open (see [`StateStore`](#statestore)).
 
 `SqliteStorage` builds on every target. Natively it runs on an in-memory or temporary
 database, which tests the schema and the colocated transaction without a browser.
@@ -1213,15 +1233,17 @@ The lock, channel and pool names are the core API's, unchanged.
    collisions everywhere, as the advisor recommended. The owner confirms.
 2. **The state schema.** Path map, op-log columns, documents and index tables are
    P1-02a's and P1-04a's; this note fixes the `FileOp` operations, their recovery rules,
-   and the `fs_` tables.
+   and the `fs_` tables. Version 2 (P1-02b) is in
+   [the implementation plan](document-model-impl-plan.md#persistence).
 3. **Power loss in the browser.** P0-S1 killed processes but did not cut power. Nothing
    here relies on more than SQLite with `synchronous = FULL` promises.
 4. **Firefox and Safari.** The P0-S1 gap must close (the suite runs there) before P1-01b
    is done; the web budgets are Chromium's until then.
 5. **Private windows.** Which browsers lack OPFS sync access handles in private mode
    today; P1-01b lists them. The fallback is a memory vault with a warning.
-6. **Tie-breaking for moves without `identity`.** Two vanished files with the same
-   content: P1-02a decides.
+6. **Tie-breaking for moves without `identity`.** Answered by P1-02a: two vanished files
+   with one content and no identity are not paired; each is a delete, and the new files
+   are new entries.
 
 Answered by the review: export of untracked and large files (path-addressed requests and
 chunked writes); sync crypto in rencfs (block functions); macOS `F_FULLFSYNC` (an
@@ -1249,6 +1271,22 @@ or was silent. Each change is applied above.
 Not done in P1-01b, and still open: Firefox and WebKit runs (open question 4), the list of
 browsers without sync access handles in private windows (open question 5), the web
 registry in IndexedDB, and the Web Lock and channels of the opening sequence (worker side).
+
+## Changes made by P1-02b
+
+The document model (P1-02b) applied the changes [document-model.md](document-model.md)
+asks of this note, and changed these points. Each is applied above.
+
+| # | Was | Now | Why |
+|---|---|---|---|
+| 1 | `Write` recovery, "Anything else": diff against the recorded base | The nearer of the old base and the candidate, a tie going to the candidate | document-model.md, change 1 (E25 c) |
+| 2 | "P1-02a may add fields" to `op_log` | No field added; the candidate lives with the note's document. Step 3 takes effect in memory at once; only its commit may be lazy | Change 2 |
+| 3 | Open question 6 | Answered: not paired | Change 3 |
+| 4 | "P1-02a picks the function" | SHA-256 | Change 4 |
+| 5 | `SCHEMA_VERSION` 1 | 2, with `StateStore::migrate` and the vault's migration list | The document model's tables |
+| 6 | `crash_after(n)` on `MemoryStorage` only | A `CrashPoint` shared with the `StateStore`; `StateStore::fail_writes` and `clear_faults` | A crash stops both stores; the crash sweeps count calls of both |
+| 7 | No temporary names but the backends' | `.robsidian-move-` is the core's; backends never touch it | A swap of two paths needs one; it must not collide with a backend's `.rbs-` files |
+| 8 | `RemoveDir` in `FileOp` | Not written by P1-02b: `delete_folder` deletes each entry as a single delete (each its own `Rename` to the trash or `Remove`), then removes each folder that is empty, so a file the core does not know about stays with its folder. The `files` column is created for a later row | The same guarantee with the operations already tested |
 
 ## Advisor review
 

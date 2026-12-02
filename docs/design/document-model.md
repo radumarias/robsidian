@@ -1624,6 +1624,22 @@ inserts the time, and two notes whose first text is empty all end as `Name 1.md`
 tombstones are purged when P4-02 says every device has seen the delete; names one OS
 cannot hold get a device-local substitute.
 
+## Changes made by P1-02b
+
+Building the model ([the implementation plan](document-model-impl-plan.md)) changed or
+settled these points. The rest of the note is as built.
+
+| # | Was | Now | Why |
+|---|---|---|---|
+| 1 | A delete needs the note's state vector (`gone`) | When the document is not here yet, the delete fails with `Error::Busy`, retryable (code `vaultInUse` until P4-12 adds `syncPending`) | Only an attached vault before its first download meets it |
+| 2 | `dm_tail` keyed by `(doc, seq)`, `seq` per document | One `seq` for all documents (a rowid table, `AUTOINCREMENT`), indexed by `(doc, seq)` | One counter needs no lookup of a document's last row; `cand_upto` and the cuts compare `seq` within one document, which stays ordered |
+| 3 | `write_file`'s `modified` | Accepted and not applied yet: the file gets the storage's own time | P1-15b, which imports with file times, applies it on both write paths |
+| 4 | `FileIdReplaced` when a merge is written | Sent when the loser leaves the view. Until the keeper's document arrives, reads and edits through either id go to the loser's document held here, and the keeper's file is not written (E5) | The view merges the entries before the documents are merged; the ids must keep working in between |
+| 5 | `collisionRenamed` from the device that resolves a clash | Also sent by each device that receives the written repair, once per repair | Every device's user sees the rename |
+| 6 | A repair of a file's parent | None: only folders form cycles, and a deleted folder with a new child shows again (E12), so a file's parent is never repaired | No case produced one |
+| 7 | The test harness | Crate-internal and `cfg(test)` (`vault/testkit.rs`); the replica seam (`apply_remote`, `replica_state`, `export_since`) is crate-internal and provisional until P4-08 | It drives seams other rows will shape |
+| 8 | A folder rename's and a folder delete's events | One `Folder*` event; no `Entry*` event for entries it covers | A folder of more than 1,024 files would overflow every subscription's queue (core-api.md, change 11; proposed) |
+
 ## Advisor review
 
 The advisor reviewed the first version of this note. Each point, and what was done.

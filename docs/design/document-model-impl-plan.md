@@ -279,11 +279,12 @@ CREATE TABLE dm_doc (
   first_text BLOB                -- provisional vault: written with the first change past genesis
 );
 CREATE TABLE dm_tail (
+  seq    INTEGER PRIMARY KEY AUTOINCREMENT,  -- one counter for all documents; compaction
+                                             -- keeps the last seq of what it merged
   doc    TEXT NOT NULL,
-  seq    INTEGER NOT NULL,       -- grows per doc; compaction keeps the last seq of what it merged
-  data   BLOB NOT NULL,          -- one update v1: encode_update_v1, or the received bytes
-  PRIMARY KEY (doc, seq)
+  data   BLOB NOT NULL           -- one update v1: encode_update_v1, or the received bytes
 );
+CREATE INDEX dm_tail_doc ON dm_tail (doc, seq);
 
 -- This device's file for each entry: the disk record and the local path.
 CREATE TABLE dm_file (
@@ -305,7 +306,7 @@ CREATE TABLE dm_meta   (key TEXT PRIMARY KEY, value);               -- attached:
 -- storage.md's op log. One row per file change in flight.
 CREATE TABLE op_log (
   seq      INTEGER PRIMARY KEY AUTOINCREMENT,
-  op       INTEGER NOT NULL,     -- 1 Write, 2 Rename, 3 Remove, 4 RenameDir, 5 RemoveDir
+  op       INTEGER NOT NULL,     -- 1 Write, 2 Rename, 3 Remove, 4 RenameDir (5 RemoveDir reserved)
   file_id  TEXT,
   path     TEXT NOT NULL,
   to_path  TEXT,
@@ -510,7 +511,7 @@ A's state through `apply_remote`. The joiner's plan and its application are P1-0
 | `Rename` | File moves: rename, view changes, temporary names, `.trash/` moves |
 | `Remove` | Permanent deletes |
 | `RenameDir` | Folder renames and moves |
-| `RemoveDir` | `delete_folder` with `Permanent`, listing the tracked files |
+| `RemoveDir` | Not written: `delete_folder` deletes each entry as a single delete (`Rename` into `.trash/` or `Remove`), then removes each folder left empty, so an untracked file keeps its folder. The code 5 and the `files` column are reserved |
 
 Recovery follows storage.md's tables, with P1-02a's row for a `Write` whose file matches
 neither hash: of the old base and the candidate, the one whose text has the smaller
@@ -527,9 +528,11 @@ two visible siblings with one key (I5), every id returned resolves (I6), no `\r`
 note (I7). I2 and I3 are the expected texts, and a marker counted once where the example
 inserts text.
 
-The file and outside-change tests that need no fault tool run on both backends:
-`Memory` (`MemoryStorage` and `StateStore::memory`, op-log path) and `Colocated`
-(`SqliteVault::memory` through `from_sqlite`). Crash tests run on `Memory`.
+Two backends: `Memory` (`MemoryStorage` and `StateStore::memory`, op-log path) and
+`Colocated` (`SqliteVault::memory` through `from_sqlite`). The tests whose writes differ
+between the two paths run on both: E1, E4, E5, E18, E19, E21 (a), E23 and E26;
+`first_text_on_write_file` runs on `Colocated`. The rest, and every crash test, run on
+`Memory`.
 
 ### Path map: `vault/tests/path_map.rs`
 
@@ -580,6 +583,8 @@ The file and outside-change tests that need no fault tool run on both backends:
 | 14 | `out_of_order_note_updates_survive_a_restart`, `delete_without_the_document_is_retryable` |
 | 15 | `e05_a_side_writes_no_file_while_waiting`, `e05_late_loser_edit_reaches_the_keeper`, `merge_by_hunks_on_one_device`, `known_limit_7`, `note_turns_non_utf8`, `mass_delete_guard_holds`, `e21b_appended_crlf_line`, `migration_from_a_version_1_image` |
 | 17 | `failed_commit_sends_a_reload` |
+| 19 (and persistence rule 3) | `tail_compacts_past_500_rows` |
+| 20 | `import_overflow_sends_lagged` |
 
 ### The genesis vector
 
@@ -608,7 +613,7 @@ E10, E11 and E13), so a failure in a flow test points at the layer.
 | `docs/design/document-model.md` | Case rule 2 and the Operations paragraph follow storage.md's collision rule; `VaultId` is never replaced on join; conflict copies carry the UTC date; E27 to E35 and E17's alias half retagged P1-02d; a "Changes made by P1-02b" section |
 | `docs/plan/tasks-v1.md` | P1-02b's "Done when" narrowed, the P1-02d row added, P1-08a narrowed to link rewriting |
 | `crates/core/src/api/error.rs`, `apps/web/src/core/protocol.gen.ts` | New `ErrorCode`s, regenerated TypeScript |
-| `crates/core/src/storage/sqlite/` | Migration list; `StateStore::crash_after(n)` and `clear_faults()` under `test-util` |
+| `crates/core/src/storage/` | `StateStore::migrate` with the vault's migration list; a `CrashPoint` shared by `MemoryStorage` and `StateStore`, and `StateStore::fail_writes(n)` and `clear_faults()`, under `test-util` |
 | `crates/core/Cargo.toml`, `Cargo.lock` | The five crates above |
 | `apps/web/package.json`, lockfile | `yjs` 13.6.33 as a dev dependency (P1-05a moves it to dependencies) |
 | Issue #21 | Body's "Done when" brought to the plan's text |
