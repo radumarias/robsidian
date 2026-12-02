@@ -5,9 +5,12 @@
 //! desktop bridge in P2-01) own the transport and call [`Dispatcher::decode`] and
 //! [`Dispatcher::handle`].
 //!
-//! The dispatcher is a skeleton: it answers `hello` and `parseMarkdown`, and every other
-//! request with `unsupported`/`capability` until the row that fills in its `Vault` method
-//! wires it here.
+//! A dispatcher made with [`Dispatcher::new`] answers `hello` and `parseMarkdown` only, and
+//! every other request with `unsupported`/`capability`. One made with
+//! [`Dispatcher::with_host`] also serves vaults (row P1-01c): the registry, `openVault` and
+//! `closeVault`, the tree, content, file and folder requests, `metadata`, and
+//! subscriptions. Document sessions (P1-05a), ranged reads and uploads (P1-15b) still
+//! answer `unsupported`/`capability`.
 //!
 //! ```
 //! use robsidian_core::api::{ClientMessage, Outcome, Reply, Request, RequestId, ServerMessage};
@@ -36,6 +39,7 @@
 //! ```
 
 use core::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Arc;
 
 use serde::{Deserialize, Deserializer};
 
@@ -46,11 +50,18 @@ use crate::api::{
 use crate::error::{Error, Target};
 use crate::markdown::parse_note;
 
+mod host;
 #[cfg(any(test, feature = "test-util"))]
 pub mod samples;
+mod serve;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod vault_tests;
+
+pub use host::{Host, RegistryRow, RegistryStatus};
+pub use serve::OPEN_LOCK_WAIT_MS;
 
 /// The core's crate version, sent in [`ServerMessage::Ready`].
 pub const CORE_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -90,19 +101,42 @@ pub enum Decoded {
 }
 
 /// Answers client messages. One per core instance, so one per epoch.
-#[derive(Debug)]
 pub struct Dispatcher {
     epoch: Epoch,
     dropped: AtomicU32,
+    vaults: Option<serve::Vaults>,
+}
+
+impl core::fmt::Debug for Dispatcher {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Dispatcher")
+            .field("epoch", &self.epoch)
+            .field("dropped", &self.dropped)
+            .field("serves_vaults", &self.vaults.is_some())
+            .finish()
+    }
 }
 
 impl Dispatcher {
-    /// A dispatcher for the core instance `epoch` names.
+    /// A dispatcher for the core instance `epoch` names that serves no vault: it answers
+    /// `hello` and `parseMarkdown`.
     #[must_use]
     pub fn new(epoch: Epoch) -> Self {
         Self {
             epoch,
             dropped: AtomicU32::new(0),
+            vaults: None,
+        }
+    }
+
+    /// A dispatcher that also serves vaults, on the registry, locks and storage `host`
+    /// gives.
+    #[must_use]
+    pub fn with_host(epoch: Epoch, host: Arc<dyn Host>) -> Self {
+        Self {
+            epoch,
+            dropped: AtomicU32::new(0),
+            vaults: Some(serve::Vaults::new(host)),
         }
     }
 
@@ -200,33 +234,47 @@ impl Dispatcher {
         }
     }
 
-    /// Answers one message: `hello` with [`Dispatcher::hello`], a request with its one
-    /// `reply`. A `cancel` gets no message of its own; in this skeleton every request is
-    /// answered before the next message is read, so there is nothing left to cancel.
-    #[allow(
-        clippy::unused_async,
-        reason = "requests that reach the vault will await; the signature is fixed now"
-    )]
+    /// [`Dispatcher::handle_from`] for a client with no name, which a dispatcher with one
+    /// client (a test, the editor host) can use.
     pub async fn handle(&self, message: ClientMessage) -> Option<ServerMessage> {
+        self.handle_from("", message).await
+    }
+
+    /// Answers one message from `client`: `hello` with [`Dispatcher::hello`], a request
+    /// with its one `reply`. The vault events the request caused are posted through the
+    /// host before the reply is returned. A `cancel` gets no message of its own; requests
+    /// are not cancelled yet, so the request's normal reply follows.
+    pub async fn handle_from(&self, client: &str, message: ClientMessage) -> Option<ServerMessage> {
         match message {
             ClientMessage::Hello { protocol_version } => Some(self.hello(protocol_version)),
-            ClientMessage::Request { id, request } => Some(reply(id, self.dispatch(request).await)),
+            ClientMessage::Request { id, request } => {
+                let result = self.dispatch_from(client, request).await;
+                if let Some(vaults) = &self.vaults {
+                    vaults.drain_events();
+                }
+                Some(reply(id, result))
+            }
             ClientMessage::Cancel { .. } => None,
         }
     }
 
-    /// Runs one request. `parseMarkdown` works; every other request fails with
-    /// `unsupported`/`capability` until its row wires it to the vault.
+    /// [`Dispatcher::dispatch_from`] for a client with no name.
     ///
     /// # Errors
     ///
     /// The request's error as it crosses a boundary.
-    #[allow(
-        clippy::unused_async,
-        clippy::unused_async_trait_impl,
-        reason = "requests that reach the vault will await; the signature is fixed now"
-    )]
     pub async fn dispatch(&self, request: Request) -> Result<Reply, CoreError> {
+        self.dispatch_from("", request).await
+    }
+
+    /// Runs one request for `client`. `parseMarkdown` always works; the vault requests
+    /// work when the dispatcher has a host, and fail with `unsupported`/`capability`
+    /// otherwise.
+    ///
+    /// # Errors
+    ///
+    /// The request's error as it crosses a boundary.
+    pub async fn dispatch_from(&self, client: &str, request: Request) -> Result<Reply, CoreError> {
         match request {
             Request::ParseMarkdown { text } => {
                 // Ranges cross as UTF-16 code units (core-api.md, decision 10).
@@ -236,7 +284,18 @@ impl Dispatcher {
                     value: Box::new(meta),
                 })
             }
-            _ => Err(Error::not_yet().into()),
+            request => match &self.vaults {
+                Some(vaults) => Ok(vaults.dispatch(client, request).await?),
+                None => Err(Error::not_yet().into()),
+            },
+        }
+    }
+
+    /// The client's tab is gone: its subscriptions end, and the open vault closes when no
+    /// client is left.
+    pub async fn client_gone(&self, client: &str) {
+        if let Some(vaults) = &self.vaults {
+            vaults.client_gone(client).await;
         }
     }
 

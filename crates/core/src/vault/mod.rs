@@ -616,6 +616,16 @@ impl Vault {
         Subscription::new(rx)
     }
 
+    /// The vault's file storage, for requests that see untracked files too (`listFiles`).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Closed`].
+    pub(crate) fn files(&self) -> Result<&dyn Storage> {
+        self.inner.check_open()?;
+        Ok(self.inner.files())
+    }
+
     fn not_yet<T>(&self) -> Result<T> {
         self.inner.check_open()?;
         Err(Error::not_yet())
