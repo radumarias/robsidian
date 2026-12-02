@@ -39,6 +39,8 @@ pub use model::{
 };
 pub(crate) use utf16::offsets_to_utf16;
 
+pub(crate) use link::{parse_wikilink, percent_decode};
+
 use comrak::{Arena, Options, parse_document};
 use source::SourceMap;
 

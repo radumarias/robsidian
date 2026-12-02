@@ -5,6 +5,7 @@ import { fileTree } from "../filetree/instance.ts";
 import { parentOf } from "../filetree/model.ts";
 import { findPane } from "../layout/model.ts";
 import { panelsFor } from "../panels/registry.tsx";
+import { search } from "../search/instance.ts";
 import { saveSingleFile, isSingleFilePath, openFileDialog } from "../singlefile/index.ts";
 import { confirmClose } from "../singlefile/close.ts";
 import { useShell } from "../state/index.ts";
@@ -12,6 +13,8 @@ import type { ThemeSetting } from "../state/shell.ts";
 import { useBookmarks, useProjects } from "../state/vaultData.ts";
 import { vaultSession } from "../vault/instance.ts";
 import { isViewPath, PASTE_NOTE_PATH } from "../views/paths.ts";
+import { registerDailyNoteCommands } from "../daily/commands.ts";
+import { getActiveEditor } from "./activeEditor.ts";
 import { registerEditorCommands } from "./editorCommands.ts";
 import { useOverlay } from "./overlay.ts";
 import { registerCommand } from "./registry.ts";
@@ -181,6 +184,37 @@ function registerFileTreeCommands(): void {
   });
 }
 
+/** Bring the Search panel into view and put the cursor in its input. */
+function showSearchPanel(): void {
+  const shell = useShell.getState();
+  shell.setActivePanel("left", "search");
+  if (shell.sidebars.left.collapsed) shell.toggleSidebar("left");
+  search.requestFocus();
+}
+
+function registerSearchCommands(): void {
+  registerCommand({ id: "search:focus", name: "Search: Focus search", hotkey: "Mod-Shift-f", run: showSearchPanel });
+  registerCommand({
+    id: "search:selection",
+    name: "Search: Search for selection",
+    when: () => selectedText() !== "",
+    run: () => {
+      const text = selectedText();
+      if (text === "") return;
+      showSearchPanel();
+      search.search(text);
+    },
+  });
+}
+
+/** The selected text of the editor that last had focus, on one line. */
+function selectedText(): string {
+  const view = getActiveEditor();
+  if (!view) return "";
+  const { from, to } = view.state.selection.main;
+  return from === to ? "" : view.state.sliceDoc(from, Math.min(to, from + 200)).replace(/\s+/g, " ").trim();
+}
+
 let stopProjectSync: (() => void) | null = null;
 
 function registerProjectCommands(): void {
@@ -301,6 +335,8 @@ export function registerAppCommands(): void {
   registerBookmarkCommands();
   registerProjectCommands();
   registerFileTreeCommands();
+  registerSearchCommands();
   registerEditorCommands();
+  registerDailyNoteCommands();
   registerPanelCommands();
 }

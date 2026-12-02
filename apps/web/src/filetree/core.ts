@@ -75,8 +75,8 @@ export class CoreTreeSource implements VaultTreeSource {
   }
 
   async rename(path: string, to: string, type: EntryType): Promise<void> {
-    // Link rewriting on rename is P1-08a's; until it lands the core refuses `updateLinks: true`.
-    const options = { updateLinks: false };
+    // Links that named the file (or files under the folder) are rewritten by the core (P1-08a).
+    const options = { updateLinks: true };
     if (type === "folder") {
       await this.call(() => this.client.request<"renameFolder">({ type: "renameFolder", from: path, to, options }));
       this.moveIds(path, to);

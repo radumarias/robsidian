@@ -23,6 +23,7 @@ mod ops;
 mod outside;
 pub(crate) mod persist;
 mod queries;
+mod relink;
 pub(crate) mod replica;
 mod scan;
 mod subscription;
@@ -578,12 +579,15 @@ impl Vault {
             .await
     }
 
-    /// Moves a file. Rewriting links (`update_links`) is P1-08a's.
+    /// Moves a file. With `update_links`, the links in other notes that named it, and the
+    /// note's own links that read differently from its new folder, are rewritten so that
+    /// each still names the same file (P1-08a, link-resolution.md "Rewriting links"), in
+    /// the same commit as the move.
     ///
     /// # Errors
     ///
-    /// [`Error::Closed`]; [`Error::Unsupported`] with `update_links`; the collision
-    /// errors of [`Vault::create_note`].
+    /// [`Error::Closed`]; the collision errors of [`Vault::create_note`]; with
+    /// `update_links`, [`Error::Busy`] (retryable) while a note's document has not arrived.
     pub async fn rename(
         &self,
         id: FileId,
@@ -591,13 +595,10 @@ impl Vault {
         options: RenameOptions,
     ) -> Result<FileEntry> {
         self.inner.check_open()?;
-        if options.update_links {
-            return Err(Error::not_yet());
-        }
         self.inner
             .run(move |cx| async move {
                 let mut m = cx.lock_model().await;
-                ops::rename(&cx, &mut m, id, to).await
+                ops::rename(&cx, &mut m, id, to, options.update_links).await
             })
             .await
     }
@@ -633,12 +634,13 @@ impl Vault {
             .await
     }
 
-    /// Moves a folder and everything under it, as one operation.
+    /// Moves a folder and everything under it, as one operation. `update_links` rewrites
+    /// links as [`Vault::rename`] does, for every file under the folder.
     ///
     /// # Errors
     ///
-    /// [`Error::Closed`]; [`Error::Unsupported`] with `update_links`; [`Error::Invalid`]
-    /// for a move into itself; the collision errors of [`Vault::create_note`].
+    /// [`Error::Closed`]; [`Error::Invalid`] for a move into itself; the collision errors
+    /// of [`Vault::create_note`]; [`Error::Busy`] as for [`Vault::rename`].
     pub async fn rename_folder(
         &self,
         from: VaultPath,
@@ -646,13 +648,10 @@ impl Vault {
         options: RenameOptions,
     ) -> Result<()> {
         self.inner.check_open()?;
-        if options.update_links {
-            return Err(Error::not_yet());
-        }
         self.inner
             .run(move |cx| async move {
                 let mut m = cx.lock_model().await;
-                ops::rename_folder(&cx, &mut m, from, to).await
+                ops::rename_folder(&cx, &mut m, from, to, options.update_links).await
             })
             .await
     }

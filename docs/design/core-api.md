@@ -401,10 +401,14 @@ yet: the file gets the time of the write.
 `create_note`'s text is the note's genesis (document-model.md, "Genesis"): two devices
 that create a note with the same text at the same path end with one note.
 
-`rename` and `rename_folder` with `update_links: true` rewrite links in other notes
-(P1-08a; until then they fail with `unsupported`/`capability`). A folder rename is one
-write on the folder's entry in the path map, so what is under it moves with it; P1-08a
-still visits each note to rewrite links. Folders have an internal id that never crosses a
+`rename` and `rename_folder` with `update_links: true` rewrite links so that every link
+that named a file still names it, in the same commit as the move (P1-08a; the rules are in
+link-resolution.md, "Rewriting links"). The edits reach open editors as updates they did
+not make. While a note's document has not arrived (an attached vault before its first
+download) such a rename fails with `busy`, retryable; a note whose file is no longer UTF-8
+is skipped with a `notEditable` warning. A folder rename is one write on the folder's entry
+in the path map, so what is under it moves with it; the link rewrite still looks at each
+note that may link into it. Folders have an internal id that never crosses a
 boundary: folders cross as `VaultPath`. `rename_folder` and `delete_folder` act on
 everything under the folder as one operation; the events are one `Folder*` event for the
 folder, and no `Entry*` event for what the folder's event already covers.
@@ -1399,7 +1403,7 @@ document-model.md asks of this note. Each is applied above.
 | 10 | `syncPending` asked for | Not added. A delete of a note whose document is not here yet fails with `Error::Busy` (kind `busy`, retryable; its code is still `vaultInUse`). P4-12, which brings the first download, adds `syncPending` | Only an attached vault before its first download meets it; no row before P4-12 can make that happen outside tests |
 | 11 | "One `Entry*` event per file and one `Folder*` event for the folder" | A folder event covers what is under it: no `EntryRenamed` for entries moved by their folder's rename, no `EntryDeleted` for entries deleted with their folder | A folder of more than 1,024 files would otherwise overflow every subscription's queue on each rename. Proposed; the owner confirms |
 | 12 | `VaultConfig::new` only | Adds `VaultConfig::from_sqlite`: files and state in one SQLite database, a note's write and its record in one transaction | storage.md's colocated path (the web) |
-| 13 | `rename` and `rename_folder` with `update_links: true` | Fail with `unsupported`/`capability` until P1-08a | The split: rename semantics here, link rewriting in P1-08a |
+| 13 | `rename` and `rename_folder` with `update_links: true` | Failed with `unsupported`/`capability` until P1-08a; P1-08a rewrites links (link-resolution.md, "Rewriting links") | The split: rename semantics here, link rewriting in P1-08a |
 
 What the vault does now: `open` migrates the state store to version 2, loads the path map,
 recovers the op log, runs the after-change step once and starts the scan in the

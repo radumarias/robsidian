@@ -1,0 +1,47 @@
+# End-to-end tests
+
+Each `*.mjs` file is a standalone Node script driving Chromium through the `playwright`
+library against a `vite preview` of the built app. `pnpm e2e` builds the app and runs them
+one after the other; the first failure stops the chain with a non-zero exit code.
+`journey.mjs` is the user journey of P1-16a: create a vault and a note, edit it, link a second
+note with `[[...]]`, rename the target from the file tree (the link is rewritten, read through
+the core because Live Preview hides brackets), search and open the hit, reload.
+
+## Locally
+
+```sh
+pnpm install --frozen-lockfile
+node apps/web/scripts/build-core.mjs        # needs the wasm32 target and wasm-bindgen-cli 0.2.130
+pnpm --filter web exec playwright install chromium   # once, unless Chromium is already installed
+pnpm --filter web e2e                       # the whole chain
+cd apps/web && pnpm build && node e2e/journey.mjs    # one script
+```
+
+Playwright is pinned in `apps/web/package.json`; its Chromium build must match that version.
+
+## In CI
+
+The `e2e` job of `.github/workflows/ci.yml` takes the core module built by the `wasm` job,
+installs Chromium with `playwright install --with-deps` plus `fonts-dejavu-core`, and runs
+`pnpm --filter web e2e`. On failure it uploads `e2e/__failures__/` (a screenshot of the
+journey) and `e2e/snapshots/__failures__/` (actual and diff images) as the `e2e-failures`
+artifact. Whether the job passes can only be seen once the branch is pushed.
+
+## Stability
+
+- Every script uses its own port (strictPort, so a clash fails at once, never silently) and
+  fixed waits only for debounces; everything else waits on a condition with a timeout.
+- There is no automatic retry: a flaky script should be fixed, not repeated.
+- `livepreview-math-mermaid.mjs` compared PNGs byte for byte, which fails on any other machine
+  (the same pixels, a different encoding); it now uses pixelmatch with the same 0.2% tolerance.
+- `live-preview-snapshots.mjs` pins DejaVu Sans / Mono, a 1000x900 viewport and a tolerance of
+  0.2% of the pixels, which absorbs anti-aliasing noise but not a missing underline.
+- The four picture-comparing scripts (`live-preview-snapshots`, `live-preview-blocks`,
+  `live-preview-tables`, `livepreview-math-mermaid`) share `lib/snapshot-env.mjs`: Chromium runs
+  with `--font-render-hinting=none`, and with `CI` set they compare against `e2e/snapshots-ci/`,
+  local runs against `e2e/snapshots/`. The CI runner's Chromium draws the same fonts with the
+  same layout but lighter glyph edges (0.3-1.6% of pixels differ from the local pictures, found
+  by reading the runner's actual images from the job log), so it needs its own set. On CI a
+  missing baseline fails the script instead of being written. When a scene changes on purpose, regenerate both: `pnpm --filter web
+  e2e:snapshots:update` locally, and for the CI set take the `*.actual.png` files from the
+  `e2e-failures` artifact into `e2e/snapshots-ci/` as the baselines.

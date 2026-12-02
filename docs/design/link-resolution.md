@@ -139,3 +139,138 @@ an empty vault, and compares the bytes. `write_file` accepts `modified` and does
 it yet: that, and the path-addressed write of `.obsidian/`, are P1-15b ("file times kept").
 No web or desktop entry point was added here for the same reason: the picker is P1-01c and
 the export and import requests are P1-15b.
+
+## Rewriting links
+
+Row: P1-08a ([#35](https://github.com/radumarias/robsidian/issues/35)). Code:
+`crates/core/src/links/rewrite.rs` (the pure part, `links::Relinker`) and
+`crates/core/src/vault/relink.rs` (applying it on a rename). Tests:
+`crates/core/src/links/tests/rewrite.rs` (one per syntax and form),
+`crates/core/src/vault/tests/relink.rs` (E36, E7a, folders, sessions, crash sweep) and the
+property tests `links/tests/rewrite_prop.rs` and `vault/tests/relink_prop.rs`.
+
+> **Done when** (docs/plan/tasks-v1.md): Property test: no link breaks after random renames
+> and moves.
+
+`Vault::rename` and `Vault::rename_folder` with `update_links: true` (the web's file tree
+always sets it) rewrite links in the same commit as the move. The rule is the property the
+test checks: **every link, embed and property link that named a file before the move names
+the same file after it**, and nothing else in any note changes.
+
+### Which links change
+
+A link is rewritten when the file it resolves to before the move (read from its note's old
+path) is not the file it resolves to after the move (read from its note's new path). That
+covers:
+
+- links to the moved file, or to a file under a moved folder, whose text no longer finds it
+  (`[[Foo]]` after `Foo.md` became `Bar.md`; `[[Work/Plan]]` after `Work/` became `Job/`);
+- links to *another* file that the move would capture: `[[Foo]]` named `A/Foo.md`, and
+  `B/Foo.md` moving to the root would take it over (rule 5), so it becomes `[[A/Foo]]`;
+- the moved note's own links that read differently from its new folder: relative paths,
+  and names that matched in its old folder (rule 5's first tier).
+
+A link that still resolves to its file is left as written, so a bare `[[Foo]]` survives a
+folder move untouched and a case-only rename changes nothing. Unresolved links are never
+touched (one may start resolving, as in Obsidian).
+
+### How the new text is written
+
+The user's form is kept, as far as it still names the file:
+
+| Written as | Becomes |
+|---|---|
+| A bare name, `[[Foo]]` | The new name, `[[Bar]]`, while that finds the file; else the whole path, `[[Archive/Bar]]`, as Obsidian writes an ambiguous name |
+| A path with folders, `[[Work/Foo]]` | The same number of trailing segments of the new path (`[[Job/Foo]]`, or `[[B/Foo]]` for `A/B/Foo.md`); else the whole path |
+| From the root, `[[/A/Foo]]` | `/` and the whole new path |
+| Relative, `[[../B/Foo]]`, `[x](./Foo.md)` | The path relative to the note's (new) folder, always starting with `./` or `../` |
+
+When even the whole path names another file (a file at `<own folder>/<path>` wins, rule 5),
+the link gets `/` and the whole path, which matches exactly. A `.md` the user wrote is kept,
+and one left out stays out. The heading, block id, display text and `!` of an embed are not
+touched. Segments that did not change keep their spelling, case included (`[[work/Foo]]`
+becomes `[[work/Bar]]`).
+
+**Only the segments that differ are replaced, each whole** (document-model.md, L1): `Foo` in
+`[[Foo|alias]]`, `Work` for a folder rename, `A/` inserted before a bare name that gains a
+folder. Nothing is diffed character by character.
+
+**Markdown links** are edited in their destination as written: inside `<…>` or bare,
+percent-encoded. A new segment encodes `%`, `#`, `<`, `>`, `\` and control characters, and
+in a bare destination also space, `(`, `)`, `[` and `]`, so `New (draft).md` is written
+`New%20%28draft%29.md` and `<New (draft).md>` stays readable. Other characters, letters
+outside ASCII included, are written as they are. Unchanged segments keep their encoding.
+
+**Property links** (`related: "[[Foo]]"`) are found again in the YAML text, each matched in
+order to the next `[[…]]` that parses to the same link, and edited there.
+
+Every rewrite of a note is checked before it is used: the edited text is parsed again, and
+it must hold the same links in the same order, each edited link naming its file and every
+other link unchanged. An edit that fails the check is dropped and its link is *stranded*:
+left as written, and shown as unresolved by the index like any broken link. That happens
+only to:
+
+- a reference-style Markdown link (`[x][ref]`): its destination is in the definition, which
+  is not rewritten;
+- a new name a wikilink cannot hold (`#`, `|`, `[`, `]`; Obsidian refuses these names);
+- a new name the YAML quoting of a property cannot hold (`"` or `\` in a double-quoted
+  value, `'` in a single-quoted one).
+
+### In the vault
+
+`vault::relink::rewrite_links` runs inside the rename's flow, under the model lock, before
+the rename is written:
+
+1. **Every live note's document must be here** (L1). A note whose document has not arrived
+   (an attached vault before its first download) makes the rename fail with `busy`,
+   retryable, as a delete does. Notes held as bytes have no text and are skipped.
+2. **Candidates come from the index** (P1-04a): the notes with a `link` row whose `key` is
+   the old or new name key of a moved file (or `.`/`..`), the notes whose index rows are
+   still pending, and the moved notes. Before the first index build, or if the query
+   fails, every note is a candidate. Their texts are decoded from state without keeping
+   their documents; only the notes that need an edit are loaded.
+3. **Each note's edit is one transaction** in its Yjs document with origin `local`, made by
+   the core's client: `remove_range` and `insert` per changed segment. The note's sessions
+   receive it as an update with `by: None`, as for any change their editor did not make, so
+   the editor shows it as a remote change and its undo stack (the editor's own
+   transactions, P1-05a) is untouched.
+4. **The rename's register records the rewrites in `rw`**: `{noteId: [client, from, to]}`,
+   the core's client id in that note's document and the clock range the inserts used. It
+   goes on the `name` register when the name changes, else on `parent`; for a folder, on the
+   folder's register. A delete that crossed the rename does not come back because of those
+   clocks (E7a): the resurrection check (`client::covers_except`) skips every range any
+   register's `rw` lists for the note.
+5. **One commit**: the notes' updates and the vault-document update go to private state in
+   a single transaction (`Model::commit` runs any number of rows in one), then the
+   after-change step moves the files and the debounced flush writes the rewritten notes.
+   A crash leaves the rename with all its rewrites, or none of it. This replaces the plan
+   row with per-note progress marks that document-model.md sketched: one transaction is
+   simpler and gives the same guarantee (decision 16), at the cost of one larger write for
+   a folder move.
+
+Skipped, with a reason:
+
+- **Trashed and deleted notes** are not visible and are never rewritten (L1).
+- **A suspended note** (its file is no longer UTF-8, so it is read-only and never written)
+  that needs an edit is skipped with a `notEditable` warning naming it; the rename goes on.
+- **A read-only vault** refuses the rename itself (`readOnlyVault`), so nothing is
+  rewritten.
+- **Outside changes not merged yet** (desktop): the rewrite edits the document; the file's
+  change is merged by the usual outside-change rules when the flush finds it, so both stay.
+
+A device that receives a rename never rewrites (L2): rewriting happens only in the local
+`rename` and `rename_folder` flows.
+
+### Not done here
+
+- **The journal and the L3 fixes** (document-model.md, E37, E38): when this device's rename
+  loses to a concurrent rename or is moved by a clash repair, its own inserted characters
+  should be replaced with the winner's segment. Both need sync to happen at all (P4); the
+  `rw` ranges they rely on are written from now on, so the journal and L3 can be added
+  without a format change. Until then, after two concurrent renames that both rewrote one
+  link, that link can read `[[BarBaz]]` and show as unresolved (the case the note's E37
+  describes before L3). Proposed as its own row before P4's sync is switched on.
+- **Reference-style Markdown links** are stranded, as above.
+- `rw` keeps only the last rename's ranges on a register: a note rewritten by an earlier
+  rename of the same file, and deleted concurrently with it, can still come back after a
+  second rename overwrote that register. Rare, and it only brings a note back.

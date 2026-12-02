@@ -167,7 +167,8 @@ P1-01c wired the registry (`listVaults`, `createVault`, `deleteVault`), `openVau
 `listFiles`, `subscribe` and `unsubscribe` (see [What P1-01c wired](#what-p1-01c-wired)).
 P1-05a wired the document requests (`openDoc`, `applyUpdate`, `closeDoc`). The dispatcher
 still answers `unsupported`/`capability` for `readFileRange` and the uploads (P1-15b). `rename` and `renameFolder` with
-`updateLinks: true` are refused until P1-08a. `writeFile`'s `modified` is accepted and not
+`updateLinks: true` rewrite links (P1-08a, link-resolution.md "Rewriting links"), and the
+web's file tree always sends it. `writeFile`'s `modified` is accepted and not
 yet applied by `Vault::write_file`.
 
 `deleteVault` and `delete`/`deleteFolder` with mode `permanent` destroy user data: the UI

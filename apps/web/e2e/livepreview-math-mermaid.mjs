@@ -5,21 +5,30 @@
 // throw.
 //
 // Usage: pnpm --filter web build && node e2e/livepreview-math-mermaid.mjs
-//   E2E_UPDATE=1 writes the baselines instead of comparing. A mismatch writes <name>.actual.png
-//   next to the baseline. Starts `vite preview` itself unless E2E_URL is set.
+//   E2E_UPDATE=1 writes the baselines instead of comparing. A mismatch writes the actual image and a diff
+//   to snapshots/__failures__/ (not committed). Starts `vite preview` itself unless E2E_URL is set.
 import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
+import { baselineDir, launchOptions, mayWriteMissing } from "./lib/snapshot-env.mjs";
 
-const { chromium } = createRequire(import.meta.url)("playwright");
+const require = createRequire(import.meta.url);
+const { chromium } = require("playwright");
+const { PNG } = require("pngjs");
+const pixelmatch = (await import("pixelmatch")).default;
+// Compared with pixelmatch, not byte for byte: PNG encoders and anti-aliasing differ between
+// machines (a CI runner is not this one) while the pictures are the same. At most 0.2% of the
+// pixels may differ, as in live-preview-snapshots.mjs.
+const MAX_DIFF_RATIO = 0.002;
 const PORT = 4178;
 // The in-memory sample vault (`?vault=sample`): these tests need no saved vault.
 const url = new URL("?vault=sample", process.env.E2E_URL ?? `http://127.0.0.1:${PORT}/`).href;
 const update = !!process.env.E2E_UPDATE;
-const dir = join(dirname(fileURLToPath(import.meta.url)), "snapshots");
+const snapshots = join(dirname(fileURLToPath(import.meta.url)), "snapshots");
+const dir = baselineDir(dirname(fileURLToPath(import.meta.url)));
 
 const cases = {
   math: [
@@ -80,7 +89,7 @@ if (!process.env.E2E_URL) {
   assert.ok(up, "vite preview did not start; run `pnpm --filter web build` first");
 }
 
-const browser = await chromium.launch();
+const browser = await chromium.launch(launchOptions);
 let failed = 0;
 try {
   const ctx = await browser.newContext({ viewport: { width: 900, height: 700 }, deviceScaleFactor: 1, colorScheme: "light" });
@@ -119,14 +128,23 @@ try {
     }
     const png = await page.locator(".cm-editor").screenshot({ animations: "disabled" });
     const file = join(dir, `livepreview-${name}.png`);
-    if (update || !existsSync(file)) {
+    if (update || mayWriteMissing(file)) {
       writeFileSync(file, png);
       console.log(`wrote ${file}`);
-    } else if (!png.equals(readFileSync(file))) {
-      writeFileSync(file.replace(/\.png$/, ".actual.png"), png);
-      console.error(`FAIL snapshot ${name}: differs from the baseline (see ${name}.actual.png)`);
-      failed++;
-    } else console.log(`ok snapshot ${name}`);
+    } else {
+      const want = PNG.sync.read(readFileSync(file));
+      const got = PNG.sync.read(png);
+      const same = want.width === got.width && want.height === got.height;
+      const diff = new PNG({ width: got.width, height: got.height });
+      const differing = same ? pixelmatch(want.data, got.data, diff.data, got.width, got.height, { threshold: 0.1 }) : Infinity;
+      if (differing / (got.width * got.height) > MAX_DIFF_RATIO) {
+        mkdirSync(join(snapshots, "__failures__"), { recursive: true });
+        writeFileSync(join(snapshots, "__failures__", `livepreview-${name}.actual.png`), png);
+        if (same) writeFileSync(join(snapshots, "__failures__", `livepreview-${name}.diff.png`), PNG.sync.write(diff));
+        console.error(`FAIL snapshot ${name}: differs from the baseline (${same ? `${differing} pixels` : "size"}; see snapshots/__failures__/)`);
+        failed++;
+      } else console.log(`ok snapshot ${name} (${differing} pixels differ)`);
+    }
   }
 
   // The cursor reveals the source of a rendered block, and leaving shows the render again.
