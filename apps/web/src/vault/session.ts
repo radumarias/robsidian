@@ -2,13 +2,13 @@ import { create } from "zustand";
 import { CoreRequestError, type CoreClient } from "../core/client.ts";
 import type { SubscriptionId, VaultInfo, VaultSummary } from "../core/protocol.gen.ts";
 import { getDocumentSourceFactory, setDocumentSourceFactory, type DocumentSourceFactory } from "../editor/source.ts";
+import { coreDocumentSource, type NoteSession } from "../editor/yjs/coreSource.ts";
 import { CoreTreeSource } from "../filetree/core.ts";
 import type { TreeEntry } from "../filetree/model.ts";
 import type { VaultTreeSource } from "../filetree/source.ts";
 import { listPanes, type LayoutAction, type LayoutState } from "../layout/model.ts";
 import { isSingleFilePath } from "../singlefile/files.ts";
 import type { KeyValueStorage } from "../storage/storage.ts";
-import { vaultDocumentSource } from "./documents.ts";
 
 /** The `localStorage` key of the vault to reopen on the next start. */
 export const LAST_VAULT_KEY = "robsidian.lastVault";
@@ -35,7 +35,7 @@ export interface VaultSessionState {
 
 export interface VaultSessionDeps {
   /** The core client; called on first use, so making the session starts no worker. */
-  client: () => Pick<CoreClient, "request" | "onEvent">;
+  client: () => Pick<CoreClient, "request" | "onEvent" | "onDoc" | "onEpoch">;
   storage: KeyValueStorage;
   /** The tree's switchable source. */
   tree: { setTarget(next: VaultTreeSource): Promise<TreeEntry[]> };
@@ -60,6 +60,8 @@ export function createVaultSession(deps: VaultSessionDeps) {
   const set = use.setState;
   let sub: SubscriptionId | null = null;
   let previousFactory: DocumentSourceFactory | null = null;
+  /** The note sessions of this vault's open editors, closed (and flushed) before the vault. */
+  const notes = new Set<NoteSession>();
 
   const vaultName = (vaultId: string) => use.getState().vaults.find((v) => v.vaultId === vaultId)?.name ?? "This vault";
 
@@ -71,11 +73,31 @@ export function createVaultSession(deps: VaultSessionDeps) {
       for (const t of pane.tabs) if (!isSingleFilePath(t.path) && !files.has(t.path)) dispatch({ type: "closePath", path: t.path });
   };
 
+  /** A tab's path to its note's id, for `openDoc`. */
+  const resolveId = async (path: string) => (await client().request<"idForPath">({ type: "idForPath", path })).value;
+
+  /**
+   * Vault notes open as their Yjs documents in the core (P1-05a's `coreDocumentSource`, as
+   * `installCoreDocumentSource` installs it); single-file tabs keep the source they had. The
+   * sessions are kept so that closing the vault sends what they still hold first.
+   */
   const installVaultDocuments = () => {
     if (previousFactory) return;
     const previous = getDocumentSourceFactory();
     previousFactory = previous;
-    setDocumentSourceFactory((path) => (isSingleFilePath(path) ? previous(path) : vaultDocumentSource(client(), path)));
+    setDocumentSourceFactory((path) => {
+      if (isSingleFilePath(path)) return previous(path);
+      const source = coreDocumentSource(client(), path, resolveId);
+      const { note } = source;
+      notes.add(note);
+      return {
+        ...source,
+        dispose: () => {
+          notes.delete(note);
+          source.dispose();
+        },
+      };
+    });
   };
 
   const api = {
@@ -145,6 +167,9 @@ export function createVaultSession(deps: VaultSessionDeps) {
 
     /** Closes the open vault and goes back to the picker. */
     async close(): Promise<void> {
+      // Edits still on their way reach the vault before it closes.
+      await Promise.all([...notes].map((n) => n.close()));
+      notes.clear();
       if (previousFactory) {
         setDocumentSourceFactory(previousFactory);
         previousFactory = null;

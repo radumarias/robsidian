@@ -15,7 +15,7 @@ use std::rc::Rc;
 use js_sys::{Array, Function, Object, Reflect};
 use robsidian_core::Error;
 use robsidian_core::api::{
-    ClientMessage, CoreError, Epoch, ErrorCode, Outcome, RequestId, ServerMessage,
+    ClientMessage, CoreError, Epoch, ErrorCode, Outcome, Reply, RequestId, ServerMessage, SessionId,
 };
 use robsidian_core::protocol::{Decoded, Dispatcher};
 use wasm_bindgen::prelude::wasm_bindgen;
@@ -119,9 +119,9 @@ fn install_panic_hook() {
 
 /// The core, running in a Web Worker.
 ///
-/// One per worker. Without a host it answers `hello` and `parseMarkdown` only (every other
-/// request is `unsupported`/`capability`); with the glue's host object it also serves
-/// vaults (see [`JsHost`]).
+/// One per worker. Without a host it answers `hello`, `parseMarkdown` and the document
+/// requests (which then have no vault); with the glue's host object it also serves vaults
+/// (see [`JsHost`]) and posts each open session's events as `doc` messages.
 #[wasm_bindgen]
 pub struct CoreWorker {
     inner: Rc<Inner>,
@@ -194,13 +194,45 @@ impl CoreWorker {
 }
 
 impl CoreWorker {
-    /// Runs one message as its own task, so one request does not hold up the next.
+    /// Runs one message as its own task, so one request does not hold up the next. After
+    /// an `openDoc` reply, the session's events are posted to its client as `doc` messages
+    /// until the session closes.
     fn run(&self, client: String, message: ClientMessage) {
         let inner = Rc::clone(&self.inner);
         wasm_bindgen_futures::spawn_local(async move {
-            if let Some(answer) = inner.dispatcher.handle_from(&client, message).await {
-                inner.post(&client, &answer);
+            let Some(answer) = inner.dispatcher.handle_from(&client, message).await else {
+                return;
+            };
+            let opened = match &answer {
+                ServerMessage::Reply {
+                    outcome:
+                        Outcome::Ok {
+                            value: Reply::DocSnapshot { value },
+                        },
+                    ..
+                } => Some(value.session),
+                _ => None,
+            };
+            inner.post(&client, &answer);
+            if let Some(session) = opened {
+                forward_doc_events(inner, client, session);
             }
         });
     }
+}
+
+/// Posts a session's events to its client, after its `docSnapshot` reply and until the
+/// session is closed (worker-protocol.md, ordering rules 4 and 7).
+fn forward_doc_events(inner: Rc<Inner>, client: String, session: SessionId) {
+    let Some(events) = inner.dispatcher.doc_events(session) else {
+        return;
+    };
+    wasm_bindgen_futures::spawn_local(async move {
+        while let Some(event) = events.next().await {
+            if !inner.dispatcher.has_session(session) {
+                return;
+            }
+            inner.post(&client, &ServerMessage::Doc { session, event });
+        }
+    });
 }

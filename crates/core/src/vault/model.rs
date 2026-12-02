@@ -13,7 +13,7 @@ use yrs::{Doc, ReadTxn, StateVector, TextRef, Transact, TransactionMut, Update};
 
 use super::persist::{self, Commit, DocKey, Done, Row, Source, StoredDoc, TailCut};
 use crate::api::ErrorCode;
-use crate::api::{FileId, LineageId, Origin, VaultPath};
+use crate::api::{FileId, LineageId, Origin, SessionId, VaultPath};
 use crate::env::Env;
 use crate::error::{Error, Result, Target};
 use crate::model::client::{self, EMPTY_UPDATE, corrupt, full_state, text_of};
@@ -39,14 +39,23 @@ pub(crate) struct DiskRecord {
     pub(crate) suspended: bool,
 }
 
-/// What a note's listeners hear (the seam P1-05a's sessions use).
+/// What a note's listeners hear: the seam document sessions are built on.
 #[derive(Clone, PartialEq, Debug)]
 pub(crate) enum NoteSignal {
-    /// A committed update.
-    Update { update: Vec<u8>, origin: Origin },
-    /// The document was loaded again from state after a failed commit: resync by state
-    /// vector (`Reset` with the same lineage).
+    /// A committed update, and the session whose editor made it (`None` for every other
+    /// writer).
+    Update {
+        update: Vec<u8>,
+        origin: Origin,
+        by: Option<SessionId>,
+    },
+    /// The document was loaded again from state after a failed commit, or replaced: a
+    /// session sends a `Reset` (same lineage after a reload, so the editor resyncs by state
+    /// vector).
     Reloaded { lineage: LineageId },
+    /// The note's id was replaced or its document may have moved: a session checks which
+    /// document it is on and sends a `Reset` only when that changed.
+    Retarget,
 }
 
 /// A loaded note document.
@@ -202,6 +211,7 @@ impl Model {
                 update,
                 source,
                 first_text,
+                session: None,
             }),
         ))
     }
@@ -240,6 +250,7 @@ impl Model {
             },
             source,
             first_text,
+            session: None,
         }))
     }
 
@@ -264,6 +275,7 @@ impl Model {
             update,
             source,
             first_text: None,
+            session: None,
         })
     }
 
@@ -280,6 +292,7 @@ impl Model {
             update: update.to_vec(),
             source: Source::Received,
             first_text: None,
+            session: None,
         })
     }
 
@@ -301,15 +314,23 @@ impl Model {
             })
             .collect();
         let mirror: Vec<Mirror> = rows.iter().map(Mirror::of).collect();
-        let signals: Vec<(FileId, Vec<u8>, Origin)> = rows
+        let signals: Vec<(FileId, NoteSignal)> = rows
             .iter()
             .filter_map(|r| match r {
                 Row::Commit(Commit {
                     doc: DocKey::Note(id),
                     update,
                     source,
+                    session,
                     ..
-                }) => Some((*id, update.clone(), source.origin())),
+                }) => Some((
+                    *id,
+                    NoteSignal::Update {
+                        update: update.clone(),
+                        origin: source.origin(),
+                        by: *session,
+                    },
+                )),
                 _ => None,
             })
             .collect();
@@ -328,8 +349,8 @@ impl Model {
         for (id, record) in &done.written {
             self.put_record(*id, record.clone());
         }
-        for (id, update, origin) in signals {
-            self.signal(id, &NoteSignal::Update { update, origin });
+        for (id, signal) in signals {
+            self.signal(id, &signal);
         }
         Ok(done)
     }
@@ -359,7 +380,8 @@ impl Model {
         }
     }
 
-    fn signal(&mut self, id: FileId, signal: &NoteSignal) {
+    /// Tells a note's listeners. A listener whose channel is closed is dropped.
+    pub(crate) fn signal(&mut self, id: FileId, signal: &NoteSignal) {
         if let Some(list) = self.listeners.get_mut(&id) {
             list.retain(|tx| tx.try_send(signal.clone()).is_ok() || !tx.is_closed());
         }

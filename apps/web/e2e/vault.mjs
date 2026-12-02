@@ -37,7 +37,8 @@ try {
   const editorText = async (path, p = page) => {
     const box = p.getByRole("textbox", { name: `Editing ${path}` });
     await box.waitFor();
-    await p.locator(".cm-editor[data-vault-doc='saved']").waitFor();
+    // The note's document has arrived from the core (the editor is read-only until then).
+    await p.locator(".cm-editor[data-doc-sync='synced']").waitFor();
     return box.evaluate((el) =>
       [...el.querySelectorAll(".cm-line")]
         .map((line) => {
@@ -48,7 +49,8 @@ try {
         .join("\n"),
     );
   };
-  const saved = () => page.locator(".cm-editor[data-vault-doc='saved']").waitFor();
+  /** Every edit is applied in the core, which keeps it in its state store (OPFS). */
+  const saved = () => page.locator(".cm-editor[data-doc-sync='synced']").waitFor();
 
   // First run: the picker, with nothing in it yet.
   await page.goto(url);

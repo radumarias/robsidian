@@ -219,6 +219,15 @@ impl Vaults {
         let _ = self.detach(client).await;
     }
 
+    /// The open vault, if any.
+    pub(super) async fn current(&self) -> Option<Vault> {
+        self.slot
+            .lock()
+            .await
+            .as_ref()
+            .map(|open| open.vault.clone())
+    }
+
     async fn vault(&self) -> Result<Vault> {
         self.slot
             .lock()

@@ -76,6 +76,10 @@ pub(crate) async fn after_change(
         }
     }
     for event in super::events::diff(m, &old, &origin) {
+        if let crate::api::Event::FileIdReplaced { old, .. } = &event {
+            // Sessions on the old id may now belong on the keeper's document.
+            m.signal(*old, &super::model::NoteSignal::Retarget);
+        }
         cx.emit(&event);
     }
     report(cx, m, &old, &repairs);

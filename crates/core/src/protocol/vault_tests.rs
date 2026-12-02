@@ -659,17 +659,99 @@ fn requests_left_to_later_rows_are_unsupported() {
         path: path("a.md"),
         text: String::new(),
     });
-    for request in [
-        Request::OpenDoc { id: note.id },
-        Request::ReadFileRange {
+    assert_eq!(
+        f.err(Request::ReadFileRange {
             path: path("a.md"),
             offset: 0,
             len: 4,
+        }),
+        (ErrorKind::Unsupported, ErrorCode::Capability)
+    );
+    // The document requests (P1-05a) reach the vault this dispatcher opened.
+    assert!(matches!(
+        f.ok(Request::OpenDoc { id: note.id }),
+        Reply::DocSnapshot { .. }
+    ));
+}
+
+#[test]
+fn document_sessions_follow_the_open_vault() {
+    use yrs::updates::decoder::Decode;
+    use yrs::{GetString, ReadTxn, Text, Transact, Update};
+
+    let mut f = Fixture::new();
+    let vault = f.create("V");
+    f.open(vault.vault_id).unwrap();
+    f.send_from(
+        "tab-b",
+        Request::OpenVault {
+            spec: StorageSpec::Browser {
+                vault_id: vault.vault_id,
+            },
+            options: VaultOptions::default(),
         },
-    ] {
-        assert_eq!(
-            f.err(request),
-            (ErrorKind::Unsupported, ErrorCode::Capability)
-        );
-    }
+    )
+    .expect("a second client attaches");
+    let note = f.entry(Request::CreateNote {
+        path: path("a.md"),
+        text: "a".into(),
+    });
+    let open_doc = |f: &mut Fixture, client: &str| {
+        let Ok(Reply::DocSnapshot { value }) =
+            f.send_from(client, Request::OpenDoc { id: note.id })
+        else {
+            panic!("a snapshot")
+        };
+        value
+    };
+    let (mine, theirs) = (open_doc(&mut f, TAB), open_doc(&mut f, "tab-b"));
+
+    // tab-b types; once answered, the edit is the vault's.
+    let doc = crate::model::client::new_doc("editor", yrs::ClientID::new(500));
+    doc.transact_mut()
+        .apply_update(Update::decode_v1(&theirs.update).unwrap())
+        .unwrap();
+    let text = doc.get_or_insert_text(crate::model::TEXT_ROOT);
+    let apply = |f: &mut Fixture, client: &str, s: &crate::api::DocSnapshot, at: u32, what| {
+        let before = doc.transact().state_vector();
+        text.insert(&mut doc.transact_mut(), at, what);
+        let update = doc.transact().encode_diff_v1(&before);
+        f.send_from(
+            client,
+            Request::ApplyUpdate {
+                session: s.session,
+                lineage: s.lineage,
+                update,
+            },
+        )
+    };
+    assert_eq!(apply(&mut f, "tab-b", &theirs, 1, "b"), Ok(Reply::Unit));
+    assert_eq!(text.get_string(&doc.transact()), "ab");
+
+    // TAB closes the vault: its session ends, tab-b's goes on.
+    f.ok(Request::CloseVault);
+    let Err(error) = f.send_from(
+        TAB,
+        Request::CloseDoc {
+            session: mine.session,
+        },
+    ) else {
+        panic!("TAB's session is gone")
+    };
+    assert_eq!(error.fields().code, ErrorCode::Session);
+    assert_eq!(apply(&mut f, "tab-b", &theirs, 2, "c"), Ok(Reply::Unit));
+
+    // tab-b goes too: the vault closes, and the edits are on its disk.
+    let core = &f.core;
+    f.host
+        .env
+        .run_until(core.client_gone("tab-b"), 100_000)
+        .unwrap();
+    assert!(f.host.state().held.is_empty());
+    assert!(
+        apply(&mut f, "tab-b", &theirs, 3, "d").is_err(),
+        "no session survives its vault"
+    );
+    f.open(vault.vault_id).unwrap();
+    assert_eq!(f.text(note.id), "abc");
 }

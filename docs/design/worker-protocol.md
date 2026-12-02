@@ -153,8 +153,8 @@ change fail with `interrupted`/`leaderChanged` (see [Leader change](#leader-chan
 P1-01c wired the registry (`listVaults`, `createVault`, `deleteVault`), `openVault`,
 `closeVault`, `vaultInfo`, the tree, content, file and folder requests, `metadata`,
 `listFiles`, `subscribe` and `unsubscribe` (see [What P1-01c wired](#what-p1-01c-wired)).
-The dispatcher still answers `unsupported`/`capability` for the document requests
-(P1-05a), `readFileRange` and the uploads (P1-15b). `rename` and `renameFolder` with
+P1-05a wired the document requests (`openDoc`, `applyUpdate`, `closeDoc`). The dispatcher
+still answers `unsupported`/`capability` for `readFileRange` and the uploads (P1-15b). `rename` and `renameFolder` with
 `updateLinks: true` are refused until P1-08a. `writeFile`'s `modified` is accepted and not
 yet applied by `Vault::write_file`.
 
@@ -490,7 +490,7 @@ Applied in the same pull request.
 | The vault side of the dispatcher | `crates/core/src/protocol/serve.rs`; `Dispatcher::with_host(epoch, host)` |
 | What the dispatcher asks of its facade | `protocol::Host` (`crates/core/src/protocol/host.rs`): the registry rows, the vault lock, the storage, and posting events |
 | The web host | `crates/core-wasm/src/host.rs` (`JsHost`) over the glue object of `apps/web/src/core/vaultHost.ts`; `WebEnv` in `crates/core-wasm/src/env.rs` |
-| The page side | `apps/web/src/vault/`: the vault session, the picker, and the temporary text source |
+| The page side | `apps/web/src/vault/`: the vault session and the picker; notes open through P1-05a's `coreDocumentSource` |
 
 Decisions:
 
@@ -518,6 +518,12 @@ Decisions:
    posted first (delivery rule 4).
 7. **`metadata`** reads the note's current text and parses it, as `parseMarkdown` does,
    UTF-16 ranges included. A `Vault::metadata` backed by the index can replace it.
+8. **Notes are Yjs documents in the core.** With a vault open, the page's document source
+   factory opens vault notes with P1-05a's `coreDocumentSource` (`openDoc`, `applyUpdate`,
+   `closeDoc`), the id found with `idForPath`; single-file tabs keep their own source.
+   The vault session keeps the open note sessions and closes them, sending what they hold,
+   before `closeVault`. On the dispatcher, `openVault` makes the open vault the one the
+   document requests reach, and `closeVault` or a client gone ends that client's sessions.
 
 Gaps, left to later rows:
 
@@ -525,9 +531,10 @@ Gaps, left to later rows:
   (`busy`/`vaultInUse`) and offers "Try again"; it does not forward to the leader over
   `BroadcastChannel`. The tab channel, the control channel, the client locks and leader
   change are not built.
-- **Editor text is temporary.** Until P1-05a binds the editor to the note's Yjs document,
-  `apps/web/src/vault/documents.ts` loads a note with `readText` and saves the whole text
-  with `writeFile` after a 300 ms pause, behind `setDocumentSourceFactory`.
+- **Unsent edits at a reload.** A note's edits are durable once `applyUpdate` is answered
+  (the core keeps each update in its state store, and `data-doc-sync="synced"` on the
+  editor shows it). Keystrokes still in flight when the tab is reloaded or closed are
+  lost, since a worker cannot finish work during `pagehide`.
 - **UI state is not keyed by vault.** Layout and bookmarks stay in `localStorage` as
   before; tabs of notes the opened vault does not have are closed when it opens.
 - **No memory-vault fallback** when OPFS sync access handles are missing: opening fails

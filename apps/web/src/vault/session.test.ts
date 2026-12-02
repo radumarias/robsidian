@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import * as Y from "yjs";
 import { CoreRequestError } from "../core/client.ts";
 import type { CoreError, Request, VaultSummary } from "../core/protocol.gen.ts";
 import { getDocumentSourceFactory, memoryDocumentSource, setDocumentSourceFactory } from "../editor/source.ts";
@@ -22,6 +23,8 @@ function setup(reply: (r: Request) => unknown) {
       return { type: "x", value: v };
     }),
     onEvent: vi.fn(() => () => {}),
+    onDoc: vi.fn(() => () => {}),
+    onEpoch: vi.fn(() => () => {}),
   };
   let layout = layoutReducer(initialLayout(), { type: "openTab", path: "Gone.md", title: "Gone" });
   const shell = { getState: () => ({ layout, dispatch: (a: LayoutAction) => void (layout = layoutReducer(layout, a)) }) };
@@ -73,6 +76,27 @@ describe("the vault session", () => {
     expect(storage.getItem(LAST_VAULT_KEY)).toBeNull();
     expect(getDocumentSourceFactory()).toBe(memoryDocumentSource);
     expect(tree.current).not.toBe(undefined);
+  });
+
+  it("opens notes as core documents and closes them before the vault", async () => {
+    setDocumentSourceFactory(memoryDocumentSource);
+    const { session, sent } = setup((r) => {
+      if (r.type === "idForPath") return "f1";
+      if (r.type === "openDoc") return { session: 7, fileId: "f1", lineage: "l1", update: Y.encodeStateAsUpdate(new Y.Doc()), stateVector: new Uint8Array([0]) };
+      return vaultReplies(r);
+    });
+    await session.open("v1");
+    const source = getDocumentSourceFactory()("Kept.md");
+    await vi.waitFor(() => expect(sent.map((r) => r.type)).toContain("openDoc"));
+    expect(sent.find((r) => r.type === "idForPath")).toMatchObject({ path: "Kept.md" });
+    // Single-file tabs keep their own source.
+    expect(getDocumentSourceFactory()("file:1/a.md").initialText()).toBe("");
+    await session.close();
+    const types = sent.map((r) => r.type);
+    expect(types.indexOf("closeDoc")).toBeGreaterThan(-1);
+    expect(types.indexOf("closeDoc")).toBeLessThan(types.indexOf("closeVault"));
+    source.dispose();
+    expect(types.filter((t) => t === "closeDoc")).toHaveLength(1);
   });
 
   it("reopens the last vault, and says when another tab has it", async () => {

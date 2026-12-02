@@ -54,6 +54,11 @@ function registerTabAndPaneCommands(): void {
   registerCommand({ id: "app:split-right", name: "Pane: Split right", run: () => dispatch({ type: "splitPane", paneId: focusedId(), direction: "row" }) });
   registerCommand({ id: "app:split-down", name: "Pane: Split down", run: () => dispatch({ type: "splitPane", paneId: focusedId(), direction: "column" }) });
   registerCommand({
+    id: "app:open-in-split-right",
+    name: "Pane: Open this note in a split to the right",
+    run: () => dispatch({ type: "splitPane", paneId: focusedId(), direction: "row", copyActiveTab: true }),
+  });
+  registerCommand({
     id: "app:close-pane",
     name: "Pane: Close pane",
     when: () => paneCount() > 1,

@@ -1372,9 +1372,23 @@ document-model.md asks of this note. Each is applied above.
 What the vault does now: `open` migrates the state store to version 2, loads the path map,
 recovers the op log, runs the after-change step once and starts the scan in the
 background; the tree, content, file and folder methods work, with `restore` inside the
-crate until a row adds the trash view. `open_doc` still returns `unsupported` until
-P1-05a, and the worker's dispatcher does not call the vault yet (a separate row wires
-`openVault` and the read and write requests).
+crate until a row adds the trash view. P1-05a filled in `open_doc` and the sessions (below);
+a separate row wires `openVault` and the read and write requests.
+
+## Changes made by P1-05a
+
+P1-05a built document sessions and the editor binding. The API above is as built; these
+points settle what the note left open.
+
+| # | Point | As built |
+|---|---|---|
+| 1 | Echo suppression | A committed editor update carries its `SessionId` to the note's listeners; that session skips it, every other session gets it with origin `Local`. No `"local:<SessionId>"` `yrs` origin is needed |
+| 2 | Merging queued updates | `DocEventStream` turns the note's signals into events as it is read, merging each run of one origin with `merge_updates_v1` over whatever is queued then. A session runs no task of its own; read a session's events from one place |
+| 3 | When `Reset` is sent | After a failed commit reloaded the document (same lineage); when the session's note now resolves to another document (a merged loser's session moves to the keeper, E41 c) or its lineage changed; and after `apply_update` with a stale lineage, unless the session already told its editor the current lineage. `apply_update` with a stale lineage fails `conflict`/`lineageChanged` |
+| 4 | Order of one session's updates | `apply_update` calls of one session run one at a time, in call order. The web client also keeps one `applyUpdate` in flight per session and merges what queues behind it |
+| 5 | Closing | `DocSession::close`, dropping the session and `Vault::close` all end it: nothing is delivered after, not even queued events |
+| 6 | Dispatcher | `Dispatcher::handle_from(client, …)`/`dispatch_from` carry the client; sessions belong to the client that opened them (`notFound`/`session` for anyone else, `notFound`/`vault` with no vault). `set_vault` is the seam `openVault` fills; `doc_events(session)` and `has_session` let the facade post `doc` messages after the `docSnapshot` reply and stop at `closeDoc`; `client_gone` ends a client's sessions |
+| 7 | `WebEnv` | In `core-wasm` (`env.rs`): `spawn_local`, inline blocking work, `setTimeout` sleeps, `crypto.getRandomValues` |
 
 ## Open questions
 

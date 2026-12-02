@@ -2,7 +2,7 @@
 //! once, then the scan in the background.
 
 use std::collections::{BTreeSet, HashMap};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU32};
 use std::sync::{Arc, Mutex};
 
 use super::model::{self, Model};
@@ -59,6 +59,7 @@ pub(crate) async fn open(config: VaultConfig) -> Result<Vault> {
         ready,
         ready_tx: Mutex::new(Some(ready_tx)),
         fetch: Mutex::new(None),
+        next_session: AtomicU32::new(1),
     });
     let ops = loaded.ops;
     inner

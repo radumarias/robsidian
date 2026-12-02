@@ -946,6 +946,13 @@ the linking notes. Nothing is rewritten twice.
    `Env`: `UndoManager::new` and `Options::default` are not built for `wasm32`.
 6. An accepted agent edit, applied by the core with origin `"agent"`, cannot be undone with
    the editor's undo. P3-09 decides whether accepted edits go through the editor instead.
+7. As built (P1-05a, `apps/web/src/editor/yjs/`): the editor's `Y.UndoManager` starts with
+   `trackedOrigins` empty and `yCollab` adds its own sync origin, so not even a `null`
+   origin is tracked. `Y.UndoManager` groups only by time, so a new undo step also starts
+   when the CodeMirror user event changes (typing, then a paste), as CodeMirror's history
+   does. The editor commands `editor:undo` and `editor:redo` go to this manager, and to
+   CodeMirror's history only in single-file tabs, which keep `history()`. The in-memory
+   stand-in vault uses the same binding over a `Y.Doc` per path.
 
 ## What is stored where
 
