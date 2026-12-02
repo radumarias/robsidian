@@ -51,7 +51,11 @@ export type LayoutAction =
   | { type: "focusPane"; paneId: string }
   | { type: "splitPane"; paneId: string; direction: SplitDirection; moveActiveTab?: boolean }
   | { type: "closePane"; paneId: string }
-  | { type: "resize"; splitId: string; index: number; delta: number };
+  | { type: "resize"; splitId: string; index: number; delta: number }
+  /** A file or folder moved: tabs for `from` (or inside it) follow it to `to`, and take the new title. */
+  | { type: "renamePath"; from: string; to: string }
+  /** A file or folder is gone: tabs for `path` (or inside it) close. */
+  | { type: "closePath"; path: string };
 
 export function findPane(node: LayoutNode, id: string): PaneNode | undefined {
   if (node.type === "pane") return node.id === id ? node : undefined;
@@ -97,6 +101,14 @@ function removePane(node: LayoutNode, id: string): LayoutNode | null {
 
 function nearestPaneId(state: LayoutState, preferred: string): string {
   return findPane(state.root, preferred) ? preferred : (listPanes(state.root)[0]?.id ?? preferred);
+}
+
+const under = (path: string, root: string): boolean => path === root || path.startsWith(`${root}/`);
+
+const noteTitle = (path: string): string => (path.slice(path.lastIndexOf("/") + 1) || path).replace(/\.md$/i, "");
+
+function mapTabs(node: LayoutNode, fn: (p: PaneNode) => PaneNode): LayoutNode {
+  return node.type === "pane" ? fn(node) : { ...node, children: node.children.map((c) => mapTabs(c, fn)) };
 }
 
 export function layoutReducer(state: LayoutState, action: LayoutAction): LayoutState {
@@ -177,6 +189,34 @@ export function layoutReducer(state: LayoutState, action: LayoutAction): LayoutS
       if (!root) return state;
       const next = { ...state, root };
       return { ...next, focusedPaneId: nearestPaneId(next, state.focusedPaneId) };
+    }
+    case "renamePath": {
+      if (action.from === action.to) return state;
+      return {
+        ...state,
+        root: mapTabs(state.root, (p) => {
+          if (!p.tabs.some((t) => under(t.path, action.from))) return p;
+          const tabs = p.tabs.map((t) => {
+            if (!under(t.path, action.from)) return t;
+            const path = action.to + t.path.slice(action.from.length);
+            return { ...t, path, title: noteTitle(path) };
+          });
+          return { ...p, tabs };
+        }),
+      };
+    }
+    case "closePath": {
+      return {
+        ...state,
+        root: mapTabs(state.root, (p) => {
+          if (!p.tabs.some((t) => under(t.path, action.path))) return p;
+          const tabs = p.tabs.filter((t) => !under(t.path, action.path));
+          const i = p.tabs.findIndex((t) => t.id === p.activeTabId);
+          const stillActive = tabs.some((t) => t.id === p.activeTabId);
+          const before = p.tabs.slice(0, Math.max(i, 0)).filter((t) => tabs.includes(t)).length;
+          return { ...p, tabs, activeTabId: stillActive ? p.activeTabId : (tabs[Math.min(before, tabs.length - 1)]?.id ?? null) };
+        }),
+      };
     }
     case "resize": {
       return {

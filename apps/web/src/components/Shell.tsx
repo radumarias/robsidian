@@ -3,6 +3,7 @@ import { registerBuiltinPanels } from "../panels/builtin.tsx";
 import { useShell } from "../state/index.ts";
 import type { ThemeSetting } from "../state/shell.ts";
 import { anyDirty, installDropTarget, installSingleFileSource, openFileDialog } from "../singlefile/index.ts";
+import { installFileTree } from "../filetree/index.ts";
 import { listPanes } from "../layout/model.ts";
 import { isSingleFilePath } from "../singlefile/files.ts";
 import { PaneTree } from "./PaneTree.tsx";
@@ -11,6 +12,7 @@ import { Sidebar } from "./Sidebar.tsx";
 
 registerBuiltinPanels();
 installSingleFileSource();
+installFileTree();
 
 const NEXT_THEME: Record<ThemeSetting, ThemeSetting> = { system: "light", light: "dark", dark: "system" };
 

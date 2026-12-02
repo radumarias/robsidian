@@ -28,19 +28,6 @@ export interface EditorViewProps {
   title: string;
 }
 
-export interface FileEntry {
-  path: string;
-  title: string;
-}
-
-/** Sample vault entries until the file tree (P1-08b) lands. */
-export const SAMPLE_FILES: FileEntry[] = [
-  { path: "Welcome.md", title: "Welcome" },
-  { path: "Daily/2026-12-02.md", title: "2026-12-02" },
-  { path: "Projects/Robsidian.md", title: "Robsidian" },
-  { path: "Ideas.md", title: "Ideas" },
-];
-
 const registry = new Map<string, PanelDefinition>();
 
 const views = new Map<string, ViewDefinition>();

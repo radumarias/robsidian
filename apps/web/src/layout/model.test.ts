@@ -114,3 +114,21 @@ describe("sanitizeLayout", () => {
     expect(s).toEqual(initialLayout());
   });
 });
+
+describe("tabs follow the file tree", () => {
+  it("renames tabs for a file and for everything inside a folder, and retitles them", () => {
+    const s = run(initialLayout(), open("A/x.md"), open("A/B/y.md"), open("AB/z.md"), { type: "renamePath", from: "A", to: "C/D" });
+    expect(listPanes(s.root)[0]?.tabs.map((t) => [t.path, t.title])).toEqual([["C/D/x.md", "x"], ["C/D/B/y.md", "y"], ["AB/z.md", "AB/z.md"]]);
+    const f = run(initialLayout(), open("n.md"), { type: "renamePath", from: "n.md", to: "Dir/m.md" });
+    expect(listPanes(f.root)[0]?.tabs[0]).toMatchObject({ path: "Dir/m.md", title: "m" });
+  });
+
+  it("closes tabs of a deleted file or folder and activates a neighbour", () => {
+    const s = run(initialLayout(), open("A/x.md"), open("keep.md"), open("A/y.md"), { type: "closePath", path: "A" });
+    const pane = listPanes(s.root)[0]!;
+    expect(pane.tabs.map((t) => t.path)).toEqual(["keep.md"]);
+    expect(pane.activeTabId).toBe(pane.tabs[0]?.id);
+    const none = run(initialLayout(), open("a.md"), { type: "closePath", path: "a.md" });
+    expect(listPanes(none.root)[0]).toMatchObject({ tabs: [], activeTabId: null });
+  });
+});
