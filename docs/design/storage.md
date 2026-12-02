@@ -23,9 +23,10 @@ by a Web Lock).
 
 1. A vault has two stores. **Files** is a `Storage`: the `.md` files, attachments and
    folders the user sees and Obsidian opens. **State** is a `StateStore`: one SQLite
-   database with the path map, file ids, Yjs documents, the op log and the index. On the
-   web both live in one database; everywhere else state is in app data, outside the
-   vault.
+   database with the path map, file ids, Yjs documents and the op log. On the web both
+   live in one database; everywhere else state is in app data, outside the vault. The
+   index is not in state: it is an in-memory database rebuilt at open (P1-04a,
+   [index.md](index.md)).
 2. `Storage` is an object-safe trait of path-addressed whole-file operations: `stat`,
    `read`, `write` (atomic replace with a condition), `rename` (files and whole
    folders), `remove_file`, `remove_dir`, `create_dir_all`, `list` (one level or
@@ -76,7 +77,7 @@ by a Web Lock).
 | P0-05a | `ListFiles`, `ReadFileRange`, the chunked `WriteFile*` requests, `modified` on `WriteFile` |
 | P1-01b | The trait, `MemoryStorage`, `SqliteStorage`, `SqliteVault`, the browser opening sequence, the web registry, the conformance suite |
 | P1-02a/b | `version` and `identity`, the op log and its recovery tables, the name-collision rule |
-| P1-04a | The index lives in the `StateStore` database and commits with the note on the web |
+| P1-04a | Changed by P1-04a: the index is an in-memory database of its own, not in the `StateStore` ([index.md](index.md)) |
 | P1-08a/b | Folder rename and delete are one storage call and one op-log entry |
 | P1-15a | Crash safety in the browser; kill tests |
 | P1-15b | Export and import: byte-exact content, path-addressed reads, chunked writes, file times kept |
@@ -116,7 +117,7 @@ impl VaultConfig {
 | Locked vault (L-01) | `EncryptedStorage` over one of the above | An encrypted SQLite database (see [What it means for rencfs](#what-it-means-for-rencfs)) |
 
 State is SQLite on every platform because `rusqlite` is always built and on the web a
-note write and its index rows should commit together.
+note write and its state should commit together.
 
 ### `StateStore`
 
@@ -190,7 +191,7 @@ impl SqliteVault {
 - **On Wasm** there is one connection and the closure runs inline (`spawn_blocking` is
   inline there). Journal mode `delete`, `synchronous = FULL`; WAL is not available on
   sahpool. The Web Lock keeps other tabs out.
-- The schema of the path map, documents and index belongs to P1-02a and P1-04a. This
+- The schema of the path map and documents belongs to P1-02a and P1-02b. This
   note owns the `fs_` tables ([Schema](#schema)), the `op_log` table's operations and
   recovery rules, and `fs_meta` with the schema version (`PRAGMA user_version`). A core
   refuses state whose schema version is newer than its own.
@@ -198,7 +199,7 @@ impl SqliteVault {
   schema); the vault brings it up at open with `StateStore::migrate(list)`, which runs
   each migration the database has not had, each in one transaction with its
   `user_version` bump. The list is the vault's (`vault::persist::MIGRATIONS`): version 2
-  is the document model's tables, op log included (P1-02b); P1-04a appends version 3. The
+  is the document model's tables, op log included (P1-02b); the index adds none. The
   storage layer is handed the list, so it does not depend on the vault's tables.
 
 ### The op log: ordered writes and recovery
@@ -221,10 +222,10 @@ pub(crate) enum FileOp {
 1. **Commit to state:** the op-log entry, and for a write the document state that holds
    the new text. This is the only commit that must be durable before step 2.
 2. **Change the file** through `Storage`. Keep the returned `FileStat`.
-3. **Record the result:** the path map, the file's `{ hash, version, identity }`, the
-   index rows, and the op-log entry removed. This does not need its own durable commit:
-   it is folded into the next state transaction or a lazy flush, because recovery can
-   redo it from the file alone. It takes effect in memory as soon as step 2 returns;
+3. **Record the result:** the path map, the file's `{ hash, version, identity }`, and the
+   op-log entry removed (the in-memory index follows in the after-change step). This does
+   not need its own durable commit: it is folded into the next state transaction or a
+   lazy flush, because recovery can redo it from the file alone. It takes effect in memory as soon as step 2 returns;
    only its commit may be lazy (P1-02b commits it at once).
 
 Hashes are computed by the core over the bytes, never by storage: SHA-256, for notes and
@@ -239,7 +240,11 @@ any rename. That prefix belongs to the core; backends never create, remove or re
 commit that holds it. A crash can then lose only what never left.
 
 Recovery runs at open, before the scan, for each op-log entry left over. "Content" means
-the bytes now at the path, hashed.
+the bytes now at the path, hashed. The same recovery runs in session for an entry whose
+step 3 commit failed after step 2 succeeded, before anything else touches the path
+(document-model-impl-plan.md, "Diff review"). For an attachment, step 3 also holds the
+entry's new `blob`; a new attachment's entry commits with step 1, and when its file never
+arrived the entry is deleted.
 
 `Write`:
 
@@ -288,7 +293,6 @@ let files = state.colocated_files().expect("from_sqlite");   // cheap clone, an 
 state.write(move |tx| -> Result<FileStat> {
     let stat = files.write_in(tx, &path, &bytes, when, modified)?;   // fs_ rows
     docs::save(tx, file_id, &doc_state)?;                             // P1-02b
-    index::update(tx, file_id, &metadata)?;                           // P1-04a
     path_map::record(tx, file_id, &path, hash, &stat)?;               // P1-02b
     Ok(stat)
 }).await
@@ -720,7 +724,7 @@ that suits the app and leaves through export.
 
 | | File table in the vault's SQLite database | Raw files in OPFS |
 |---|---|---|
-| A note write with its state and index rows | One transaction | Separate writes, always through the op log |
+| A note write with its state | One transaction | Separate writes, always through the op log |
 | Crash safety | Measured in P0-S1 | Not measured; `createWritable` swaps on close, sync access handles do not |
 | Folder rename | One `UPDATE` of one row | `FileSystemHandle.move` per entry, not atomic for folders, not in every browser |
 | Listing 5,000 entries | One indexed query | Async iteration per folder, one promise per entry |
@@ -1062,19 +1066,19 @@ old or new bytes.
 
 On the reference laptop, p95, for a 5,000-note vault. P1-16b measures them; P5-09b
 again across platforms. Web numbers are Chromium's until the P0-S1 gap is closed, and
-the web write budget is provisional until P1-16b measures it with real index rows.
+the web write budget is provisional until P1-16b measures it.
 
 | Measure | Web | Native | Basis |
 |---|---|---|---|
 | Open the stores: lock, pool install, database, schema check (Wasm fetch and compile not included) | 150 ms | 50 ms | P0-S1: 40 to 93 ms, flat in size |
 | Recursive `list` of the vault | 30 ms | 150 ms warm | One query; a directory walk |
 | `read` of one 20 KB note | 2 ms | 2 ms warm | One row; one file |
-| Durable write of one 20 KB note with its state and index rows | 10 ms (provisional) | 25 ms: the file plus one state commit | One 2.4 ms commit plus index work; `fsync` of file and folder, then the step-1 commit (step 3 is lazy) |
+| Durable write of one 20 KB note with its state | 10 ms (provisional) | 25 ms: the file plus one state commit | One 2.4 ms commit (the in-memory index is updated outside it, [index.md](index.md)); `fsync` of file and folder, then the step-1 commit (step 3 is lazy) |
 | Import 1,000 notes | 1.5 s | 3 s | A few hundred files per transaction |
 | Rename a folder with 1,000 notes, storage part | 10 ms | 10 ms | One row; one `rename` |
 | Outside edit to `StorageEvent` | | 500 ms | The debouncer window |
 | Peak Wasm memory above idle while reading or writing an attachment of any size | 4 MB | | Bounded by the chunk and range size, not the file size |
-| Database size against the bytes of all files | at most 1.3 times, plus the index | | Page and chunk overhead; checked after an import of the fixture vault |
+| Database size against the bytes of all files | at most 1.3 times | | Page and chunk overhead; checked after an import of the fixture vault |
 | Export throughput, worker to zip | 30 MB/s | | `ReadFileRange` in 4 MB ranges |
 | Leader takeover until requests flow again | 250 ms plus the open | | P0-S1: 60 to 94 ms for the lock |
 
@@ -1231,8 +1235,8 @@ The lock, channel and pool names are the core API's, unchanged.
 
 1. **Exact names in the browser.** This note stores names exactly and refuses new
    collisions everywhere, as the advisor recommended. The owner confirms.
-2. **The state schema.** Path map, op-log columns, documents and index tables are
-   P1-02a's and P1-04a's; this note fixes the `FileOp` operations, their recovery rules,
+2. **The state schema.** Path map, op-log columns and documents are P1-02a's and
+   P1-02b's (the index is not in state: P1-04a); this note fixes the `FileOp` operations, their recovery rules,
    and the `fs_` tables. Version 2 (P1-02b) is in
    [the implementation plan](document-model-impl-plan.md#persistence).
 3. **Power loss in the browser.** P0-S1 killed processes but did not cut power. Nothing
@@ -1303,6 +1307,13 @@ P1-01c wired the web registry and the opening sequence through the worker
 
 Not done: the memory-vault fallback when sync access handles are missing (the UI shows the
 error), `navigator.storage.estimate()` in settings, and the background `quick_check`.
+
+## Changes made by P1-04a
+
+| # | Was | Now | Why |
+|---|---|---|---|
+| 1 | The index lives in the `StateStore` and its rows commit with the note on the web (`index::update` in the colocated write) | An in-memory database of its own, rebuilt at open and kept current after every change; nothing of the index is in state | Derived data needs no durability; edits stay off the OPFS commit path ([index.md](index.md), "Where the index lives") |
+| 2 | P1-04a appends state schema version 3 | No version 3: `SCHEMA_VERSION` stays 2 | The index is not in state |
 
 ## Advisor review
 

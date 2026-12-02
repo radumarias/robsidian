@@ -7,6 +7,8 @@
 
 use std::sync::Arc;
 
+use yrs::Update;
+use yrs::updates::decoder::Decode;
 use yrs::updates::encoder::Encode;
 
 use super::model::{DiskRecord, Model};
@@ -315,7 +317,7 @@ pub(crate) fn readable(m: &Model, id: FileId) -> Result<()> {
 
 pub(crate) async fn read_text(cx: &Arc<VaultInner>, id: FileId) -> Result<String> {
     let target = {
-        let m = cx.model.lock().await;
+        let m = cx.lock_model().await;
         let target = resolve_for_doc(&m, id);
         readable(&m, target)?;
         target
@@ -323,7 +325,7 @@ pub(crate) async fn read_text(cx: &Arc<VaultInner>, id: FileId) -> Result<String
     if cx.caps.external_writers {
         super::scan::merge_with_fetch(cx, target, Source::Disk).await?;
     }
-    let mut m = cx.model.lock().await;
+    let mut m = cx.lock_model().await;
     Ok(text_of(&m.note(target).await?.doc))
 }
 
@@ -371,51 +373,92 @@ pub(crate) async fn create_note(
     entry(m, id)
 }
 
-/// Writes bytes for an attachment or a note held as bytes, through the op log.
+/// A bytes write: the file, the bytes, and what the file held before (`None` for a new
+/// file).
+struct BytesWrite<'a> {
+    id: FileId,
+    path: &'a VaultPath,
+    bytes: Vec<u8>,
+    old_hash: Option<Hash>,
+}
+
+/// How a bytes write ended.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Wrote {
+    Done,
+    /// The path is held by a file the core does not track.
+    Taken,
+}
+
+/// Writes bytes for an attachment or a note held as bytes, through the op log (the diff
+/// review's MUST 2). `opening` commits with the row (a new file's entry), so a crash
+/// leaves the row to say what happened to it; `closing` gives, from the new record, what
+/// commits with the row's end (an overwrite's new `blob`, or E22 b), so it is stored only
+/// once the file holds the bytes.
 async fn write_bytes(
     cx: &Arc<VaultInner>,
     m: &mut Model,
-    id: FileId,
-    path: &VaultPath,
-    bytes: Vec<u8>,
-) -> Result<()> {
-    let record = m.files.get(&id).cloned();
+    w: BytesWrite<'_>,
+    opening: Vec<Row>,
+    closing: impl FnOnce(&mut Model, DiskRecord) -> Vec<Row>,
+) -> Result<Wrote> {
+    let BytesWrite {
+        id,
+        path,
+        bytes,
+        old_hash,
+    } = w;
     let hash = Hash::of(&bytes);
-    let when = record.as_ref().map_or(WriteCondition::CreateNew, |r| {
+    let when = m.files.get(&id).map_or(WriteCondition::CreateNew, |r| {
         WriteCondition::Unchanged(r.stat.clone())
     });
-    let done = m
-        .commit(vec![Row::OpBegin(FileOp::Write {
-            file_id: id,
-            path: path.clone(),
-            old_hash: record.as_ref().map(|r| r.hash),
-            new_hash: hash,
-        })])
-        .await?;
+    let mut rows = opening;
+    rows.push(Row::OpBegin(FileOp::Write {
+        file_id: id,
+        path: path.clone(),
+        old_hash,
+        new_hash: hash,
+    }));
+    let done = m.commit(rows).await?;
     let seq = done.ops[0];
-    match cx.files().write(path, bytes, when).await {
+    let made = match path.parent() {
+        Some(parent) => cx.files().create_dir_all(&parent).await,
+        None => Ok(()),
+    };
+    let written = match made {
+        Ok(()) => cx.files().write(path, bytes, when).await,
+        Err(e) => Err(e),
+    };
+    match written {
         Ok(stat) => {
-            m.commit(vec![
-                Row::PutFile(
-                    id,
-                    DiskRecord {
-                        path: Some(path.clone()),
-                        stat,
-                        hash,
-                        envelope: None,
-                        trash_path: None,
-                        suspended: false,
-                    },
-                ),
-                Row::OpEnd(seq),
-            ])
-            .await?;
-            Ok(())
+            let record = DiskRecord {
+                path: Some(path.clone()),
+                stat,
+                hash,
+                envelope: None,
+                trash_path: None,
+                suspended: false,
+            };
+            let mut rows = closing(m, record);
+            rows.push(Row::OpEnd(seq));
+            m.commit(rows).await?;
+            Ok(Wrote::Done)
+        }
+        Err(e) if e.kind == StorageErrorKind::AlreadyExists => {
+            m.commit(vec![Row::OpEnd(seq)]).await?;
+            Ok(Wrote::Taken)
         }
         Err(e) => {
             m.commit(vec![Row::OpEnd(seq)]).await?;
             Err(e.into())
         }
+    }
+}
+
+fn taken(path: &VaultPath) -> Error {
+    Error::AlreadyExists {
+        code: ErrorCode::File,
+        target: Target::Path(path.clone()),
     }
 }
 
@@ -428,12 +471,22 @@ pub(crate) async fn write_file(
     _modified: Option<Timestamp>,
 ) -> Result<FileEntry> {
     cx.check_writable(m)?;
+    // A file the core does not track yet is imported first, so it counts as taken.
+    if m.vault.view.file_at(&path, m.case).is_none()
+        && !path.is_hidden()
+        && m.record_at(&path).is_none()
+        && cx
+            .files()
+            .stat(&path)
+            .await?
+            .is_some_and(|s| s.kind != crate::storage::EntryKind::Dir)
+    {
+        super::scan::import_paths(cx, m, vec![path.clone()]).await?;
+        after::after_change(cx, m, Origin::Disk).await?;
+    }
     if let Some(id) = m.vault.view.file_at(&path, m.case) {
         if !overwrite {
-            return Err(Error::AlreadyExists {
-                code: ErrorCode::File,
-                target: Target::Path(path),
-            });
+            return Err(taken(&path));
         }
         return overwrite_entry(cx, m, id, &path, bytes).await;
     }
@@ -485,25 +538,53 @@ async fn overwrite_entry(
         Decoded::Text { text, envelope } if rec.kind == FileKind::Note => Some((text, envelope)),
         _ => None,
     };
-    write_bytes(cx, m, id, &at, bytes).await?;
-    if let Some((text, envelope)) = note_text {
-        // E22 (b) by the API: the bytes-held note is trashed, a new note made.
-        let gone = rec.blob.as_ref().map_or(hash, |b| b.hash).0.to_vec();
-        let (new_id, mut rows) = new_note_at(m, &rec, &text, Source::Local, |vd, txn| {
-            vd.set_file_state(txn, id, &FileState::Trashed(gone));
-        });
-        let mut record = m.files.get(&id).cloned().ok_or_else(|| not_found(id))?;
-        record.envelope = Some(envelope);
-        rows.push(Row::DeleteFile(id));
-        rows.push(Row::PutFile(new_id, record));
-        m.commit(rows).await?;
+    // A file not here yet held the entry's blob, as far as this device knows.
+    let old_hash = m
+        .files
+        .get(&id)
+        .map(|r| r.hash)
+        .or_else(|| rec.blob.as_ref().map(|b| b.hash));
+    let mut made = None;
+    let job = BytesWrite {
+        id,
+        path: &at,
+        bytes,
+        old_hash,
+    };
+    let wrote = write_bytes(cx, m, job, Vec::new(), |m, record| {
+        if let Some((text, envelope)) = note_text {
+            // E22 (b) by the API: the bytes-held note is trashed, a new note made.
+            let gone = rec.blob.as_ref().map_or(hash, |b| b.hash).0.to_vec();
+            let (new_id, mut rows) = new_note_at(m, &rec, &text, Source::Local, |vd, txn| {
+                vd.set_file_state(txn, id, &FileState::Trashed(gone));
+            });
+            rows.push(Row::DeleteFile(id));
+            rows.push(Row::PutFile(
+                new_id,
+                DiskRecord {
+                    envelope: Some(envelope),
+                    ..record
+                },
+            ));
+            made = Some(new_id);
+            return rows;
+        }
+        let blob = Blob::after(rec.blob.as_ref(), hash, size);
+        let commit = m.change_vault(Source::Local, |vd, txn| vd.set_blob(txn, id, &blob));
+        let mut rows: Vec<Row> = commit.into_iter().map(Row::Commit).collect();
+        rows.push(Row::PutFile(id, record));
+        rows
+    })
+    .await?;
+    if wrote == Wrote::Taken {
+        super::scan::import_paths(cx, m, vec![at.clone()]).await?;
+        after::after_change(cx, m, Origin::Disk).await?;
+        return Err(taken(&at));
+    }
+    if let Some(new_id) = made {
         after::after_change(cx, m, Origin::Local).await?;
         return entry(m, new_id);
     }
-    let blob = Blob::after(rec.blob.as_ref(), hash, size);
-    let commit = m.change_vault(Source::Local, |vd, txn| vd.set_blob(txn, id, &blob));
-    m.commit(commit.into_iter().map(Row::Commit).collect())
-        .await?;
     cx.emit(&Event::FileChanged {
         id,
         origin: Origin::Local,
@@ -512,7 +593,9 @@ async fn overwrite_entry(
     entry(m, m.vault.view.resolve(id))
 }
 
-/// A new entry held as bytes: an attachment, or a note that is not UTF-8.
+/// A new entry held as bytes: an attachment, or a note that is not UTF-8. The entry
+/// commits with the op-log row and the folder records with the row's end; a write that
+/// fails deletes the entry and its new folders again.
 async fn new_bytes_entry(
     cx: &Arc<VaultInner>,
     m: &mut Model,
@@ -544,15 +627,48 @@ async fn new_bytes_entry(
         insert_folders(vd, txn, &new);
         vd.insert_file(txn, id, &rec);
     });
-    let mut rows: Vec<Row> = commit.into_iter().map(Row::Commit).collect();
-    for (fid, _, dir) in &new {
-        cx.files().create_dir_all(dir).await?;
-        rows.push(Row::PutFolder(*fid, dir.clone()));
+    let opening: Vec<Row> = commit.into_iter().map(Row::Commit).collect();
+    let folders: Vec<(FolderId, VaultPath)> = new.iter().map(|(f, _, p)| (*f, p.clone())).collect();
+    let job = BytesWrite {
+        id,
+        path,
+        bytes,
+        old_hash: None,
+    };
+    let wrote = write_bytes(cx, m, job, opening, |_, record| {
+        let mut rows: Vec<Row> = folders
+            .iter()
+            .map(|(f, p)| Row::PutFolder(*f, p.clone()))
+            .collect();
+        rows.push(Row::PutFile(id, record));
+        rows
+    })
+    .await;
+    let failed = match wrote {
+        Ok(Wrote::Done) => {
+            after::after_change(cx, m, Origin::Local).await?;
+            return entry(m, id);
+        }
+        // A file the core does not track came in the way meanwhile: it is imported.
+        Ok(Wrote::Taken) => taken(path),
+        Err(e) => e,
+    };
+    // Not there when the opening commit itself failed (the vault document was reloaded).
+    if m.vault.snapshot.files.contains_key(&id) {
+        let undo = m.change_vault(Source::Local, |vd, txn| {
+            vd.set_file_state(txn, id, &FileState::Deleted(hash.0.to_vec()));
+            for (f, _, _) in &new {
+                vd.set_folder_state(txn, *f, FolderState::Deleted);
+            }
+        });
+        m.commit(undo.into_iter().map(Row::Commit).collect())
+            .await?;
     }
-    m.commit(rows).await?;
-    write_bytes(cx, m, id, path, bytes).await?;
-    after::after_change(cx, m, Origin::Local).await?;
-    entry(m, id)
+    if matches!(failed, Error::AlreadyExists { .. }) {
+        super::scan::import_paths(cx, m, vec![path.clone()]).await?;
+        after::after_change(cx, m, Origin::Disk).await?;
+    }
+    Err(failed)
 }
 
 fn visible_file(m: &Model, id: FileId) -> Result<(FileId, FileRec)> {
@@ -813,13 +929,13 @@ pub(crate) async fn apply_local_update(
     if m.files.get(&id).is_some_and(|r| r.suspended) {
         return Err(not_editable(id));
     }
-    let commit: Option<Commit> = m
-        .apply_note_update(id, update, Source::Local)
-        .await
-        .map_err(|_| Error::Invalid {
+    if Update::decode_v1(update).is_err() {
+        return Err(Error::Invalid {
             code: ErrorCode::UpdateMalformed,
             target: Target::File(id),
-        })?;
+        });
+    }
+    let commit: Option<Commit> = m.apply_note_update(id, update, Source::Local).await?;
     let Some(mut commit) = commit else {
         return Ok(());
     };
@@ -833,6 +949,8 @@ pub(crate) async fn apply_local_update(
         .is_some_and(|r| matches!(r.state, FileState::Trashed(_) | FileState::Deleted(_)));
     if gone || m.vault.view.merged_into.contains_key(&id) {
         after::after_change(cx, m, Origin::Local).await?;
+    } else if let Err(error) = super::indexing::sync(cx, m).await {
+        cx.warn(&error);
     }
     cx.arm_flush();
     Ok(())

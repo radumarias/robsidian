@@ -119,7 +119,18 @@ impl StateStore {
     /// `test-util`).
     #[cfg(any(test, feature = "test-util"))]
     pub fn fail_writes(&self, n: usize) {
-        super::db::lock(&self.db.faults).fail_writes = n;
+        let mut faults = super::db::lock(&self.db.faults);
+        faults.skip_writes = 0;
+        faults.fail_writes = n;
+    }
+
+    /// After `skip` more write transactions succeed, the next `n` fail with `Io` and
+    /// change nothing (feature `test-util`): a failure part way through a flow.
+    #[cfg(any(test, feature = "test-util"))]
+    pub fn fail_writes_after(&self, skip: usize, n: usize) {
+        let mut faults = super::db::lock(&self.db.faults);
+        faults.skip_writes = skip;
+        faults.fail_writes = n;
     }
 
     /// Drops every fault: the restart after a crash (feature `test-util`).

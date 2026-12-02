@@ -88,7 +88,8 @@ robsidian-sync-worker  does not depend on these types (see "What never crosses")
 | `env` | `Env`, `MaybeSend`, `MaybeSync`, `BoxFuture`, `BoxStream`, `TokioEnv` (feature) |
 | `error` | `Error`, `Result`, the mapping to `CoreError` |
 | `markdown` | `parse_note`, the metadata types (P0-04) |
-| `index`, `agent`, `sync` | Later rows |
+| `index` | The in-memory index: schema, `Index::apply`, link resolution (P1-04a, [index.md](index.md)); queries are P1-04b's |
+| `agent`, `sync` | Later rows |
 
 `api` types are also the domain types where possible (`FileId`, `VaultPath`). There is
 no second set of transfer types to keep in step.
@@ -390,7 +391,10 @@ with `denied`/`notEditable` until a text file replaces it.
 
 `write_file` onto the path of a note is treated like a change made outside the app: the
 new text is diffed into the document by document-model.md's rules, so open editors see an
-edit, not a replacement. It reports `Local` (or `Agent`, when an agent tool calls it).
+edit, not a replacement. It reports `Local` (or `Agent`, when an agent tool calls it). A
+file at the path that the core does not track yet is imported first, so the path counts
+as taken: `alreadyExists` without `overwrite`. `modified` is accepted and not applied
+yet: the file gets the time of the write.
 
 `create_note`'s text is the note's genesis (document-model.md, "Genesis"): two devices
 that create a note with the same text at the same path end with one note.
@@ -742,6 +746,7 @@ pub enum Event {
     /// Content changed. Metadata and index rows may now differ. Coalesced.
     FileChanged { id: FileId, origin: Origin },
     FileIdReplaced { old: FileId, new: FileId },
+    /// The files whose index rows changed and those whose backlinks changed (P1-04a).
     /// At most 256 ids. Above that, `ids` is empty and `all` is true: refetch everything.
     IndexUpdated { ids: Vec<FileId>, all: bool },
     /// A background failure no request is waiting for.
@@ -785,7 +790,7 @@ The `Warning`s the document model sends, each a `CoreError` with the target belo
 | `collisionRenamed` | `conflict` | `path`: the entry's new path | A clash repair renamed an entry, on the device that wrote the repair and on each device that receives it; once per repair |
 | `conflictCopy` | `conflict` | `path`: the copy's path | An outside change could not be merged safely and was kept as a new note next to the original (one warning per copy). P1-02d's join sends one per join; its shape is P1-02d's to settle, since a `CoreError` holds one path |
 | `resurrected` | `conflict` | `fileId` | An edit past a delete brought the note back; once per delete |
-| `massDeleteHeld` | `conflict` | none | A scan would have trashed more files than the guard allows (more than 50 and more than 20 percent of the tracked files); the entries stay, with no file, until a later scan decides again |
+| `massDeleteHeld` | `conflict` | none | A scan would have trashed more files than the guard allows (more than 50 and more than 20 percent of the tracked files, every tracked file of more than 3, or anything when the whole listing came back empty); the entries stay, with no file, until a later scan decides again |
 | `notEditable` | `denied` | `fileId` | A note's file turned into bytes that are not UTF-8; the note's flush is suspended until a text file replaces it |
 
 Delivery rules:
@@ -802,6 +807,11 @@ Delivery rules:
    else that follows in the background may come after it.
 5. Events are fire-and-forget. A client that missed events (`Lagged`, a new epoch)
    refetches.
+6. Events apply in order. A `Folder*` event covers everything under the folder, and the
+   entries under it get no events of their own; a path in an event after a
+   `FolderRenamed` is given as that rename leaves it. A client that tracks ids or paths
+   (an index, open sessions, a tree) drops or re-paths what it holds by prefix on
+   `FolderRenamed` and `FolderDeleted`.
 
 The sync engine (P4-08) adds a sync status event and the agent (P3-07, P3-10) adds run
 events, each in the pull request that adds it, with its row in the tables below.

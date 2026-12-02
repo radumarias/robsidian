@@ -39,7 +39,7 @@ fn e01_create_note_in_new_folder() {
         assert_eq!(sv.len(), 1);
         let kinds: Vec<_> = events
             .iter()
-            .filter(|e| !matches!(e, Event::FileChanged { .. }))
+            .filter(|e| !matches!(e, Event::FileChanged { .. } | Event::IndexUpdated { .. }))
             .cloned()
             .collect();
         assert!(

@@ -15,6 +15,8 @@
 //!
 //! [`markdown`] parses one note into [`markdown::NoteMetadata`] (row P0-04).
 //! [`links`] resolves wikilinks, embeds and Markdown links the way Obsidian does (row P1-03).
+//! [`index`] keeps a vault's notes, links, tags, aliases, headings, tasks and full text
+//! in an in-memory SQLite database (row P1-04a).
 //! [`protocol`] decodes and answers the worker protocol's messages (row P0-05a).
 
 #![deny(clippy::await_holding_lock, clippy::await_holding_refcell_ref)]
@@ -22,6 +24,7 @@
 pub mod api;
 pub mod env;
 pub mod error;
+pub mod index;
 pub mod links;
 pub mod markdown;
 pub(crate) mod model;

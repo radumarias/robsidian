@@ -236,3 +236,93 @@ fn links_through_a_closed_vault_fail_with_closed() {
         Err(crate::Error::Closed)
     ));
 }
+
+/// A link row of the index: note, span start and end (UTF-16), property key, file.
+type LinkRow = (
+    String,
+    Option<i64>,
+    Option<i64>,
+    Option<String>,
+    Option<String>,
+);
+
+/// The index (P1-04a) resolves every link of the fixture the way the table does: its link
+/// rows, body links in document order and then property links, point to the files
+/// `expected-links.json` names. Fragments are not indexed, so they are not compared.
+#[test]
+fn the_index_resolves_the_fixture_as_obsidian_does() {
+    let expected = expected();
+    let want: BTreeMap<String, Vec<String>> = expected
+        .notes
+        .iter()
+        .map(|(note, links)| {
+            let lines = links
+                .iter()
+                .map(|e| {
+                    // A property link is written `key: [[...]]`; the index keeps the key.
+                    let link = if e.link.starts_with('[') || e.link.starts_with('!') {
+                        e.link.clone()
+                    } else {
+                        format!("{}:", e.link.split(": ").next().unwrap_or_default())
+                    };
+                    render(&link, e.to.as_deref(), None)
+                })
+                .collect();
+            (note.clone(), lines)
+        })
+        .collect();
+    for backend in BACKENDS {
+        let opened = open_with(backend, &fixture_files());
+        let rows: Vec<LinkRow> = opened
+            .run(opened.vault.query_index(|c| {
+                c.prepare(
+                    "SELECT s.path, link.start, link.end, link.prop, d.path FROM link
+                     JOIN file s ON s.id = link.note LEFT JOIN file d ON d.id = link.dst
+                     ORDER BY s.path, link.start IS NULL, link.start, link.rowid",
+                )?
+                .query_map([], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+                })?
+                .collect()
+            }))
+            .unwrap();
+        let mut got: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let mut texts: BTreeMap<String, Vec<u16>> = BTreeMap::new();
+        for (note, start, end, prop, to) in rows {
+            let link = match (start, end, prop) {
+                (Some(start), Some(end), _) => {
+                    let text = texts.entry(note.clone()).or_insert_with(|| {
+                        let id = opened.id(&note);
+                        let text = opened.run(opened.vault.read_text(id)).unwrap();
+                        text.encode_utf16().collect()
+                    });
+                    let (start, end) = (
+                        usize::try_from(start).unwrap(),
+                        usize::try_from(end).unwrap(),
+                    );
+                    String::from_utf16(&text[start..end]).unwrap()
+                }
+                (_, _, Some(prop)) => format!("{prop}:"),
+                _ => panic!("a link row with neither a span nor a property in {note}"),
+            };
+            got.entry(note)
+                .or_default()
+                .push(render(&link, to.as_deref(), None));
+        }
+        let problems: Vec<String> = want
+            .keys()
+            .chain(got.keys())
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .filter(|note| want.get(*note) != got.get(*note))
+            .map(|note| {
+                format!(
+                    "{note}\n  expected: {:#?}\n  got:      {:#?}",
+                    want.get(note).cloned().unwrap_or_default(),
+                    got.get(note).cloned().unwrap_or_default()
+                )
+            })
+            .collect();
+        assert!(problems.is_empty(), "{backend:?}:\n{}", problems.join("\n"));
+    }
+}

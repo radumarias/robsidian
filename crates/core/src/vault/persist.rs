@@ -66,7 +66,8 @@ CREATE TABLE dm_join (
 ";
 
 /// The vault's migrations, passed to `StateStore::migrate`: `MIGRATIONS[i]` takes the
-/// schema from version `i + 1` to `i + 2`. P1-04a appends version 3.
+/// schema from version `i + 1` to `i + 2`. (The index is not in state: P1-04a keeps it
+/// in memory, docs/design/index.md.)
 pub(crate) const MIGRATIONS: &[&str] = &[V2];
 
 const FLAG_SUSPENDED: i64 = 1;
@@ -476,11 +477,14 @@ const COMPACT_BYTES: i64 = 1 << 20;
 /// (rule 3): a note's rows are merged into one row that keeps the last `seq` they covered,
 /// so its merge base and `tail_last` stay right; the vault document's tail is folded into
 /// its base, since it has no merge base. Skipped while the note has a candidate, so
-/// `cand_upto` never points into a merged row.
+/// `cand_upto` never points into a merged row. The bytes count leaves out the first row,
+/// which is the last compaction's when there was one: a merged row past [`COMPACT_BYTES`]
+/// is not merged again on every commit.
 fn compact(tx: &Transaction<'_>, doc: DocKey) -> Result<()> {
     let key = doc.key();
-    let (rows, bytes, candidate): (i64, i64, bool) = tx.query_row(
+    let (rows, bytes, first, candidate): (i64, i64, i64, bool) = tx.query_row(
         "SELECT COUNT(*), COALESCE(SUM(LENGTH(data)), 0),
+                COALESCE((SELECT LENGTH(data) FROM dm_tail WHERE doc = ?1 ORDER BY seq LIMIT 1), 0),
                 (SELECT candidate IS NOT NULL FROM dm_doc WHERE doc = ?1)
          FROM dm_tail WHERE doc = ?1",
         [&key],
@@ -488,11 +492,12 @@ fn compact(tx: &Transaction<'_>, doc: DocKey) -> Result<()> {
             Ok((
                 r.get(0)?,
                 r.get(1)?,
-                r.get::<_, Option<bool>>(2)?.unwrap_or(false),
+                r.get(2)?,
+                r.get::<_, Option<bool>>(3)?.unwrap_or(false),
             ))
         },
     )?;
-    if candidate || rows < 2 || (rows <= COMPACT_ROWS && bytes <= COMPACT_BYTES) {
+    if candidate || rows < 2 || (rows <= COMPACT_ROWS && bytes - first <= COMPACT_BYTES) {
         return Ok(());
     }
     let tail: Vec<(i64, Vec<u8>)> = tx
@@ -633,7 +638,8 @@ fn load_files(conn: &Connection) -> Result<Vec<(FileId, DiskRecord)>> {
         .collect())
 }
 
-fn load_ops(conn: &Connection) -> Result<Vec<(i64, FileOp)>> {
+/// The op-log rows left, in order.
+pub(crate) fn load_ops(conn: &Connection) -> Result<Vec<(i64, FileOp)>> {
     Ok(conn
         .prepare(
             "SELECT seq, op, file_id, path, to_path, old_hash, new_hash FROM op_log ORDER BY seq",
@@ -720,6 +726,54 @@ pub(crate) fn load(conn: &Connection) -> Result<Loaded> {
         folders,
         ops,
     })
+}
+
+/// The stored updates (base, then the tail in order) of each of `ids` that has a
+/// document, read in one transaction with one query per table: the index build reads a
+/// whole batch of notes at once (on OPFS a statement per note costs about a millisecond).
+pub(crate) fn load_note_updates(
+    conn: &Connection,
+    ids: &[FileId],
+) -> Result<std::collections::HashMap<FileId, Vec<Vec<u8>>>> {
+    let mut out: std::collections::HashMap<FileId, Vec<Vec<u8>>> =
+        std::collections::HashMap::with_capacity(ids.len());
+    if ids.is_empty() {
+        return Ok(out);
+    }
+    let tx = conn.unchecked_transaction()?;
+    // Well below SQLite's limit on bound parameters.
+    for chunk in ids.chunks(500) {
+        let keys: Vec<String> = chunk.iter().map(ToString::to_string).collect();
+        let marks = vec!["?"; keys.len()].join(", ");
+        let mut stmt = tx.prepare(&format!(
+            "SELECT doc, base FROM dm_doc WHERE doc IN ({marks})"
+        ))?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(&keys), |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?))
+        })?;
+        for row in rows {
+            let (doc, base) = row?;
+            if let Ok(id) = FileId::parse(&doc) {
+                out.insert(id, vec![base]);
+            }
+        }
+        let mut stmt = tx.prepare(&format!(
+            "SELECT doc, data FROM dm_tail WHERE doc IN ({marks}) ORDER BY seq"
+        ))?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(&keys), |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?))
+        })?;
+        for row in rows {
+            let (doc, data) = row?;
+            if let Ok(id) = FileId::parse(&doc)
+                && let Some(updates) = out.get_mut(&id)
+            {
+                updates.push(data);
+            }
+        }
+    }
+    tx.commit()?;
+    Ok(out)
 }
 
 /// The op-log rows left (the tests' check that nothing is left).
