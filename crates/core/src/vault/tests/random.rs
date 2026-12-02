@@ -2449,13 +2449,68 @@ fn folder_moves_under_the_folder_that_takes_its_path() {
     assert_eq!(b.dirs(), b.folders());
 }
 
-/// Seed run 4340 (0x5662392fa8941dc3), shrunk: twin notes `c.md` (one first text on both
-/// devices), the keeper renamed to `b.md` before the twin merge is written, and a third
-/// note `c.md` with the same first text. The restart that ends it never settles: tasks
-/// keep running. Not analysed further; it may share a cause with
-/// `twin_merge_then_rename_doubles`.
+/// A merge loser waiting for its keeper's document keeps its file at the path it was made
+/// at (E5), standing for the keeper. Its keeper renamed meanwhile and a new note at that
+/// path: the new note's file could never be written there, and the flush tried again
+/// every debounce for ever (what kept the restart of seed run 4340 from settling). The
+/// loser's file now follows its keeper's path, and a note whose path another entry's
+/// file still holds waits without keeping the flush busy.
 #[test]
-#[ignore = "P1-02b bug: open does not settle after twins, a rename and a third note with their first text"]
+fn waiting_twin_file_follows_its_renamed_keeper() {
+    let env = env(0x02C8);
+    let (a, b) = pair(&env, Backend::Memory);
+    let ka = a.create("c.md", "#\n");
+    let kb = b.create("c.md", "#\n");
+    // The vault documents only: each sees both twins and holds one document.
+    crate::vault::testkit::exchange_vault_only(&a, &b);
+    let keeper = a.id("c.md");
+    let (y, x, loser) = if keeper == ka {
+        (&a, &b, kb)
+    } else {
+        (&b, &a, ka)
+    };
+    x.insert(loser, 0, "L1p\n");
+    x.settle();
+    // Y made the keeper; it takes the loser's document and merges it.
+    crate::vault::testkit::send(x, y, false);
+    assert_eq!(y.text(keeper), "L1p\n#\n");
+    // Y renames the keeper and makes a new note at the path, from the same first text.
+    y.run(
+        y.vault
+            .rename(keeper, Device::path("b.md"), RenameOptions::default()),
+    )
+    .unwrap();
+    let new = y.create("c.md", "#\n");
+    y.settle();
+    // X gets all of it but the keeper's document.
+    let since = x.run(x.vault.replica_state()).unwrap();
+    let mut items = y.run(y.vault.export_since(since)).unwrap();
+    items.retain(|i| !matches!(i, SyncItem::Note(id, _) if *id == keeper));
+    x.run(x.vault.apply_remote(items)).unwrap();
+    x.settle();
+    assert_eq!(x.file("c.md").as_deref(), Some("#\n"));
+    assert_eq!(x.file("b.md").as_deref(), Some("L1p\n#\n"));
+    assert_eq!(x.text(new), "#\n");
+    crate::vault::testkit::exchange(&a, &b);
+    crate::vault::testkit::assert_converged(&a, &b);
+    for d in [&a, &b] {
+        assert_eq!(d.text(keeper), "L1p\n#\n");
+        assert_eq!(d.file("b.md").as_deref(), Some("L1p\n#\n"));
+        assert_eq!(d.file("c.md").as_deref(), Some("#\n"));
+        assert_eq!(d.op_rows(), 0);
+    }
+}
+
+/// Seed run 4340 (0x5662392fa8941dc3), shrunk: twin notes `c.md` (one first text on both
+/// devices), the keeper renamed to `b.md` once the merge was written, a third note `c.md`
+/// with the same first text, and a partial message that brought d1 all of it but the
+/// keeper's document. On d1 the loser, waiting for that document, kept its file at `c.md`
+/// (E5), which the view now gave to the third note: that note's file could never be
+/// written, and the flush tried again every debounce, so the restart that ends the case
+/// never settled. `waiting_twin_file_follows_its_renamed_keeper` is the same case made
+/// deterministic. (The twin fix changes the random draws, so this replay no longer reaches
+/// that state by itself; it stays as a regression.)
+#[test]
 fn twins_rename_and_third_twin_settle_after_restart() {
     check_case(&Case {
         seed: 0x5662392fa8941dc3,

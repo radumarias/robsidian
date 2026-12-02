@@ -250,7 +250,7 @@ async fn leave(cx: &Arc<VaultInner>, m: &mut Model, id: FileId) -> Result<bool> 
                 && m.stored.contains(&id)
                 && super::after::written_keeper(m, id) == keeper)
         {
-            return Ok(false);
+            return stand_in(cx, m, id, keeper).await;
         }
         if !confirm(cx, m, id).await? {
             return Ok(true);
@@ -288,6 +288,27 @@ async fn leave(cx: &Arc<VaultInner>, m: &mut Model, id: FileId) -> Result<bool> 
         // Live but not visible (its folder has not arrived), or merged into itself.
         FileState::Live | FileState::Merged(_) => Ok(false),
     }
+}
+
+/// A merge loser waiting for its keeper keeps its file, which stands for the keeper on this
+/// device (E5). While the keeper has no file here, the loser's file follows the keeper's
+/// path: a keeper renamed meanwhile must not leave it holding a path the view gave to
+/// another entry, whose file could then never be written.
+async fn stand_in(cx: &Arc<VaultInner>, m: &mut Model, id: FileId, keeper: FileId) -> Result<bool> {
+    let Some(want) = m.vault.view.files.get(&keeper).cloned() else {
+        return Ok(false);
+    };
+    let Some(from) = m.files.get(&id).and_then(|r| r.path.clone()) else {
+        return Ok(false);
+    };
+    // The keeper has its own file here, or another stand-in has its path already.
+    if m.files.contains_key(&keeper)
+        || same_path(m.case, &from, &want)
+        || m.record_at(&want).is_some()
+    {
+        return Ok(false);
+    }
+    move_file(cx, m, id, &from, &want).await
 }
 
 async fn remove(cx: &Arc<VaultInner>, m: &mut Model, id: FileId) -> Result<()> {

@@ -269,9 +269,15 @@ pub(crate) async fn flush_note(cx: &Arc<VaultInner>, m: &mut Model, id: FileId) 
                 _ => {}
             },
             Written::Exists => {
-                if let Some(path) = m.vault.view.files.get(&id).cloned() {
-                    super::scan::import_paths(cx, m, vec![path]).await?;
+                let Some(path) = m.vault.view.files.get(&id).cloned() else {
+                    return Ok(changed);
+                };
+                // Another entry's file holds the path: it moves away first, and the note
+                // waits (`writable`). Only a file the core does not track is imported.
+                if m.record_at(&path).is_some() {
+                    return Ok(changed);
                 }
+                super::scan::import_paths(cx, m, vec![path]).await?;
                 return Ok(true);
             }
         }
@@ -279,11 +285,18 @@ pub(crate) async fn flush_note(cx: &Arc<VaultInner>, m: &mut Model, id: FileId) 
     Ok(changed)
 }
 
-/// Whether a dirty note can be written here.
+/// Whether a dirty note can be written here. A note with no file yet waits while another
+/// entry's file holds its path (a merge loser standing for its keeper, a move not done
+/// yet): writing would only meet that file again, and the flush would never rest.
 fn writable(m: &Model, id: FileId) -> bool {
     match m.files.get(&id) {
         Some(r) => !r.suspended && r.path.is_some(),
-        None => m.vault.view.files.contains_key(&id),
+        None => m
+            .vault
+            .view
+            .files
+            .get(&id)
+            .is_some_and(|p| m.record_at(p).is_none_or(|other| other == id)),
     }
 }
 
