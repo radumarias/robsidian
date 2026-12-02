@@ -38,3 +38,5 @@ export {
   type DocumentSource,
   type DocumentSourceFactory,
 } from "./source.ts";
+export { CORE, localUndoManager, redoLocal, undoLocal, undoManagerFacet, yjsBinding } from "./yjs/binding.ts";
+export { coreDocumentSource, installCoreDocumentSource, NoteSession, type DocCore, type ResolveFileId } from "./yjs/coreSource.ts";

@@ -1,4 +1,5 @@
-//! Op-log recovery at open (storage.md's tables), before anything else touches files.
+//! Op-log recovery at open (storage.md's tables), before anything else touches files, and
+//! in session for a row whose closing commit failed ([`super::heal`]).
 //!
 //! A `Write` whose file matches neither hash (an outside edit raced the write) takes as its
 //! base the old base or the candidate, whichever text is nearer the file's by grapheme
@@ -8,18 +9,19 @@
 use std::sync::Arc;
 
 use super::VaultInner;
-use super::files::{moved_record, moved_rows};
+use super::files::{moved_record, moved_rows, same_path};
 use super::model::{DiskRecord, Model};
 use super::outside::{self, Outcome, has_doc};
 use super::persist::{self, DocKey, FileOp, Row, Source, TailCut};
 use crate::api::FileId;
 use crate::api::Timestamp;
 use crate::api::VaultPath;
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::model::client::{self, text_of};
 use crate::model::envelope::Envelope;
 use crate::model::envelope::{self, Decoded};
 use crate::model::text::grapheme_distance;
+use crate::model::vaultdoc::FileState;
 use crate::model::{FolderId, Hash};
 use crate::storage::{EntryKind, FileStat, StorageErrorKind};
 
@@ -39,12 +41,26 @@ async fn content(cx: &VaultInner, path: &VaultPath) -> Result<Option<Vec<u8>>> {
     }
 }
 
-/// Recovers every row left over, in order.
+/// Recovers every row left over at open, in order. A row that fails is warned about and
+/// stays for the next open.
 pub(crate) async fn recover(
     cx: &Arc<VaultInner>,
     m: &mut Model,
     ops: Vec<(i64, FileOp)>,
 ) -> Result<()> {
+    for error in recover_rows(cx, m, ops).await {
+        cx.warn(&error);
+    }
+    Ok(())
+}
+
+/// Recovers `ops` in order, and returns the errors of the rows that failed.
+pub(crate) async fn recover_rows(
+    cx: &Arc<VaultInner>,
+    m: &mut Model,
+    ops: Vec<(i64, FileOp)>,
+) -> Vec<Error> {
+    let mut failed = Vec::new();
     for (seq, op) in ops {
         let result = match op {
             FileOp::Write {
@@ -71,10 +87,10 @@ pub(crate) async fn recover(
             } => rename_dir(cx, m, seq, folder_id, &from, &to).await,
         };
         if let Err(error) = result {
-            cx.warn(&error);
+            failed.push(error);
         }
     }
-    Ok(())
+    failed
 }
 
 #[allow(clippy::too_many_arguments, reason = "the row's fields, named")]
@@ -91,6 +107,9 @@ async fn write(
     let bytes = content(cx, path).await?;
     let hash = bytes.as_deref().map(Hash::of);
     let note = has_doc(m, id);
+    if !note {
+        return bytes_write(cx, m, seq, id, path, (old_hash, new_hash), hash).await;
+    }
     let stored = if note {
         m.state
             .read(move |conn| persist::load_doc(conn, key))
@@ -128,13 +147,7 @@ async fn write(
     // candidate wrote it, with a stat that cannot match, so the file is merged.
     let new_file = (!m.files.contains_key(&id)).then(|| DiskRecord {
         path: Some(path.clone()),
-        stat: FileStat {
-            kind: EntryKind::File,
-            size: 0,
-            modified: Timestamp::from_millis(0),
-            version: None,
-            identity: None,
-        },
+        stat: never_seen(),
         hash: new_hash,
         envelope: Some(Envelope::default()),
         trash_path: None,
@@ -185,6 +198,76 @@ async fn write(
     match outside::merge_file(cx, m, id, Source::Recovery, false).await? {
         Outcome::NotUtf8 | Outcome::Gone | Outcome::NeedFetch => Ok(()),
         _ => super::flush::flush_note(cx, m, id).await.map(|_| ()),
+    }
+}
+
+/// A `Write` row of an attachment or a note held as bytes. A new file's entry was
+/// committed with the row, and an overwrite's new `blob` (or E22 b) goes in the row's
+/// closing commit, so the file decides: the new bytes are recorded (a new file) or taken
+/// as an outside change of the old ones (an overwrite); a new file that is not there, or
+/// that someone else's file stands in for, leaves an entry with no bytes anywhere, which
+/// is deleted (the scan imports the other file).
+async fn bytes_write(
+    cx: &Arc<VaultInner>,
+    m: &mut Model,
+    seq: i64,
+    id: FileId,
+    path: &VaultPath,
+    (old_hash, new_hash): (Option<Hash>, Hash),
+    hash: Option<Hash>,
+) -> Result<()> {
+    let created = old_hash.is_none();
+    if hash == Some(new_hash)
+        && let Some(stat) = cx.files().stat(path).await?
+    {
+        let mut record = DiskRecord {
+            path: Some(path.clone()),
+            stat,
+            hash: new_hash,
+            envelope: None,
+            trash_path: None,
+            suspended: false,
+        };
+        if created {
+            m.commit(vec![Row::PutFile(id, record), Row::OpEnd(seq)])
+                .await?;
+            return Ok(());
+        }
+        // The record still has the old bytes, with a stat that cannot match.
+        record.hash = old_hash.unwrap_or(new_hash);
+        record.stat = never_seen();
+        if let Some(old) = m.files.get(&id) {
+            record.envelope.clone_from(&old.envelope);
+        }
+        m.commit(vec![Row::PutFile(id, record), Row::OpEnd(seq)])
+            .await?;
+        outside::merge_file(cx, m, id, Source::Recovery, false).await?;
+        return Ok(());
+    }
+    let mut rows = vec![Row::OpEnd(seq)];
+    let unbacked = m.vault.snapshot.files.get(&id).is_some_and(|rec| {
+        matches!(rec.state, FileState::Live)
+            && rec.blob.as_ref().is_some_and(|b| b.hash == new_hash)
+    });
+    if created && unbacked && !m.files.contains_key(&id) {
+        let gone = new_hash.0.to_vec();
+        let commit = m.change_vault(Source::Recovery, |vd, txn| {
+            vd.set_file_state(txn, id, &FileState::Deleted(gone));
+        });
+        rows.extend(commit.map(Row::Commit));
+    }
+    m.commit(rows).await?;
+    Ok(())
+}
+
+/// A stat no file has: the record is merged at the next look.
+fn never_seen() -> FileStat {
+    FileStat {
+        kind: EntryKind::File,
+        size: 0,
+        modified: Timestamp::from_millis(0),
+        version: None,
+        identity: None,
     }
 }
 
@@ -313,8 +396,11 @@ async fn rename_dir(
     from: &VaultPath,
     to: &VaultPath,
 ) -> Result<()> {
+    // A rename by case only on storage that ignores case: both names stat as one folder,
+    // so it is done again (harmless if it was done) rather than taken as half done.
+    let case_only = same_path(m.case, from, to);
     let at_from = cx.files().stat(from).await?.is_some();
-    let at_to = cx.files().stat(to).await?.is_some();
+    let at_to = !case_only && cx.files().stat(to).await?.is_some();
     let mut rows = Vec::new();
     match (at_from, at_to) {
         (false, true) => rows = moved_rows(m, from, to),

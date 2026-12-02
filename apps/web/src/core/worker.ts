@@ -1,5 +1,6 @@
 /** The dedicated module worker: loads the Wasm core and speaks the protocol with the page. */
 import { createHost, randomClientId } from "./host.ts";
+import { createVaultHost } from "./vaultHost.ts";
 
 // The app compiles against the DOM lib, which has no `DedicatedWorkerGlobalScope`.
 const scope = self as unknown as {
@@ -14,7 +15,8 @@ const host = createHost({
     // Loaded here, in the worker, so the page itself never fetches the module.
     const { default: init, CoreWorker } = await import("./pkg/core.js");
     await init();
-    return new CoreWorker(post);
+    // The registry and the vault locks are browser APIs the glue owns (vaultHost.ts).
+    return new CoreWorker(post, createVaultHost());
   },
 });
 

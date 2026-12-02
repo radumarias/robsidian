@@ -11,17 +11,22 @@ publish.workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-console_error_panic_hook = "=0.1.7"
-js-sys = "=0.3.107"
 robsidian-core.workspace = true
 serde = "=1.0.229"
 serde-wasm-bindgen = "=0.6.5"
 wasm-bindgen.workspace = true
+
+# The worker, its `Env` and its host run only in a Web Worker.
+[target.'cfg(target_family = "wasm")'.dependencies]
+console_error_panic_hook = "=0.1.7"
+js-sys = "=0.3.107"
 wasm-bindgen-futures = "=0.4.80"
 
 [dev-dependencies]
 robsidian-core = { workspace = true, features = ["test-util"] }
 wasm-bindgen-test = "=0.3.80"
+# Makes the editor's updates in the document session test.
+yrs = "=0.28.2"
 
 [lints]
 workspace = true

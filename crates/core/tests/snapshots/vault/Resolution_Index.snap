@@ -1,0 +1,276 @@
+---
+source: crates/core/tests/markdown_fixture.rs
+input_file: fixtures/vaults/sample/Resolution/Index.md
+---
+{
+  "frontmatter": {
+    "span": {"start": 0, "end": 78, "line": 1},
+    "properties": {
+      "title": "Link Resolution",
+      "aliases": ["Resolver"],
+      "related": "[[Alpha/Twin]]"
+    },
+    "error": null
+  },
+  "title": "Link Resolution",
+  "aliases": ["Resolver"],
+  "frontmatterTags": [],
+  "tags": [],
+  "links": [
+    {
+      "kind": "wiki",
+      "target": {"path": "Index", "heading": null, "block": null},
+      "alias": null,
+      "span": {"start": 278, "end": 287, "line": 14}
+    },
+    {
+      "kind": "wiki",
+      "target": {"path": "index", "heading": null, "block": null},
+      "alias": null,
+      "span": {"start": 302, "end": 311, "line": 15}
+    },
+    {
+      "kind": "wiki",
+      "target": {"path": "INDEX.md", "heading": null, "block": null},
+      "alias": null,
+      "span": {"start": 316, "end": 328, "line": 15}
+    },
+    {
+      "kind": "wiki",
+      "target": {"path": "Twin", "heading": null, "block": null},
+      "alias": null,
+      "span": {"start": 377, "end": 385, "line": 16}
+    },
+    {
+      "kind": "wiki",
+      "target": {"path": "Alpha/Twin", "heading": null, "block": null},
+      "alias": null,
+      "span": {"start": 403, "end": 417, "line": 17}
+    },
+    {
+      "kind": "wiki",
+      "target": {"path": "Deep/Twin", "heading": null, "block": null},
+      "alias": null,
+      "span": {"start": 422, "end": 435, "line": 17}
+    },
+    {
+      "kind": "wiki",
+      "target": {"path": "Beta/Deep/Twin", "heading": null, "block": null},
+      "alias": null,
+      "span": {"start": 440, "end": 458, "line": 17}
+    },
+    {
+      "kind": "wiki",
+      "target": {"path": "Resolution/Beta/Deep/Twin", "heading": null, "block": null},
+      "alias": null,
+      "span": {"start": 482, "end": 511, "line": 18}
+    },
+    {
+      "kind": "wiki",
+      "target": {"path": "lpha/Twin", "heading": null, "block": null},
+      "alias": null,
+      "span": {"start": 535, "end": 548, "line": 19}
+    },
+    {
+      "kind": "wiki",
+      "target": {"path": "Version 1.2 notes", "heading": null, "block": null},
+      "alias": null,
+      "span": {"start": 570, "end": 591, "line": 20}
+    },
+    {
+      "kind": "wiki",
+      "target": {"path": "Twin", "heading": "Second", "block": null},
+      "alias": null,
+      "span": {"start": 623, "end": 638, "line": 21}
+    },
+    {
+      "kind": "wiki",
+      "target": {"path": "Twin", "heading": "Third", "block": null},
+      "alias": null,
+      "span": {"start": 668, "end": 682, "line": 22}
+    },
+    {
+      "kind": "wiki",
+      "target": {"path": "Twin", "heading": null, "block": "twin-block"},
+      "alias": null,
+      "span": {"start": 712, "end": 732, "line": 23}
+    },
+    {
+      "kind": "wiki",
+      "target": {"path": "Twin", "heading": null, "block": "nope"},
+      "alias": null,
+      "span": {"start": 760, "end": 774, "line": 24}
+    },
+    {
+      "kind": "wiki",
+      "target": {"path": "Resolver", "heading": null, "block": null},
+      "alias": null,
+      "span": {"start": 801, "end": 813, "line": 25}
+    },
+    {
+      "kind": "wiki",
+      "target": {"path": "Alpha", "heading": null, "block": null},
+      "alias": null,
+      "span": {"start": 840, "end": 849, "line": 26}
+    },
+    {
+      "kind": "wiki",
+      "target": {"path": "../Welcome", "heading": null, "block": null},
+      "alias": null,
+      "span": {"start": 867, "end": 881, "line": 27}
+    },
+    {
+      "kind": "wiki",
+      "target": {"path": "./Index", "heading": null, "block": null},
+      "alias": null,
+      "span": {"start": 897, "end": 908, "line": 28}
+    },
+    {
+      "kind": "wiki",
+      "target": {"path": "../../Welcome", "heading": null, "block": null},
+      "alias": null,
+      "span": {"start": 929, "end": 946, "line": 29}
+    },
+    {
+      "kind": "wiki",
+      "target": {"path": "", "heading": "Wikilinks", "block": null},
+      "alias": null,
+      "span": {"start": 960, "end": 974, "line": 30}
+    },
+    {
+      "kind": "wiki",
+      "target": {"path": "", "heading": "Nowhere", "block": null},
+      "alias": null,
+      "span": {"start": 976, "end": 988, "line": 30}
+    },
+    {
+      "kind": "wiki",
+      "target": {"path": "", "heading": null, "block": "idx-block"},
+      "alias": null,
+      "span": {"start": 993, "end": 1008, "line": 30}
+    },
+    {
+      "kind": "markdown",
+      "target": {"path": "Alpha/Twin.md", "heading": null, "block": null},
+      "alias": "Exact",
+      "span": {"start": 1144, "end": 1166, "line": 46}
+    },
+    {
+      "kind": "markdown",
+      "target": {"path": "Alpha/Name with spaces.md", "heading": null, "block": null},
+      "alias": "Spaces",
+      "span": {"start": 1169, "end": 1208, "line": 47}
+    },
+    {
+      "kind": "markdown",
+      "target": {"path": "Alpha/Twin", "heading": null, "block": null},
+      "alias": "No extension",
+      "span": {"start": 1211, "end": 1237, "line": 48}
+    },
+    {
+      "kind": "markdown",
+      "target": {"path": "../Welcome.md", "heading": null, "block": null},
+      "alias": "Up",
+      "span": {"start": 1240, "end": 1259, "line": 49}
+    },
+    {
+      "kind": "markdown",
+      "target": {"path": "./Alpha/Twin.md", "heading": "Second", "block": null},
+      "alias": "Dot",
+      "span": {"start": 1262, "end": 1291, "line": 50}
+    },
+    {
+      "kind": "markdown",
+      "target": {"path": "Twin.md", "heading": null, "block": null},
+      "alias": "Bare",
+      "span": {"start": 1294, "end": 1309, "line": 51}
+    },
+    {
+      "kind": "markdown",
+      "target": {"path": "Alpha/Nope.md", "heading": null, "block": null},
+      "alias": "Broken",
+      "span": {"start": 1312, "end": 1335, "line": 52}
+    },
+    {
+      "kind": "markdown",
+      "target": {"path": "../Attachments/whitepaper.pdf", "heading": "page=2", "block": null},
+      "alias": "Attachment",
+      "span": {"start": 1338, "end": 1388, "line": 53}
+    },
+    {
+      "kind": "markdown",
+      "target": {"path": "Alpha/Twin.md", "heading": null, "block": "twin-block"},
+      "alias": "Block",
+      "span": {"start": 1391, "end": 1425, "line": 54}
+    }
+  ],
+  "embeds": [
+    {
+      "kind": "wiki",
+      "target": {"path": "diagram.png", "heading": null, "block": null},
+      "alias": null,
+      "span": {"start": 1021, "end": 1037, "line": 34}
+    },
+    {
+      "kind": "wiki",
+      "target": {"path": "Beta/Deep/diagram.png", "heading": null, "block": null},
+      "alias": "200",
+      "span": {"start": 1039, "end": 1069, "line": 36}
+    },
+    {
+      "kind": "wiki",
+      "target": {"path": "chart.png", "heading": null, "block": null},
+      "alias": null,
+      "span": {"start": 1071, "end": 1085, "line": 38}
+    },
+    {
+      "kind": "wiki",
+      "target": {"path": "missing.png", "heading": null, "block": null},
+      "alias": null,
+      "span": {"start": 1087, "end": 1103, "line": 40}
+    },
+    {
+      "kind": "wiki",
+      "target": {"path": "Twin", "heading": "Second", "block": null},
+      "alias": null,
+      "span": {"start": 1105, "end": 1121, "line": 42}
+    }
+  ],
+  "propertyLinks": [
+    {
+      "key": "related",
+      "target": {"path": "Alpha/Twin", "heading": null, "block": null},
+      "alias": null
+    }
+  ],
+  "headings": [
+    {
+      "level": 1,
+      "text": "Link Resolution",
+      "span": {"start": 79, "end": 96, "line": 7}
+    },
+    {
+      "level": 2,
+      "text": "Wikilinks",
+      "span": {"start": 255, "end": 267, "line": 12}
+    },
+    {
+      "level": 2,
+      "text": "Embeds",
+      "span": {"start": 1010, "end": 1019, "line": 32}
+    },
+    {
+      "level": 2,
+      "text": "Markdown links",
+      "span": {"start": 1123, "end": 1140, "line": 44}
+    }
+  ],
+  "blockIds": [
+    {
+      "id": "idx-block",
+      "span": {"start": 1447, "end": 1457, "line": 56}
+    }
+  ],
+  "callouts": [],
+  "tasks": []
+}

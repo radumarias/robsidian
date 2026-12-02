@@ -19,7 +19,8 @@ const { chromium } = createRequire(import.meta.url)("playwright");
 const here = dirname(fileURLToPath(import.meta.url));
 const snapshots = join(here, "snapshots");
 const PORT = 4179;
-const url = process.env.E2E_URL ?? `http://127.0.0.1:${PORT}/`;
+// The in-memory sample vault (`?vault=sample`): these tests need no saved vault.
+const url = new URL("?vault=sample", process.env.E2E_URL ?? `http://127.0.0.1:${PORT}/`).href;
 const update = !!process.env.E2E_UPDATE_SNAPSHOTS;
 /** Share of pixels allowed to differ from a baseline (anti-aliasing, not layout). */
 const TOLERANCE = 0.005;

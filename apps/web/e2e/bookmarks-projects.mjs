@@ -8,7 +8,8 @@ import { openFromTree, revealRow, rowPaths } from "./tree-helpers.mjs";
 
 const { chromium } = createRequire(import.meta.url)("playwright");
 const PORT = 4391; // not the shared 4173-4175: other worktrees run previews too
-const url = process.env.E2E_URL ?? `http://127.0.0.1:${PORT}/`;
+// The in-memory sample vault (`?vault=sample`): these tests need no saved vault.
+const url = new URL("?vault=sample", process.env.E2E_URL ?? `http://127.0.0.1:${PORT}/`).href;
 const shot = process.env.E2E_SHOT;
 
 // Vite's own preview server, in this process: nothing outlives the script, and it does not

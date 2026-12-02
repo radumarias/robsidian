@@ -8,7 +8,8 @@ import assert from "node:assert/strict";
 
 const { chromium } = createRequire(import.meta.url)("playwright");
 const PORT = 4177;
-const url = process.env.E2E_URL ?? `http://127.0.0.1:${PORT}/`;
+// The in-memory sample vault (`?vault=sample`): these tests need no saved vault.
+const url = new URL("?vault=sample", process.env.E2E_URL ?? `http://127.0.0.1:${PORT}/`).href;
 
 let server;
 if (!process.env.E2E_URL) {

@@ -335,8 +335,10 @@ The core matches them, in this order:
 When every visible entry under a folder moved under one new folder with the same relative
 paths, the core writes one folder rename instead of a move per file.
 
-A batch that would delete more than 50 files and more than 20% of the vault's files is
-held: nothing is written, a `Warning` with code `massDeleteHeld` is sent, and the UI asks.
+A batch that would delete more than 50 files and more than 20% of the vault's files, or
+every file of a vault of more than 3, or anything when the whole listing came back empty,
+is held: nothing is written, a `Warning` with code `massDeleteHeld` is sent, and the UI
+asks.
 An unmounted drive, an emptied sync folder, or a cloud provider that evicted its files
 must not delete a vault on every device (E16). The `fs` backend (P2-04) reports
 cloud placeholders, such as iCloud's `.name.icloud` files, as present.
@@ -946,6 +948,13 @@ the linking notes. Nothing is rewritten twice.
    `Env`: `UndoManager::new` and `Options::default` are not built for `wasm32`.
 6. An accepted agent edit, applied by the core with origin `"agent"`, cannot be undone with
    the editor's undo. P3-09 decides whether accepted edits go through the editor instead.
+7. As built (P1-05a, `apps/web/src/editor/yjs/`): the editor's `Y.UndoManager` starts with
+   `trackedOrigins` empty and `yCollab` adds its own sync origin, so not even a `null`
+   origin is tracked. `Y.UndoManager` groups only by time, so a new undo step also starts
+   when the CodeMirror user event changes (typing, then a paste), as CodeMirror's history
+   does. The editor commands `editor:undo` and `editor:redo` go to this manager, and to
+   CodeMirror's history only in single-file tabs, which keep `history()`. The in-memory
+   stand-in vault uses the same binding over a `Y.Doc` per path.
 
 ## What is stored where
 
@@ -1612,7 +1621,8 @@ Considered and not used: `imara-diff` 0.2.0 (faster, lines only), `dissimilar` 1
    meaning.
 3. **UTF-16 and Latin-1 `.md` files** are read-only in v1. Decoding them, and writing them
    back in their encoding, is possible later.
-4. **The mass-delete thresholds** (50 files and 20%) are a guess. P2-04 tunes them.
+4. **The mass-delete thresholds** (50 files and 20%, all of more than 3) are a guess.
+   P2-04 tunes them.
 5. **Accepted agent edits and undo**: P3-09 decides whether they go through the editor so
    that Ctrl-Z undoes them.
 

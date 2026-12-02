@@ -85,7 +85,9 @@ pub(crate) async fn export_since(m: &Model, since: &ReplicaState) -> Result<Vec<
 
 /// Applies received items in one state transaction, then runs the after-change step
 /// once. A note update for an id with no document yet is stored under a new lineage and
-/// shows when its entry arrives.
+/// shows when its entry arrives. An item that cannot be applied fails the call and
+/// stores nothing: the documents the items before it changed in memory are loaded again
+/// by [`super::heal`] (the diff review's MUST 1), and sync sends them again.
 pub(crate) async fn apply_items(
     cx: &Arc<VaultInner>,
     m: &mut Model,
@@ -104,7 +106,8 @@ pub(crate) async fn apply_items(
             SyncItem::Note(id, update) => {
                 // A note created empty has a document with no update at all: its empty
                 // item is still stored, or the note would never be readable here.
-                if !m.stored.contains(&id) && !m.notes.contains_key(&id) {
+                let fresh = !m.stored.contains(&id) && !m.notes.contains_key(&id);
+                if fresh {
                     let lineage = LineageId::generate(&*m.env);
                     m.fresh_note(id, lineage)?;
                     rows.push(Row::EnsureDoc {
@@ -116,10 +119,14 @@ pub(crate) async fn apply_items(
                 if update == client::EMPTY_UPDATE {
                     continue;
                 }
-                if let Some(commit) = m
+                if let Some(mut commit) = m
                     .apply_note_update(id, &update, super::persist::Source::Received)
                     .await?
                 {
+                    // A note first heard of through sync never held its genesis here.
+                    if fresh {
+                        commit.first_text = None;
+                    }
                     rows.push(Row::Commit(commit));
                     touched.push(id);
                 }
@@ -161,7 +168,7 @@ impl Vault {
         self.inner().check_open()?;
         self.inner()
             .run(move |cx| async move {
-                let mut m = cx.model.lock().await;
+                let mut m = cx.lock_model().await;
                 apply_items(&cx, &mut m, items).await
             })
             .await
@@ -172,7 +179,7 @@ impl Vault {
     pub(crate) async fn attach_as_creator(&self) -> Result<()> {
         self.inner()
             .run(|cx| async move {
-                let mut m = cx.model.lock().await;
+                let mut m = cx.lock_model().await;
                 m.commit(vec![Row::SetAttached(true)]).await.map(|_| ())
             })
             .await

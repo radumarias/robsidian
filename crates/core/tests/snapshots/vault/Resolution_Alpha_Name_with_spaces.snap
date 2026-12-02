@@ -1,0 +1,24 @@
+---
+source: crates/core/tests/markdown_fixture.rs
+input_file: fixtures/vaults/sample/Resolution/Alpha/Name with spaces.md
+---
+{
+  "frontmatter": null,
+  "title": null,
+  "aliases": [],
+  "frontmatterTags": [],
+  "tags": [],
+  "links": [],
+  "embeds": [],
+  "propertyLinks": [],
+  "headings": [
+    {
+      "level": 1,
+      "text": "Name with spaces",
+      "span": {"start": 0, "end": 18, "line": 1}
+    }
+  ],
+  "blockIds": [],
+  "callouts": [],
+  "tasks": []
+}
