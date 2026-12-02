@@ -1,3 +1,5 @@
+import { BookmarksPanel } from "./BookmarksPanel.tsx";
+import { ProjectsPanel } from "./ProjectsPanel.tsx";
 import { FilesPanel, Placeholder } from "./PanelViews.tsx";
 import { PASTE_NOTE_PATH } from "../views/paths.ts";
 import { PastePanel } from "./PastePanel.tsx";
@@ -9,6 +11,8 @@ export function registerBuiltinPanels(): void {
   registerView({ path: PASTE_NOTE_PATH, title: "Paste a note", render: () => <PasteNoteView /> });
   registerPanel({ id: "paste", title: "Paste a note", icon: "P", side: "left", render: () => <PastePanel /> });
   registerPanel({ id: "files", title: "Files", icon: "F", side: "left", render: () => <FilesPanel /> });
+  registerPanel({ id: "bookmarks", title: "Bookmarks", icon: "★", side: "left", render: () => <BookmarksPanel /> });
+  registerPanel({ id: "projects", title: "Projects", icon: "◆", side: "left", render: () => <ProjectsPanel /> });
   registerPanel({
     id: "search",
     title: "Search",
