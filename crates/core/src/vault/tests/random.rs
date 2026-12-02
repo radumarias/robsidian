@@ -2286,6 +2286,94 @@ fn twin_merge_then_rename_doubles() {
     }
 }
 
+/// I3 (deleted text back), seed run 1257 (0x4a4d1685ad114474) in strict mode: a twin
+/// loser's edits reach its keeper as the loser's diff against the keeper's state vector,
+/// made only when that state vector did not cover the loser's. A delete adds nothing to a
+/// state vector, so the loser's deletes were not carried: of the genesis text both twins
+/// share, before they met, and of its own text after the merge, from a device that had
+/// not seen the mark yet. Run both ways round, so that the deleting device's note is the
+/// loser once.
+#[test]
+fn twin_loser_deletes_reach_its_keeper() {
+    for deleter_is_a in [true, false] {
+        let env = env(0x02CD);
+        let (a, b) = pair(&env, Backend::Memory);
+        let x = a.create("x.md", "G1g\nH2h\nJ3j\n");
+        let y = b.create("x.md", "G1g\nH2h\nJ3j\n");
+        a.settle();
+        b.settle();
+        let (d, o, id) = if deleter_is_a {
+            (&a, &b, x)
+        } else {
+            (&b, &a, y)
+        };
+        d.edit(id, |t, txn| t.remove_range(txn, 0, 4));
+        d.settle();
+        crate::vault::testkit::try_send(d, o, false).unwrap();
+        o.settle();
+        d.edit(id, |t, txn| t.remove_range(txn, 0, 4));
+        d.settle();
+        crate::vault::testkit::try_send(d, o, false).unwrap();
+        o.settle();
+        let texts: Vec<String> = o.view().keys().map(|k| o.text(*k)).collect();
+        assert_eq!(texts, ["J3j\n"], "deleter a: {deleter_is_a}");
+        crate::vault::testkit::exchange(&a, &b);
+        crate::vault::testkit::assert_converged(&a, &b);
+    }
+}
+
+/// I3 (deleted text back), seed run 7290 (0x4aacb1fbf3be3923) in strict mode: C merges A's
+/// note into B's twin while A's note still holds `U2h`; A, which has not seen the twin,
+/// deletes `U2h` and then the note. The `state` register keeps one of the concurrent
+/// `merged` and `deleted`; when the delete wins, the loser's edits were no longer carried,
+/// and `U2h` stayed in the keeper. Run with several seeds, so that A's note is the loser
+/// and the delete wins at least once.
+#[test]
+fn twin_mark_overwritten_by_a_delete_still_carries_deletes() {
+    let mut overwritten = 0;
+    for seed in 0..8 {
+        let env = env(0x02CE_0000 + seed);
+        let a = Device::new(&env, Backend::Memory);
+        let b = Device::new(&env, Backend::Memory);
+        let c = Device::new(&env, Backend::Memory);
+        for d in [&a, &b, &c] {
+            d.run(d.vault.attach_as_creator()).unwrap();
+        }
+        let x = a.create("x.md", "G1g\n");
+        a.insert(x, 4, "U2h\n");
+        b.create("x.md", "G1g\n");
+        a.settle();
+        b.settle();
+        crate::vault::testkit::try_send(&a, &c, false).unwrap();
+        crate::vault::testkit::try_send(&b, &c, false).unwrap();
+        c.settle();
+        a.edit(x, |t, txn| t.remove_range(txn, 4, 4));
+        a.run(a.vault.delete(x, DeleteMode::Permanent)).unwrap();
+        a.settle();
+        for _ in 0..2 {
+            for (p, q) in [(&a, &c), (&b, &c), (&a, &b)] {
+                crate::vault::testkit::exchange(p, q);
+            }
+        }
+        crate::vault::testkit::assert_converged(&a, &b);
+        crate::vault::testkit::assert_converged(&a, &c);
+        let (snapshot, view) = c.snapshot();
+        if matches!(snapshot.files[&x].state, FileState::Deleted(_))
+            && view.files.keys().any(|id| *id != x)
+        {
+            overwritten += 1;
+        }
+        for d in [&a, &b, &c] {
+            let texts: Vec<String> = d.view().keys().map(|id| d.text(*id)).collect();
+            assert!(
+                texts.iter().all(|t| !t.contains("U2h")),
+                "seed {seed}: {texts:?}"
+            );
+        }
+    }
+    assert!(overwritten > 0, "no seed had the delete overwrite the mark");
+}
+
 /// I2, seed run 1692 (0x1f1ae2faa4dca82b) and five like it: twins merged on a device that
 /// had not yet seen a third note at their path, with another first text and a smaller
 /// `rev`. That note is the keeper of the three, the twins are not merged into it but

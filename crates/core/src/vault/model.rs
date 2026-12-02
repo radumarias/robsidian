@@ -137,6 +137,10 @@ pub(crate) struct Tracking {
     pub(crate) index_pending: BTreeSet<FileId>,
     /// The first index build is done: pending files are applied at once from now on.
     pub(crate) index_built: bool,
+    /// Twin losers whose `merged` mark the last after-change step saw, with the entry it
+    /// named: a delete that overwrites one still carries the loser's edits to its keeper
+    /// (`vault::after`).
+    pub(crate) merged: BTreeMap<FileId, FileId>,
 }
 
 fn not_found(id: FileId) -> Error {

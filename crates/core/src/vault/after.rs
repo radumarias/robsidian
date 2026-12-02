@@ -3,7 +3,7 @@
 //! following the view, the events, the index brought up to date, and the repairs
 //! scheduled.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use yrs::{ReadTxn, Transact};
@@ -13,7 +13,7 @@ use super::model::Model;
 use super::persist::{DocKey, Row, Source};
 use crate::api::{ErrorCode, FileId, FileKind, Origin};
 use crate::error::{Error, Result, Target};
-use crate::model::client::{covers, full_state};
+use crate::model::client::full_state;
 use crate::model::vaultdoc::{By, FileRec, FileState, Repair};
 use crate::model::view::{self, LocalFacts, View};
 
@@ -221,9 +221,13 @@ fn note_here(m: &Model, id: FileId) -> bool {
 /// a rename of either twin before the mark ends the clash, and then nothing was merged;
 /// a rename after it does not bring the loser back, since a written mark stands whatever
 /// the names become. A mark written earlier, here or elsewhere, carries the edits that
-/// reached the loser since into its keeper. The loser's file record goes to the keeper
-/// when the keeper has none (the file is at the keeper's path already), with the loser's
-/// base, since that is what the file holds. Returns the losers whose marks it wrote.
+/// reached the loser since into its keeper. So does a mark that a concurrent delete of the
+/// loser then overwrote (the `state` register keeps one of the two): the keeper holds the
+/// loser's text from before, and the edits made to it before the delete (deletes among
+/// them) follow it once, when this device sees the mark give way. The loser's file record
+/// goes to the keeper when the keeper has none (the file is at the keeper's path
+/// already), with the loser's base, since that is what the file holds. Returns the losers
+/// whose marks it wrote.
 async fn twin_merges(
     cx: &Arc<VaultInner>,
     m: &mut Model,
@@ -237,53 +241,71 @@ async fn twin_merges(
             let Repair::NoteMerge { loser, keeper } = repair else {
                 continue;
             };
-            if merge_twin(m, *loser, Some(*keeper)).await? {
+            if merge_twin(m, *loser, *keeper, true).await? {
                 written.insert(*loser);
             }
         }
     }
-    let marked: Vec<FileId> = m
+    let marked: BTreeMap<FileId, FileId> = m
         .vault
         .snapshot
         .files
         .iter()
-        .filter(|(id, r)| matches!(r.state, FileState::Merged(_)) && note_here(m, **id))
-        .map(|(id, _)| *id)
+        .filter_map(|(id, r)| match r.state {
+            FileState::Merged(into) => Some((*id, into)),
+            _ => None,
+        })
         .collect();
-    for loser in marked {
-        merge_twin(m, loser, None).await?;
+    for (loser, into) in &marked {
+        merge_twin(m, *loser, *into, false).await?;
     }
+    // Marks a delete overwrote since the last pass; one whose documents are not both here
+    // yet waits for them.
+    let mut waiting = BTreeMap::new();
+    for (loser, into) in core::mem::take(&mut m.track.merged) {
+        let gone = m
+            .vault
+            .snapshot
+            .files
+            .get(&loser)
+            .is_some_and(|r| matches!(r.state, FileState::Trashed(_) | FileState::Deleted(_)));
+        if gone && !merge_twin(m, loser, into, false).await? {
+            waiting.insert(loser, into);
+        }
+    }
+    waiting.extend(marked);
+    m.track.merged = waiting;
     Ok(written)
 }
 
-/// Applies a loser's state to the end of its written keeper chain; with `mark`, writes
-/// the loser's `merged` mark (into `mark`) in the same commit first. Returns whether it
-/// did: both documents must be here and readable.
-async fn merge_twin(m: &mut Model, loser: FileId, mark: Option<FileId>) -> Result<bool> {
-    let keeper = written_keeper(m, mark.unwrap_or(loser));
+/// Applies a loser's state to the end of the written keeper chain from `into`; with
+/// `mark`, writes the loser's `merged` mark (into `into`) in the same commit. Returns
+/// whether it did: both documents must be here and readable.
+async fn merge_twin(m: &mut Model, loser: FileId, into: FileId, mark: bool) -> Result<bool> {
+    let keeper = written_keeper(m, into);
     if keeper == loser || !note_here(m, loser) || !note_here(m, keeper) {
         return Ok(false);
     }
-    let (Some(keeper_sv), Some(loser_sv)) =
-        (sv_or_warn(m, keeper).await, sv_or_warn(m, loser).await)
+    let (Some(keeper_sv), Some(_)) = (sv_or_warn(m, keeper).await, sv_or_warn(m, loser).await)
     else {
         return Ok(false);
     };
-    let mut rows: Vec<Row> = Vec::new();
-    if !covers(&keeper_sv, &loser_sv) {
-        let diff = m
-            .note(loser)
-            .await?
-            .doc
-            .transact()
-            .encode_diff_v1(&keeper_sv);
-        rows.extend(
-            m.apply_note_update(keeper, &diff, Source::Repair)
-                .await?
-                .map(Row::Commit),
-        );
-    }
-    if let Some(into) = mark {
+    // Always the diff: a delete adds nothing to the state vector, so the loser's deletes
+    // (of its own text, or of the genesis text both twins share) are carried even when
+    // the keeper holds every item the loser has. A diff with nothing new is no commit.
+    let diff = m
+        .note(loser)
+        .await?
+        .doc
+        .transact()
+        .encode_diff_v1(&keeper_sv);
+    let mut rows: Vec<Row> = m
+        .apply_note_update(keeper, &diff, Source::Repair)
+        .await?
+        .map(Row::Commit)
+        .into_iter()
+        .collect();
+    if mark {
         let repair = Repair::NoteMerge {
             loser,
             keeper: into,
