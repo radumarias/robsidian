@@ -1,19 +1,21 @@
 # Document model: file ids, the path map, note documents and the genesis rule
 
-Row: P1-02a ([#20](https://github.com/radumarias/robsidian/issues/20)). Status: draft for
-review.
+Row: P1-02a ([#20](https://github.com/radumarias/robsidian/issues/20)). Status: revised
+after the advisor's review ([Advisor review](#advisor-review)).
 
 This note fixes how the core holds a vault as Yjs data: the id of each file, the shared
 map from ids to paths, one Yjs document per note, how a change made to a `.md` file
 outside the app becomes an edit, and the genesis rule that sync (P4-02) relies on. It
 also covers deletion, attachments, link rewriting (P1-08a), undo (P1-05a) and what is
-stored where. P1-02b builds it with `yrs` and writes one unit test per worked example
-at the end. P1-02c checks the invariants with random runs.
+stored where. Each worked example at the end names the row whose tests cover it; P1-02b
+writes a unit test for each example assigned to it. P1-02c checks the invariants with
+random runs.
 
 It is written against the draft of [core-api.md](core-api.md) (P0-03a), including the
-changes its review asked for, and the [P0-S1](../spikes/P0-S1.md) finding. Where this
-note needs core-api.md to change, the list is in
-[Changes this note asks of core-api.md](#changes-this-note-asks-of-core-apimd).
+changes its review asked for, the [storage note](storage.md) (P1-01a) and the
+[P0-S1](../spikes/P0-S1.md) finding. Where this note needs those notes to change, the
+lists are in [Changes this note asks of core-api.md](#changes-this-note-asks-of-core-apimd)
+and [Changes this note asks of storage.md](#changes-this-note-asks-of-storagemd).
 
 ## Decisions in one list
 
@@ -24,9 +26,11 @@ note needs core-api.md to change, the list is in
    `Y.Map` of files and a `Y.Map` of folders, each keyed by id. A file entry holds its
    `name` and its `parent` folder, not a full path, so a folder rename is one write and
    a rename and a move of the same file made at the same time both stick.
-3. Each field is a last-writer-wins register (a key of a nested `Y.Map`). Concurrent
-   writes to one field settle on one winner: the write of the higher Yjs client id, on
-   every device. A rename is a write of `name`, a move a write of `parent`.
+3. Each field is a **register**: one key of a nested `Y.Map` whose value is a single
+   `Any` carrying the field's value and its own metadata (`name: [value, rev, base,
+   by]`). Concurrent writes to one register settle on one winner on every device, in
+   Yjs's order for concurrent map writes. The rules never predict the winner; they read
+   the register.
 4. Paths come from a deterministic **view** of the vault document. When the view finds
    two entries at one path, or a folder cycle, every device computes the same fix and
    writes it back with `Map::try_update` (a **repair**). Two notes created at one path
@@ -37,42 +41,54 @@ note needs core-api.md to change, the list is in
    line endings are kept per device in an **envelope**, so files the user did not edit
    keep their bytes, and edited files change only on the edited lines.
 6. Note documents use `OffsetKind::Utf16`, Yjs GC on (`skip_gc: false`), and a fresh
-   random 53-bit client id from `Env::fill_random` each time the document is loaded.
+   random 53-bit client id from `Env::fill_random` each time the document is loaded. A
+   client id is never stored.
 7. **Genesis is content-addressed.** A note's history starts with one insert of its
    first text, made by a client id derived from a SHA-256 hash of that text, at clock 0.
    Two devices that start a note from the same text create byte-identical first
-   updates, which Yjs merges into one. This is what keeps the same vault, imported on
-   two devices, from doubling when they meet.
-8. An outside change to a `.md` file is merged as a three-way merge. The base is the
-   note document's state when the document and the file last agreed, kept as an
-   encoded update. The change from the base text to the new file text is diffed by lines,
-   then by grapheme clusters inside changed lines, built as Yjs operations on a scratch
-   copy of the base, and applied as an update. In-app edits not yet written to the file
-   survive.
+   updates, which Yjs merges into one. The genesis is applied once, to an empty document,
+   when the note's entry is created.
+8. An outside change to a `.md` file is merged against a **merge base**: the note
+   document's state when the document and the file last agreed. With no in-app edits
+   pending, the change from the document's text to the file's is diffed in directly.
+   Otherwise the core first fetches the note's pending remote updates (when online), then
+   merges by hunks, which keeps a change both sides made once, and falls back to applying
+   the change as a concurrent edit on a scratch copy of the base. In-app edits not yet
+   written survive.
 9. The genesis rule: the first device to attach a vault to sync uploads its history as
    it is. A device that attaches later never uploads its earlier vault document. It
-   matches its files to the shared ones by path, then by genesis, and for each matched
-   note: same genesis, merge the histories; same text, take the shared document; started
-   from the shared text, diff its own changes in as one edit; otherwise, keep the shared
-   note and save its own text as a conflict copy.
+   matches its files to the shared ones by path, then by genesis. For each matched note
+   it keeps its own history only when that history holds nothing but the shared
+   genesis; it takes the shared document when the texts are equal; it merges the two
+   texts by hunks when they have a known common base (the first text, or one side's
+   text being the other's first text); and otherwise it keeps the shared note and saves
+   its own text as a conflict copy.
 10. A `FileId` is replaced (with a permanent alias) in two cases only: in bulk when a
     device attaches to a synced vault, and at any later time when two files created at
-    the same path are merged. Never on rename, move, edit, restart or outside change.
+    the same path are merged. Never on rename, move, edit, restart or outside change. A
+    `.md` file held as bytes that becomes UTF-8 is a delete and a create, not a
+    replacement.
 11. Delete wins over a concurrent rename. An edit wins over a concurrent delete: the note
-    comes back. Deleted entries stay in the vault document as tombstones in v1.
+    comes back. Link rewrites made by a rename do not bring a note back. Deleted entries
+    stay in the vault document as tombstones in v1.
 12. Attachments have entries in the vault document but no Yjs document. Their content is
     whole-file and last-writer-wins, and the device whose version lost writes it as a
     conflict copy.
 13. Link rewriting on rename is a text edit made only by the device where the rename
-    happened. A device never rewrites links because of a rename it received. When that
-    device's rename does not stick, it fixes the links it rewrote, and no other device
-    touches them.
+    happened, replacing only the path segment that changed. A device never rewrites links
+    because of a rename it received. When the path its rename produced does not hold, it
+    fixes the characters it wrote, and no other device touches them.
 14. Undo stays in the editor: the `yjs` `UndoManager` tracks only its own editor's
     transactions. Nothing the core applies, from any origin, is on the editor's stack.
 15. The `.md` file is the source of truth for what a note says; the note document is
     ahead of it by at most the write debounce, and any change to the file is merged in as
     an edit. The Yjs state is the source of truth for history, ids and merging. It lives
-    in the vault's private state, outside the vault folder, keyed by `VaultId`.
+    in the vault's private state, outside the vault folder, keyed by `VaultId`, as each
+    document's merge base plus a tail of updates.
+16. An edit the core derives from texts (an outside-change merge, a join edit, a link
+    rewrite) is committed in one private-state transaction with the record that marks it
+    done, and reaches sessions and the sync outbox only after that commit. Run twice, such
+    an edit would be made twice under two client ids and double its text.
 
 ## Words used here
 
@@ -82,14 +98,21 @@ note needs core-api.md to change, the list is in
 | Vault document | The `yrs::Doc` holding the path map. One per vault |
 | Note document | The `yrs::Doc` holding one note's text. One per note |
 | Entry | The nested `Y.Map` for one file or folder in the vault document |
+| Register | One key of an entry, whose value is one `Any` holding the field and its metadata |
 | View | The deterministic function from the vault document to paths, used by every device |
 | Repair | A write a device makes because the view found a clash; the same on every device |
 | Genesis | The first update of a note document: one insert of its first text |
 | Genesis id | The 53-bit client id of that insert, derived from the text |
+| First text | The text a note's genesis inserted |
+| At its genesis | A note document whose state vector holds only its genesis id and whose delete set is empty: nothing has happened to it since its genesis |
 | Lineage | A random id for one local Yjs history of a note, sent to the editor (core-api.md) |
-| Base | The note document's state, as an encoded update, at the last moment it and the file agreed |
+| Merge base | The note document's state, as one update v1, from which both the file and the document descend: normally the document as of the last moment its text equalled the file's. "Base" below |
+| Tail | The updates committed to a note document since its base. The document is its base plus its tail; it is **dirty** when the tail is not empty |
+| Candidate | The document's state when a file write was prepared, kept until the write is recorded |
 | Envelope | What the file has that the text does not: a BOM and the line ending of each line |
 | Canonical text | The file decoded as UTF-8, BOM removed, every line break written as `\n` |
+| Merge by hunks | The text merge of [Merging two texts by hunks](#merging-two-texts-by-hunks) |
+| Scratch merge | Applying a change from the base as a concurrent Yjs edit, made on a scratch copy of the base |
 | Provisional | A device's state for a vault before it attaches to sync, or for a vault never synced |
 | Creator, joiner | The device that first attaches a vault to sync, and every device that attaches later |
 
@@ -100,7 +123,7 @@ P1-02b and P1-02c test these. P4-12 tests them again with sync.
 | # | Invariant |
 |---|---|
 | I1 | Convergence: devices that have exchanged all their updates, repairs included, have the same view and the same text for every note |
-| I2 | No doubled text: every run of characters in a note was inserted by exactly one edit. Two devices never make the same text edit, except that genesis inserts are identical by construction and merge into one |
+| I2 | No doubled text: every run of characters in a note was inserted by exactly one edit. Two devices never make the same text edit, except that genesis inserts are identical by construction and merge into one. The one known exception is the limit shown in E26a (d) |
 | I3 | No lost text: text survives unless an edit deleted it. A delete or a merge never removes text written concurrently with it |
 | I4 | Byte identity: a file the core did not edit keeps its bytes. An edit changes only the bytes of the lines it touched |
 | I5 | Every device can hold every visible path: after repairs, no two visible entries share a parent and a name (case-folded on devices whose storage ignores case) |
@@ -111,8 +134,9 @@ P1-02b and P1-02c test these. P4-12 tests them again with sync.
 
 ### Shape
 
-One `yrs::Doc` per vault, created with `Options { client_id, offset_kind:
-OffsetKind::Utf16, skip_gc: false, .. }`. Its roots:
+One `yrs::Doc` per vault, created with `OffsetKind::Utf16`, `skip_gc: false` and a
+fresh client id, by the same rule as note documents ([Client ids](#client-ids)). Its
+roots:
 
 ```text
 files:   Y.Map<FileId string, Y.Map>     // one entry per file ever tracked
@@ -120,25 +144,31 @@ folders: Y.Map<FolderId string, Y.Map>   // one entry per folder ever tracked
 meta:    Y.Map { format: 1 }
 ```
 
-A file entry:
+A file entry. Each register's value is one `Any`, so a field and its metadata are always
+written together and win or lose together:
 
-| Field | Yjs value (`Any`) | Written by | Meaning |
+| Register | Value | Written by | Meaning |
 |---|---|---|---|
 | `kind` | `"note"` or `"attachment"` | the creator, once | Never changes. An extension change across `.md` is a delete plus a create |
-| `name` | string | create, rename, repair | The file name with its extension, exactly as on disk |
-| `parent` | FolderId string, `""` for the vault root | create, move | The folder the file is in |
-| `state` | `"live"`, `"trashed"`, `"deleted"`, `"merged"` | create, delete, restore, merge, resurrection | |
-| `gone` | bytes or string | delete | Notes: the note document's state vector (`StateVector::encode_v1`) when it was deleted. Attachments: the `hash` when it was deleted |
-| `into` | FileId string | merge | For `"merged"`: the entry it was merged into |
-| `genesis` | number or null | the creator, once | Notes: the genesis id (below 2^53, exact in a JS number). Null while the note has no text, or its bytes are not UTF-8 |
-| `hash`, `hbase`, `size` | hex string, hex string, number | attachments: create, change | SHA-256 of the content, the `hash` this write replaced, the size in bytes |
-| `rev` | number | every write of `name` or `parent` | A Lamport counter: one more than the highest `rev` of any entry the writer had seen |
-| `base` | number | every write of `name` or `parent` | The `rev` the entry had when the writer wrote. 0 at creation |
-| `by` | `"user"` or `"repair"` | every write of `name` or `parent` | |
-| `rw` | map of FileId to `[client, clock]` | a rename with link rewrites | Which note documents the rename rewrote, and the state each reached (P1-08a) |
+| `name` | `[name, rev, base, by]`, or `[name, rev, base, by, rw]` | create, rename, repair | The file name with its extension, exactly as on disk |
+| `parent` | `[FolderId or "", rev, base, by]`, or with `rw` | create, move, repair | The folder the file is in; `""` is the vault root |
+| `state` | `["live"]`, `["trashed", gone]`, `["deleted", gone]`, `["merged", into]` | create, delete, restore, merge, resurrection | `gone`: for a note, the note document's state vector (`StateVector::encode_v1`, a buffer) when it was deleted; for an attachment, its hash. `into`: the `FileId` it was merged into |
+| `genesis` | number or null | the creator, once, when the document is made | Notes: the genesis id (below 2^53, exact in a JS number). Null while the note's first text is empty, and for a note held as bytes |
+| `blob` | `[hash, size, seen]` | attachments and notes held as bytes: create, change | SHA-256 of the content, its size in bytes, and the hashes the writer had seen for this file, newest first, at most 8 |
 
-A folder entry has `name`, `parent`, `state` (`"live"`, `"deleted"`, `"merged"`), `into`,
-`rev`, `base`, `by` and `rw`, with the same meaning.
+The metadata in `name` and `parent`:
+
+| Item | Meaning |
+|---|---|
+| `rev` | A Lamport counter: one more than the highest `rev` of any register the writer had seen |
+| `base` | The `rev` this register held when the writer replaced it; 0 at creation. `base` 0 means the register was never written after the entry was created |
+| `by` | `"user"` or `"repair"` |
+| `rw` | The link rewrites made with this rename or move (P1-08a): a map from each rewritten note's `FileId` to `[client, from, to]`, the core's client id in that note's document and the clock range its rewrite used |
+
+The `rev` of an entry is the larger of its `name` and `parent` revs; the view uses it.
+
+A folder entry has `name`, `parent` and `state` (`["live"]`, `["deleted"]`, `["merged",
+into]`), with the same meaning.
 
 Rules for writing it:
 
@@ -149,13 +179,14 @@ Rules for writing it:
    fields.
 2. All writes of one user action go in one `TransactionMut`, so they reach other devices
    as one update. They share one `rev`.
-3. Repairs use `Map::try_update`, which writes nothing when the value is already there,
-   so a repair seen twice adds nothing.
-4. Entries are never removed from the maps in v1. Tombstones keep their fields.
+3. Repairs use `Map::try_update`, which writes nothing when the register already holds an
+   equal `Any` (arrays compare element by element; checked), so a repair seen twice adds
+   nothing.
+4. Entries are never removed from the maps in v1. Tombstones keep their registers.
 5. A core that reads `meta.format` higher than it knows opens the vault read-only.
 
-At 10,000 notes with 30-character names, the encoded vault document is about 2.6 MB
-(update v1, measured with `yrs` 0.28.2), and renaming every note once adds 0.2 MB.
+At 10,000 notes with 30-character names, the encoded vault document is about 2.4 MB
+(update v1, measured with `yrs` 0.28.2), and renaming every note once adds about 0.1 MB.
 P4-14 measures first sync with it.
 
 ### Why names and parents, not paths
@@ -172,14 +203,15 @@ children (E12).
 Every device computes paths from the vault document with the same steps, after every
 transaction that touches it (local or remote):
 
-1. **Merged folders.** A folder with `state: "merged"` stands for the folder in its
-   `into`, followed to the end. If `into` links form a loop, the member with the smallest
-   `(rev, FolderId)` is treated as live.
-2. **Cycles.** Follow each folder's `parent` to the root. If a chain loops, the folder in
-   the loop with the greatest `(rev, FolderId)` is treated as a child of the root.
-3. **Visible folders.** A folder is visible when its state is `"live"`, or when any live
+1. **Merged entries.** A folder or a file with `state` `merged` stands for the entry in
+   its `into`, followed to the end. If `into` links form a loop, the member with the
+   smallest `(rev, id)` is treated as live.
+2. **Cycles.** Follow each folder's `parent`, each step resolved through `into` as in
+   step 1, to the root. If a chain loops, the folder in the loop with the greatest
+   `(rev, FolderId)` is treated as a child of the root.
+3. **Visible folders.** A folder is visible when its state is `live`, or when any live
    file or folder is under it. A deleted folder with a new child shows again (E12).
-4. **Visible files.** A file is visible when its state is `"live"` and it has a visible
+4. **Visible files.** A file is visible when its state is `live` and it has a visible
    parent.
 5. **Clashes.** Visible siblings (same resolved parent) clash when their names are equal,
    or, on a device whose storage ignores case (`StorageCaps::case_insensitive`), when
@@ -187,31 +219,53 @@ transaction that touches it (local or remote):
    the namespace. In each group the **keeper** is chosen in this order: a folder before a
    file, then the smallest `(rev, id)`. Each other member is merged into the keeper when
    it is eligible (next section), and otherwise renamed to the first free
-   `stem N.ext` with N from 1 (`Plan 1.md`, `Projects 1`). Losers are taken in
-   `(rev, id)` order, so the names are the same on every device.
+   `stem N.ext` with N from 1 (`Plan 1.md`, `Projects 1`). Free means that no visible
+   sibling has the same key, on every device, including those whose storage keeps case,
+   so that every device picks the same N. Losers are taken in `(rev, id)` order.
 6. **Paths.** A path is the names from the root joined with `/`.
 
-Steps 1, 2 and 5 are written back as repairs: `state` and `into` for a merge, `parent:
-""` for a cycle, `name` for a rename, each with `by: "repair"`, a new `rev`, and `base`
-set to the entry's previous `rev`. Step 3 is not written back. A device writes a repair
-only when it has every input the decision needs; a merge of two notes, for example,
-waits until both note documents have arrived.
+Steps 1, 2 and 5 are written back as repairs: `state` for a merge, `parent` set to `""`
+for a cycle, `name` for a rename, each with `by: "repair"`, a new `rev`, and `base` set
+to the register's previous `rev`. Step 3 is not written back.
 
-Repairs made by two devices from the same state are equal and settle on one value. A
-repair made from a partial state can make a new clash, which the next pass repairs; when
-updates stop, every device has computed the same view from the same state and writes
-nothing more.
+How repairs are written:
+
+- A device computes the view and its repairs to a fixed point in memory, then writes
+  them in one transaction. Before writing it waits a random 0 to 2 seconds (from `Env`),
+  computes the view again, and writes only what is still needed, so that a hundred
+  devices that see one clash do not all write.
+- A merge of two notes is decided from the vault document alone, but written only by a
+  device that holds both note documents ([When a clash is merged](#when-a-clash-is-merged)).
+  Every other repair has all its inputs in the vault document.
+- **Termination.** Each round of the fixed point merges an entry, breaks a cycle, or
+  renames clash losers. A merge lowers the number of live entries. A cycle break moves a
+  folder to the root, where it cannot be in a cycle, and changes no live count. A rename
+  lowers the number of clashing entries and makes no new clash, because its name is free
+  by key among the visible siblings. The triple (live entries, folders in cycles,
+  clashing entries) falls in lexicographic order, so the rounds stop. Devices with the
+  same state reach the same fixed point, and `try_update` turns their equal writes into
+  nothing, so once updates stop flowing no device writes again. A repair made from a
+  partial state may be replaced by a later one; it is still a register write, and the
+  last state decides.
+
+**While a merge waits for a note document**, the view already treats the loser as merged:
+the keeper holds the path, and the loser has none. A device that holds the keeper's
+document writes the keeper's file at the path and does not write the loser's file. A
+device whose own file for the loser is already at the path (it created it) leaves that
+file alone; edits to it still go to the loser's document, and are carried into the
+keeper by the merge. There is no timeout after which the loser is renamed `Name 1.md`
+instead: that would be a different repair from the one other devices make (E5).
 
 ### When a clash is merged
 
 | Clash between | Merged when | What the merge does |
 |---|---|---|
-| Two folders | always | The loser gets `state: "merged"`, `into: keeper`. Its children are not rewritten: the view resolves them through `into`, so a concurrent move of one of them is not undone |
-| Two notes | both have the same non-null `genesis`, and both have `base: 0` (neither was ever renamed or moved, so both were created at this path) | Any device holding both note documents applies the loser's state to the keeper's document (`encode_diff_v1` of the loser against the keeper's state vector). The loser gets `state: "merged"`, `into: keeper`. Applying it twice changes nothing, so any number of devices may do it |
-| Two attachments | same `hash`, and both have `base: 0` | The loser gets `state: "merged"`, `into: keeper` |
+| Two folders | always | The loser gets `state ["merged", keeper]`. Its children are not rewritten: the view resolves them through `into`, so a concurrent move of one of them is not undone |
+| Two notes | both have the same non-null `genesis`, and both `name` and `parent` registers of both have `base` 0 (neither was ever renamed or moved, so both were created at this path) | A device holding both note documents applies the loser's state to the keeper's document (`encode_diff_v1` of the loser against the keeper's state vector) and writes `state ["merged", keeper]` on the loser. Applying it twice changes nothing, so any number of devices may do it |
+| Two attachments | same `hash`, and all four registers have `base` 0 | The loser gets `state ["merged", keeper]` |
 | Anything else | never | The loser is renamed `stem N.ext` |
 
-The `base: 0` condition keeps two different notes made from one template, renamed into
+The `base` 0 condition keeps two different notes made from one template, renamed into
 one path, from being merged into one text. Notes merged this way share a genesis, so
 merging their histories is ordinary concurrent editing of one document: nothing is
 doubled. Edits that reach the loser's document after the merge (a device that had not
@@ -222,13 +276,13 @@ vector go past the keeper's.
 
 | Operation | Writes, in one transaction |
 |---|---|
-| Create a note at `a/b/c.md` | A folder entry for each missing folder, a file entry (`kind`, `name`, `parent`, `state: "live"`, `genesis`, `rev`, `base: 0`, `by: "user"`), and the note document's genesis |
-| Rename or move a file | `name` and/or `parent`, `rev`, `base`, `by: "user"`, and `rw` when links were rewritten |
-| Rename or move a folder (`rename_folder`) | The folder's `name` and/or `parent`, `rev`, `base`, `by`, `rw`. Entries under it are not touched |
-| Delete a file | `state: "trashed"` or `"deleted"`, and `gone` |
-| Delete a folder (`delete_folder`) | The folder's `state: "deleted"`, and every visible entry under it, as for a single delete |
-| Restore from trash | `state: "live"`; clash rules apply at the old path |
-| Change an attachment | `hash`, `hbase` (the `hash` it replaced), `size` |
+| Create a note at `a/b/c.md` | A folder entry for each missing folder, a file entry (`kind`, `name` and `parent` with `base` 0 and `by: "user"`, `state ["live"]`, `genesis`), and the note document's genesis |
+| Rename or move a file | `name` and/or `parent`, each `[value, rev, base, "user"]`, with `rw` when links were rewritten |
+| Rename or move a folder (`rename_folder`) | The folder's `name` and/or `parent`, with `rw`. Entries under it are not touched |
+| Delete a file | `state ["trashed", gone]` or `["deleted", gone]` |
+| Delete a folder (`delete_folder`) | The folder's `state ["deleted"]`, and every visible entry under it, as for a single delete |
+| Restore from trash | `state ["live"]`; clash rules apply at the old path |
+| Change an attachment | `blob [hash, size, seen]` |
 
 The API refuses a rename or a create onto a visible path (`AlreadyExists`, comparing
 keys when the local storage ignores case) and a move of a folder into itself or its own
@@ -253,9 +307,9 @@ Android shared storage) and storage that does not (Linux, OPFS). The rules:
 4. A case-only rename is a rename of the same entry. Inside the app the storage backend
    does it, in two steps through a temporary name where the file system needs that. A
    case-only rename made outside the app is matched by key and file identity (E14).
-
-Names that one OS cannot hold at all (`a:b.md` made on Linux, synced to Windows) are an
-open question.
+5. A name the local storage cannot hold at all (`a:b.md` made on Linux, synced to
+   Windows) is written under a device-local substitute name, kept in the local record and
+   never synced. P2-04 picks the substitution.
 
 ### Changes to paths made outside the app
 
@@ -265,8 +319,10 @@ The core matches them, in this order:
 1. By file identity, when `FileStat` carries one (inode and device, or the Windows file
    id): same identity, new path, is a move of the same entry.
 2. By content: a vanished file and a new file with the same SHA-256, when each is the
-   only one with that hash among the vanished and the new files of the batch.
-3. Otherwise a vanished file is an outside delete (written as `"trashed"`, so other
+   only one with that hash among the vanished and the new files of the batch. Two
+   vanished files with one content and no identity are not paired (storage.md's open
+   question 6).
+3. Otherwise a vanished file is an outside delete (written as `trashed`, so other
    devices keep a copy in their trash) and a new file is a new entry with a new
    `FileId`.
 
@@ -284,13 +340,13 @@ cloud placeholders, such as iCloud's `.name.icloud` files, as present.
 ### Shape and options
 
 ```rust
-let doc = Doc::with_options(Options {
-    client_id: ClientID::new(random_53_bits(env)),  // Env::fill_random, never ClientID::random
-    guid: lineage,                                  // the local lineage, a UUID
-    offset_kind: OffsetKind::Utf16,
-    skip_gc: false,
-    ..Options::with_client_id(ClientID::new(0))
-});
+let mut options = Options::with_guid_and_client_id(
+    lineage.to_string().into(),                 // the local lineage, a UUID
+    ClientID::new(fresh_client_id(env, &stored_updates)),   // see Client ids
+);
+options.offset_kind = OffsetKind::Utf16;
+options.skip_gc = false;
+let doc = Doc::with_options(options);
 let text: TextRef = doc.get_or_insert_text("markdown");
 ```
 
@@ -299,8 +355,8 @@ let text: TextRef = doc.get_or_insert_text("markdown");
 | Root | one `Y.Text` named `markdown` | The editor binds to `ydoc.getText('markdown')`. No other root in v1: frontmatter is part of the text |
 | Offsets | `OffsetKind::Utf16` | Item lengths in `yrs` are UTF-16 code units whatever the setting; with `Utf16`, `Text::insert` and `Text::remove_range` take the same units as CodeMirror |
 | GC | on (`skip_gc: false`) | Deleted text is dropped at commit and replaced by `ItemContent::Deleted(len)`; ids and lengths stay, which is all a merge needs. Deleted items under a deleted type become GC blocks, but a root `Y.Text` is never deleted |
-| Client id | 53 random bits from `Env::fill_random`, new on every load of the document | A client id is safe to reuse only while every item it wrote is in the same store. A fresh one per load cannot collide with items restored from an old backup. `Doc::new` and `ClientID::random` draw from `fastrand`, which `ManualEnv` cannot seed |
-| Guid | the lineage | Only `yrs::UndoManager` and subdocuments read it. No subdocuments are used |
+| Client id | see [Client ids](#client-ids) | |
+| Guid | the lineage | Only `yrs::UndoManager` and subdocuments read it. No subdocuments are used. `Options::with_guid_and_client_id` is used because `Options::with_client_id` draws a guid from `fastrand` |
 | Line breaks | `\n` only | `y-codemirror.next` writes CodeMirror changes with `insert.sliceString(0, insert.length, '\n')` and applies Yjs deltas by position. A `\r\n` in the `Y.Text` would count 2 in Yjs and 1 in CodeMirror, and positions would drift |
 
 Notes are separate documents, not subdocuments of the vault document, so that one note
@@ -317,12 +373,31 @@ API reports for them:
 | `"sync"` | `Sync` | Remote updates, repairs, merges, attaching to sync |
 | `"agent"` | `Agent` | An accepted agent edit (P3) |
 
+### Client ids
+
+1. Every `Doc` the core makes, the vault document included, gets 53 random bits from
+   `Env::fill_random` each time it is loaded. `Doc::new` and `ClientID::random` draw
+   from `fastrand`, which `ManualEnv` cannot seed.
+2. A drawn id is drawn again when it is already in the document's state vector (which
+   includes every genesis id in it), read from the stored base and tail with
+   `encode_state_vector_from_update_v1` before the `Doc` is built. A genesis id is
+   therefore never used to write.
+3. A client id is never stored. If one were, a restored backup or a copied private
+   state would write new items under it at clocks other replicas already hold, and they
+   would skip those items as known: text lost without an error.
+4. Only a client that writes enters the state vector. Loading, reading and syncing add
+   nothing; an editor session that never types adds nothing.
+5. A scratch document (the scratch merge, the join's edit) gets its own fresh id each
+   time, never the note document's. Its items would otherwise take clocks
+   the document has already used.
+
 ### Genesis
 
 ```text
 genesis_id(text) = u64::from_be_bytes(first 8 bytes of
                      SHA-256("robsidian/genesis/v1\0" || utf8(text))) >> 11
-genesis(text)    = in a scratch Doc with client_id = genesis_id(text), OffsetKind::Utf16:
+genesis(text)    = in a scratch Doc with client_id = genesis_id(text), OffsetKind::Utf16,
+                   whose only root is the Y.Text "markdown":
                    one transaction doing text.insert(0, text);
                    then encode_state_as_update_v1(&StateVector::default())
 ```
@@ -339,12 +414,41 @@ merge as concurrent edits of one document. Without this, each device's import wo
 its own insert of the whole text, and the merge would hold the text twice (checked:
 `"# Plan\n- one\n# Plan\n- one\n"`).
 
-The genesis client never writes again: its clock range is `0..len16(t)` and nothing
-follows. The 53-bit id is shared by all notes that start from the same text, which is
-harmless, because client ids need to be unique only within one document. Two different
-texts with the same 53-bit id in one note would corrupt it. That takes two different
-first texts for one note on two devices plus a 53-bit collision, about 1 in 9 * 10^15 per
-pair: accepted, and named in the open questions.
+A genesis id is shared by every note that starts from the same text, and by every device
+that starts one. That is safe because the items it names are the same everywhere:
+
+1. `genesis(t)` is a single `Text::insert(0, t)` into an empty scratch document whose only
+   root is `markdown`: one item, client `genesis_id(t)`, clocks `0..len16(t)`, no left or
+   right origin, content `t`. Nothing in it depends on the device, the time or the `yrs`
+   version; the update encoding only serializes it.
+2. It is applied once, to a note document whose state vector is empty, when the note's
+   entry is created (in a provisional vault, also when a lazy or a rebuilt document is
+   made, and the entry's `genesis` is written then). It is never applied to a document
+   that has items. A note held as bytes that becomes UTF-8 is therefore a new entry
+   (E22).
+3. Nobody writes under a genesis id ([Client ids](#client-ids), rule 2).
+4. Different first texts give different ids, unless two of them collide in 53 bits: about
+   1 in 9 * 10^15 per pair of different first texts for one note. Accepted.
+5. Any change to how the genesis is built (the domain string, the hash, the shift, the
+   root name, the single insert) changes the domain string to `robsidian/genesis/v2`, so
+   two builds never put different items under one id.
+
+P1-02b pins the golden update for `# Plan\n- one\n` (genesis id 1921648015257371):
+
+```text
+01019bded4daa8f7b403000401086d61726b646f776e0d2320506c616e0a2d206f6e650a00
+```
+
+and checks it against `yjs` 13.6 as done here (checked with `yjs` 13.6.33): `yjs` reads the
+text back, its state vector holds the 53-bit id exactly, a deletion of genesis characters
+puts the id in the delete set and syncs to another replica, `Y.UndoManager` undoes over
+it with a 53-bit session client, and `yjs` encodes the same document to the same bytes.
+
+**Lazy documents.** While a vault is provisional, a note never edited in the app may have
+no stored document: its document would be `genesis(file text)`, and is made when first
+needed (an edit, a rename with link rewrites, attaching). An outside change before then
+changes the text it will start from, and the entry's `genesis` follows. Once a vault is
+attached, every note has a stored document. P1-02b may skip lazy documents.
 
 ### Lineage
 
@@ -355,9 +459,9 @@ local document instead of merging into it:
 
 | Event | Lineage |
 |---|---|
-| Import, `create_note`, rebuild of a document from its file | new |
+| Import, `create_note`; in a provisional vault, rebuild of a damaged document from its file (an attached vault downloads it again) | new |
 | Remote updates, outside changes, repairs, link rewrites | unchanged |
-| Attaching to sync, rule R0 (same genesis: histories merged) | unchanged |
+| Attaching to sync, rule R0 (the local history holds only the shared genesis) | unchanged |
 | Attaching to sync, rules R1 to R3 (the shared document is taken) | new |
 | This note merged into another (it was the loser) | sessions move to the keeper's document and lineage |
 | A new leader worker on the web loads the document from private state | unchanged |
@@ -372,9 +476,10 @@ state vector; with another lineage it replaces its `Y.Doc` (E41).
 A `.md` file's bytes become canonical text and an envelope:
 
 1. A leading UTF-8 BOM (`EF BB BF`) is removed and recorded.
-2. The rest must be valid UTF-8. If it is not, the note is held as bytes: read-only,
-   no genesis, synced like an attachment, with a `Warning` (`notEditable`). When an
-   outside change makes it valid UTF-8, that text becomes its genesis (E22).
+2. The rest must be valid UTF-8. If a new file's bytes are not, the note is **held as
+   bytes**: an entry with `genesis` null and a `blob` register, no document, read-only,
+   synced like an attachment, with a `Warning` (`notEditable`). If those bytes later
+   become UTF-8, the entry is trashed and a new note is created at the same path (E22).
 3. Each line break, `\r\n`, a lone `\r` or `\n`, becomes `\n`. The envelope records the
    most common ending (ties: `\n`, then `\r\n`, then `\r`) and the index of each break
    that differs from it. A file with no line break records `\n`.
@@ -401,11 +506,15 @@ is written with `\n` and no BOM, as Obsidian writes new files.
 | Record | Holds |
 |---|---|
 | Disk record | The file's `FileStat` (size, modified time, the version token and file identity core-api.md adds), the SHA-256 of its bytes, its envelope |
-| Base | The note document's full state, as one update v1, at the last moment its text matched the file. Its text is the base text |
-| Dirty flag | Set by any transaction after the base; cleared when a new base is taken |
+| Base | The merge base, one update v1. Its text is the base text |
+| Tail | The updates committed since the base, in order. Dirty means not empty |
+| Candidate | While a file write is pending: the document's state when the bytes were encoded, and how many tail updates it covers ([Writing the file](#writing-the-file)) |
 
-The base is the document as of the last read or write of the file. It is the common
-ancestor of the file and the document when the two have moved apart.
+The base is a state that both the file and the document descend from. After every file
+write and every merge that leaves the document's text equal to the file's, it is the
+document as of that moment. After a merge by hunks that leaves in-app edits pending, the
+base stays where it was until the write that follows at once; it is still an ancestor of
+both.
 
 ### Detecting a change
 
@@ -419,32 +528,47 @@ quiet before the read, so an editor that saves in several writes is read once.
 Given the file's new bytes:
 
 1. If their SHA-256 equals the disk record's, only the stat changed. Record it. Stop.
-2. Decode. If the bytes are not UTF-8, the note is held as bytes and is read-only until
-   they are UTF-8 again (see [Decoding and encoding](#decoding-and-encoding)); its document
-   is kept, and the next UTF-8 version is merged into it as an outside change. Stop. Never
-   overwrite the file.
-3. If the new text equals the document's current text, record the new disk record and a
-   new base (the document's state), and clear the dirty flag. Stop. This is the case of
-   the core's own write seen again (E24) and of a write cut off by a crash (E25).
-4. If the document is not dirty, its text is the base text. Diff the current text to the
-   new text and apply the operations to the document in one transaction with origin
-   `"disk"` (E18).
-5. Otherwise the document has edits the file does not have. Make a scratch `Doc` with a
-   fresh client id and apply the base update to it. Check that its text, encoded with the
-   old envelope, has the disk record's SHA-256. Diff the base text to the new text, apply
-   the operations to the scratch document, and apply
-   `scratch.transact().encode_diff_v1(&base_state_vector)` to the note document with
-   origin `"disk"` (E19). Yjs integrates the outside change as if it were concurrent with
-   the unflushed edits: both survive, and where both inserted at one place, the order
-   follows the client ids (E20).
-6. Record the new disk record and a new base whose text is the file's: after step 4, the
-   document's state (and the dirty flag is cleared); after step 5, the scratch document's
-   state, which the document now contains. After step 5 the document is still dirty, so
-   the file is written next (below), with the merged text.
+2. Decode. If the bytes are not UTF-8, a note that has a document is read-only until they
+   are UTF-8 again; its document is kept, and the next UTF-8 version is merged into it as
+   an outside change. Stop. Never overwrite the file.
+3. If the new text equals the document's current text, record the new disk record, a new
+   base (the document's state) and an empty tail. Stop. This is the case of the core's own
+   write seen again (E24), of a write cut off by a crash (E25), and of a change another
+   device already made and synced (E26a).
+4. If the vault is attached and online, fetch the note's pending remote updates (P4-02,
+   with a bounded wait), apply them, and go back to step 3 once. A change carried to this
+   device by another tool that also syncs the folder (Dropbox, iCloud, Syncthing, git) is
+   then usually already in the document, from the device where it was made (E26a).
+5. If the document is not dirty, its text is the base text. Diff the current text to the
+   new text and apply the operations in one transaction with origin `"disk"`. New base:
+   the document's state; the tail stays empty (E18).
+6. Otherwise the document has edits the file does not have. Merge by hunks:
+   `merge_text(base text, document text, new text)`.
+   - If it succeeds, apply its hunks (there may be none) to the document in one
+     transaction with origin `"disk"`. If the document's text now equals the new text,
+     the new base is the document's state and the tail is emptied. Otherwise the base is
+     kept and the file is written at once with the merged text (E26a).
+   - If a hunk conflicts, make the **scratch merge**: a scratch `Doc` with a fresh client
+     id, the base applied to it. Check that the base's text, encoded with the disk
+     record's envelope, has the disk record's SHA-256. Diff the base text to the new
+     text, apply the operations to the scratch document, and apply
+     `scratch.transact().encode_diff_v1(&base_state_vector)` to the note document with
+     origin `"disk"` (E19). Yjs integrates the outside change as if it were concurrent
+     with the pending edits: both survive, and where both inserted at one place, the order
+     follows Yjs's order of the two clients (E20). New base: the scratch document's
+     state, which the document now contains; the tail is unchanged. The file is written
+     at once with the merged text.
+7. **Record, once.** The update from step 5 or 6, the new base (or the kept one) with the
+   tail, and the new disk record are committed in one private-state transaction. The
+   update goes to sessions and the sync outbox only after that commit. If the commit
+   fails, the document is loaded again from private state. A crash can then lose the
+   whole merge, which runs again on the next open, but never keep the update without its
+   record, which would make the next open apply the change a second time (E19a).
 
-If the base cannot be read or does not match the disk record (private state damaged),
-step 5 falls back to keeping the document as it is and writing the file's text as a
-conflict copy next to it, with a `Warning`.
+If the base cannot be read, or its text does not match the disk record in step 6 (private
+state damaged, or the base kept by a merge by hunks whose write has not happened yet),
+the core does not make a scratch merge: it keeps the document as it is and writes the
+file's text as a conflict copy next to it, with a `Warning`.
 
 Every outside change becomes an edit in the note document, whether or not the note is
 open, because sync carries only the documents.
@@ -473,40 +597,88 @@ changes are line-shaped, unchanged lines keep their items (so concurrent edits i
 merge cleanly), and the fine stage runs only on short blocks. Why grapheme clusters and
 not characters: an edit never splits what the user sees as one character.
 
+### Merging two texts by hunks
+
+`merge_text(base, onto, other)` finds the changes `other` made since `base` that `onto`
+lacks. It is used for outside changes (step 6: `onto` is the document, `other` the file)
+and when attaching (R2: `onto` is the shared text, `other` the joiner's).
+
+1. If `onto` equals `other`, there is nothing to apply.
+2. Diff `onto` to `other` with the note's diff. A **hunk** is a maximal run of removals
+   and insertions between two equal runs: a range X of `onto` and the range Y of `other`
+   that stands in its place. Either may be empty.
+3. Diff `base` to `onto` and `base` to `other`. A range of one side is **unchanged** on
+   that side when it lies inside one equal run of that side's diff; an empty range (a
+   point) is unchanged when no base text was removed at that point and the point is not
+   strictly inside an insertion.
+4. For each hunk: X unchanged and Y changed: take Y. Y unchanged and X changed: keep X.
+   Changed on both sides, or on neither: the merge **conflicts**, and the caller falls
+   back.
+5. The hunks taken are applied to the `onto` document in one transaction, at their UTF-16
+   positions in `onto`, in ascending order with a running offset.
+
+Text that both sides hold is equal in the diff of step 2 and never forms a hunk, so a
+change both sides made identically (one outside change, diffed in on two devices) is kept
+once, however the two diffs from the base happened to align it (E28b). The merge never
+puts both sides' versions of one place next to each other; at such a place it conflicts.
+A conflict is always safe: the outside change falls back to the scratch merge, the join
+to a conflict copy.
+
 ### Writing the file
 
-After `VaultOptions::write_debounce_ms` without edits, on `close`, and after a merge in
-step 5:
+The file write follows storage.md's op log, with P1-02a's records:
 
-1. If the text, encoded with the envelope, has the disk record's SHA-256, write nothing.
+1. If the text, encoded with the envelope, has the disk record's SHA-256, there is
+   nothing to write: commit a new base (the document's state) and an empty tail.
 2. Encode it with the envelope.
-3. `Storage::write(path, bytes, WriteCondition::Unchanged(disk_record.stat))`. On
-   `StorageError::Changed`, merge the outside change first, then write again.
-4. In one private-state transaction: the new disk record, a new base
-   (`encode_state_as_update_v1(&StateVector::default())`), an empty tail, dirty cleared.
+3. **Op log step 1**, one private-state transaction: the `FileOp::Write { file_id, path,
+   old_hash, new_hash }` entry (`old_hash` from the disk record), and the candidate: the
+   document's state (`encode_state_as_update_v1(&StateVector::default())`) and the number
+   of tail updates it covers. The old base is kept.
+4. **Op log step 2**: `Storage::write(path, bytes, WriteCondition::Unchanged(disk_record
+   .stat))`. On `StorageError::Changed`, nothing was written: drop the entry and the
+   candidate, merge the outside change first, then start again.
+5. **Op log step 3**, in memory as soon as step 2 returns, committed with the next
+   private-state transaction: the new disk record (the returned `FileStat`, `new_hash`,
+   the envelope), the candidate as the new base, the tail updates it covers dropped, the
+   entry and the candidate removed.
+
+Recovery at open, for a `Write` entry left over (storage.md's table, with P1-02a's
+columns):
+
+| The file's hash | Meaning | Action |
+|---|---|---|
+| `old_hash` | Crashed before step 2 | Drop the entry and the candidate. The document is dirty, so the file is written again as a new op, with the document as it is now (E25 b) |
+| `new_hash` | Crashed before step 3 | Step 3: the candidate becomes the base (E25 a) |
+| No file, `old_hash` was set | Removed between steps, or lost by a non-atomic backend | As for `old_hash` |
+| Anything else | An outside edit raced the write, before or after it | The base for the merge is whichever of the old base and the candidate has a text nearer the file's: fewer grapheme clusters inserted plus deleted by the note's diff, a tie going to the candidate. Merge the file as an outside change against it, then write the merged text as a new op (E25 c, d) |
+
+A tie goes to the candidate because the window after the write (until step 3 is
+committed) is longer than the window before it. Both candidates are kept until step 3 is
+committed, so the choice is always possible.
 
 On the web, where P0-S1 keeps the files in the same SQLite database as the private state,
-steps 3 and 4 are one transaction. Natively there is a window between them; step 3 of
-[Merging a change](#merging-a-change) closes it after a crash (E25).
+steps 3 to 5 are one transaction and no op-log entry is written (storage.md's colocated
+path).
 
 ## The genesis rule
 
 ### Creator and joiners
 
 A vault on a device is provisional until the device attaches it to sync. A vault that is
-never synced stays provisional, which costs nothing.
+never synced stays provisional, which costs nothing beyond the first texts below.
 
 1. **The creator** is the first device to attach the vault to sync. It uploads its vault
-   document and its note documents as they are. Its ids become the shared ids.
+   document and its note documents as they are (lazy documents are made first). Its ids
+   become the shared ids.
 2. **A joiner** is a device that attaches a vault it already holds to a vault that is
    already synced (or a device that lost its private state and attaches again). It never
-   uploads its provisional vault document. It downloads the shared vault document and the
-   note documents it needs, then maps its files onto them as below, in one shared
-   vault-document transaction with origin `"sync"`. Its provisional vault document is then
-   dropped, its local `VaultId` is replaced by the shared one, and replaced ids are kept as
-   local aliases. While it attaches, the joiner first applies everything open editors have
-   sent, then holds their sessions read-only until it is done, so that no edit is made
-   against a document it is about to replace.
+   uploads its provisional vault document. It downloads the shared vault document and
+   every note document, plans the join with the function below, and applies the plan.
+   Its provisional vault document is then dropped, its local `VaultId` is replaced by the
+   shared one, and replaced ids are kept as local aliases. While it attaches, the joiner
+   first applies everything open editors have sent, then holds their sessions read-only
+   until it is done, so that no edit is made against a document it is about to replace.
 3. **After attaching**, a note's history is created by the device that creates the note,
    with a content-addressed genesis, so that two devices creating a note from the same
    text create the same history.
@@ -514,47 +686,112 @@ never synced stays provisional, which costs nothing.
 Matching is done by the joiner on the decrypted vault document. The server never sees
 paths, names, ids or genesis ids, and never decides a match.
 
+**First texts.** While a vault is provisional, each note's private-state record keeps its
+first text from the moment its document moves past its genesis (written in the same
+transaction as that first change). A document at its genesis has its first text as its
+text. The first texts are dropped once the vault is attached. R2 needs them.
+
+### Join as a function
+
+```rust
+/// Pure: no I/O. Ids, client ids and the date in conflict-copy names come from `env`,
+/// so a seeded `ManualEnv` gives the same plan every time.
+fn plan_join(local: &Provisional, shared: &Shared, env: &dyn Env) -> JoinPlan;
+
+struct Provisional {
+    vault: Vec<u8>,                          // the provisional vault document, scanned
+    notes: BTreeMap<FileId, LocalNote>,
+    deleted: Vec<(VaultPath, Option<u64>)>,  // deleted while provisional: path, genesis
+}
+struct LocalNote { state: Vec<u8>, first: String, text: String, file_hash: Hash }
+struct Shared { vault: Vec<u8>, notes: BTreeMap<FileId, Vec<u8>> }
+
+struct JoinPlan {
+    vault: Vec<u8>,                          // one update to the shared vault document
+    notes: Vec<(FileId, NotePlan)>,          // by shared id
+    copies: Vec<ConflictCopy>,               // R3 and attachment copies: source, path, ids
+    files: Vec<(VaultPath, FileId)>,         // local files to move, write or overwrite
+    aliases: Vec<(FileId, FileId)>,          // local id -> shared id
+    warning: Option<Warning>,                // one conflictCopy warning listing every copy
+}
+enum NotePlan {
+    KeepLocal,                               // R0: apply the shared state; lineage kept
+    TakeShared,                              // R1, or R2 with no hunk to take
+    TakeSharedWithEdit { update: Vec<u8> },  // R2: one update on the shared document
+    TakeSharedWithCopy,                      // R3: the local text is in `copies`
+}
+```
+
+The joiner applies a plan in this order, each step committed with a progress mark in the
+same private-state transaction (decision 16), so that a restart resumes after the last
+mark and never makes an edit twice:
+
+1. **Conflict copies.** For each, check first that the local file's hash still equals
+   `file_hash` (if not, plan that note again); skip it when a file with the same bytes
+   already sits at a conflict-copy path (an interrupted earlier run); otherwise write the
+   copy's file and its document. These are durable before any local file is overwritten.
+2. **The shared vault document**: its update, with the copies' entries, and the local
+   aliases.
+3. **Each note**: its `NotePlan`.
+4. **Local files**: moved, written and overwritten last.
+
 ### Matching
 
-1. Scan the local storage, so that the provisional state is current.
+1. Scan the local storage, so that the provisional state is current (before planning).
 2. Match each local file to the visible shared file at the same path (exact, then by key).
 3. Among the files still unmatched on both sides, match a local note to a shared note
    with the same non-null genesis when each is the only one with it on its side. This
-   finds a note renamed on one side before attaching (E32). The joiner then writes its
-   own `name` and `parent` onto the shared entry, as a rename.
+   finds a note renamed on one side before attaching (E32). For its `name` and `parent`
+   registers, one at a time:
+   - local `base` 0 (the joiner never changed it): adopt the shared value; the joiner's
+     file moves (E32a);
+   - local `base` above 0 and shared `base` 0 (only the joiner changed it): write the
+     joiner's value onto the shared register as a user rename (E32);
+   - both above 0: the shared value stays, and the joiner's file moves.
 4. Match folders by path. Local folders not found are created.
 5. Local files still unmatched are added as new shared entries with their own ids. Shared
    files not matched are written to local storage.
 6. A note the joiner deleted while provisional is matched to a shared note by the path it
-   had and its genesis. If that shared note's document holds nothing but its genesis, the
-   joiner trashes it in the shared vault (E33). If the shared note was edited, the delete
-   is dropped: an edit wins over a concurrent delete.
-7. For each matched note, apply the first rule that fits:
+   had and its genesis. If that shared note's document is at its genesis, the joiner
+   trashes it in the shared vault (E33). If the shared note was edited, the delete is
+   dropped: an edit wins over a concurrent delete.
+7. For each matched note, apply the first rule that fits. In these comparisons a null
+   genesis stands for the empty text.
 
 | Rule | When | What the joiner does | Lineage |
 |---|---|---|---|
-| R0 | Local and shared `genesis` equal and not null | Keep the local document; apply the shared state to it and upload the local items the shared one lacks. The histories merge as concurrent edits (E27, E28) | kept |
-| R1 | Local text equals shared text | Take the shared document. Nothing to diff (E29) | new |
-| R2 | The joiner's first text for the note equals the shared note's current text, compared as `genesis_id(shared text)` against the local genesis id (a null genesis stands for the empty text) | Take the shared document and diff the local text into it as one edit with origin `"sync"`. Its changes have the shared text as their base (E30) | new |
-| R3 | Otherwise | Take the shared document at the path, and create a new note `stem (conflict YYYY-MM-DD).md` holding the local text, with a `Warning` (`conflictCopy`) (E31) | new |
+| R0 | Local and shared `genesis` are equal and not null, and the local document is at its genesis | Keep the local document and apply the shared state to it. It holds nothing the shared one lacks, so it uploads nothing (E27) | kept |
+| R1 | Local text equals shared text | Take the shared document. Nothing to diff (E28a, E29) | new |
+| R2 | A common base is known, and `merge_text(base, shared text, local text)` does not conflict. The base is: the first text, when the genesis ids are equal; the shared text, when `genesis_id(shared text)` equals the local genesis (the shared note still holds the joiner's first text); the local text, when `genesis_id(local text)` equals the shared genesis (the joiner holds the shared note's first text, so its file is an ancestor of the shared note) | Take the shared document and apply the hunks taken as one update with origin `"sync"`, made on a scratch copy with a fresh client id. There may be none (E28, E28b, E28c, E30, E30a) | new |
+| R3 | Otherwise | Take the shared document at the path, and create a new note `stem (conflict YYYY-MM-DD).md` holding the local text (E28c, E31) | new |
+
+All conflict copies of one join are reported in one `Warning` (`conflictCopy`) that lists
+them.
 
 Attachments: equal `hash` takes the shared entry; otherwise the shared one stays and the
 local file becomes a conflict copy.
 
-Joining is resumable. Its progress is a private-state record, and every step is decided
-by paths, genesis ids and texts, so running it again from the start after a crash gives
-the same result.
+### Why R0 is limited to a local history at its genesis
+
+Merging histories is right only when the two histories share nothing but the genesis
+items. A folder synced by another tool breaks that: A and B import the same vault on
+Monday, Dropbox delivers Tuesday's edit to both folders, and each device diffs it in
+under its own client id. The two histories now hold the same text as two different
+items, and merging them doubles it (checked: `"Hello world\nTuesday\nTuesday\n"`, E28a).
+So R0 keeps the local history only when it holds nothing past the genesis. Every other
+case goes through texts: R1 takes the shared text when it is equal, and R2 merges by
+hunks, where the text both sides hold is common and kept once (E28b).
 
 ### Why the literal two-way diff is not enough
 
-The plan states the rule as "every other device diffs its local file in as an edit". Read
-literally, as a diff from the shared text to the local text, it loses the shared side's
-changes whenever both sides edited before attaching. A imports `Hello world\n` and makes
-it `Hello brave world\n`; B imports the same file and makes it `Hello world!\n`. B's
-two-way diff against the shared text removes `brave ` (checked: the result is
-`"Hello world!\n"`). R0 merges both (checked: `"Hello brave world!\n"`). The two-way diff
-is correct only when the shared text is the joiner's base, which is rule R2, and an empty
-diff, which is rule R1.
+The plan first stated the rule as "every other device diffs its local file in as an
+edit". Read literally, as a diff from the shared text to the local text, it loses the
+shared side's changes whenever both sides edited before attaching. A imports `Hello
+world\n` and makes it `Hello brave world\n`; B imports the same file and makes it `Hello
+world!\n`. B's two-way diff against the shared text removes `brave ` (checked: the result
+is `"Hello world!\n"`). R2 with the first text as base keeps both (checked: `"Hello brave
+world!\n"`). The two-way diff is correct only when the shared text is the joiner's first
+text, which is one case of R2.
 
 ### When a `FileId` is replaced
 
@@ -564,7 +801,7 @@ diff, which is rule R1.
 2. **At any later time, when two files created at one path are merged** (the view's merge
    rule): the same daily note created offline on two devices (E5), or the same
    attachment added on two. The loser's id may already be uploaded. Its tombstone
-   (`state: "merged"`, `into`) is the synced alias, so every device resolves it.
+   (`state ["merged", into]`) is the synced alias, so every device resolves it.
 
 Never otherwise. Each replacement sends `FileIdReplaced { old, new }` and a `Reset` to
 sessions of the old id. Every API call that takes a `FileId` resolves it first through the
@@ -575,39 +812,51 @@ finds a live or trashed entry (E17).
 
 | Case | Rule | Example |
 |---|---|---|
-| Delete, trash mode | `state: "trashed"`, `gone` set. Every device moves its local file into its own `.trash/` (Obsidian's folder; a clash there gets ` N`) | E6 |
-| Delete, permanent | `state: "deleted"`, `gone` set. Every device removes its local file | |
-| Delete outside the app | Written as `"trashed"`, so other devices keep a copy | E15 |
+| Delete, trash mode | `state ["trashed", gone]`. Every device moves its local file into its own `.trash/` (Obsidian's folder; a clash there gets ` N`) | E6 |
+| Delete, permanent | `state ["deleted", gone]`. Every device removes its local file | |
+| Delete outside the app | Written as `trashed`, so other devices keep a copy | E15 |
 | Rename and delete at once | The delete wins: `state` is not touched by a rename. The trashed entry keeps the new name, which a restore uses | E6 |
-| Edit and delete at once | The edit wins. A device whose note document has items past `gone` (some client is at a higher clock in its state vector than in `gone`) writes `state: "live"` with a `Warning` (`resurrected`). Any device may do it; the value is the same | E7 |
+| Edit and delete at once | The edit wins. A device whose note document has items past `gone` (some client at a higher clock in its state vector than in `gone`) writes `state ["live"]` with a `Warning` (`resurrected`). Any device may do it; the value is the same | E7 |
+| A rename's link rewrite and a delete at once | The delete stands. Items listed in an `rw` range for this note (`[client, from, to]`) are not counted as past `gone` | E7a |
+| Other automatic edits and a delete at once | L3 fixes, the application of a twin merge and a join's edit do bring the note back: the last two carry user text, and L3 fixes are rare | |
+| An edit that only deletes text, at the same time as the delete | Deleting text adds no item and does not move the state vector (checked), so the note stays deleted | |
 | Attachment changed and deleted at once | The change wins: a `hash` different from `gone` brings it back | |
 | A device receives a delete while its file has an outside change not yet merged | It merges the change first. That change is past `gone`, so the note comes back | |
-| Restore from trash | `state: "live"`; the file moves back; clash rules apply | |
+| Restore from trash | `state ["live"]`; the file moves back; clash rules apply | |
 | Folder delete and a new file in it at once | The new file stays; the folder shows again (view step 3) | E12 |
+
+`gone` is written only from the note document as the deleting device holds it in full:
+everything in its private state and everything applied in memory. A device that does not
+hold the note's document yet (the first download of an attached vault is still running)
+downloads it first; offline, the delete is refused with a retryable error (`busy`,
+`syncPending`) (E6a). A `gone` taken from a partial document would make every edit the
+device had not loaded look concurrent and bring the note back.
 
 Before removing or trashing a file because of a remote delete, a device checks that the
 file's SHA-256 still matches its disk record.
 
 In v1 tombstones are never removed from the vault document, and a device keeps the note
 document of a trashed note so that it can be restored. A device may drop the document of
-a permanently deleted note; if the note comes back, it downloads the document again,
-so P4-02 keeps the history of tombstoned notes. Purging tombstones needs every device to
-have seen them, which P4-02 can tell (open questions).
+a permanently deleted note; if the note comes back, it downloads the document again, so
+P4-02 keeps the history of tombstoned notes. Tombstones are purged only when P4-02 can
+tell that every device has seen the delete; until then they and their documents grow.
 
 ## Attachments
 
 Every file whose extension is not `md` (compared without case) is an attachment.
 
-1. An attachment has a file entry with `kind: "attachment"`, `hash`, `hbase` and `size`,
-   and no Yjs document. Renames, moves, deletes, folders and clashes follow the same rules
-   as notes.
-2. A change to its content, inside or outside the app, writes `hash` (SHA-256, streamed
-   for large files), `hbase` (the hash it replaced) and `size`.
-3. Concurrent changes: `hash` settles on one writer. The device whose write lost knows it
-   from its own journal (`hash` differs from the one it wrote, and the winner's `hbase`
-   is not its hash, so the winner had not seen its version). It writes its bytes as a new
-   attachment `stem (conflict YYYY-MM-DD).ext`. Only it holds those bytes for certain, so
-   only it does this (E34).
+1. An attachment has a file entry with `kind: "attachment"` and a `blob` register, and no
+   Yjs document. Renames, moves, deletes, folders and clashes follow the same rules as
+   notes.
+2. A change to its content, inside or outside the app, writes `blob [hash, size, seen]`:
+   SHA-256 (streamed for large files), the size, and `seen`: the hash it replaced
+   followed by that value's own `seen`, at most 8 hashes.
+3. Concurrent changes: the register settles on one writer. A device whose write lost
+   knows it when the register holds another hash and its own hash is not in the winner's
+   `seen` (the winner had not seen its version). It writes its bytes as a new attachment
+   `stem (conflict YYYY-MM-DD).ext`. Only it holds those bytes for certain, so only it
+   does this (E34). A winner that wrote more than 8 times after seeing the loser's version
+   causes one needless conflict copy, never a lost version.
 4. Two attachments added at one path with the same hash are merged (E35).
 5. How the bytes travel is P4-09's. P4-02 must not use the plain SHA-256 to address blobs
    on the server, where it would let the server confirm a guessed file.
@@ -620,37 +869,47 @@ text edit from being made by two devices:
 
 1. **L1.** Links are rewritten only by the device where the user renamed or moved the
    file or folder, at that moment, as edits with origin `"local"`: one transaction per
-   rewritten note. The vault-document write records them in `rw`: for each rewritten note,
-   the core's client id in that note's document and the clock it reached. The device also
-   keeps a private journal: for each rewritten span, the ids of the characters it inserted.
+   rewritten note. Only the path segment that changed is rewritten (`Foo` in `[[Foo]]` or
+   `[[Work/Foo|alias]]`; `Work` for a folder rename), and it is replaced whole with
+   `remove_range` and `insert`, never diffed character by character. Notes that are
+   trashed or deleted are skipped. The register written by the rename records the
+   rewrites in `rw`: for each rewritten note, the core's client id in that note's
+   document and the clock range the rewrite used. The device also keeps a private
+   journal: the path its rename produced, and for each rewritten span, the ids of the
+   characters it inserted. L1 needs the renaming device to hold every live note's
+   document, which P4-02 guarantees for an attached vault; until the first download is
+   complete, a rename with link updates is refused like a delete (`syncPending`).
 2. **L2.** A device never rewrites links because of a rename it received. If it did, two
    devices would insert the same new name and the link would read `[[BarBar]]`.
-3. **L3.** When a device's rename does not stick, the device fixes the spans in its own
-   journal, and only those:
-   - **Lost to a concurrent rename**: the field it wrote now holds another value, and the
-     entry's `base` is lower than its own `rev` (the winner did not see its write). It
-     waits until each note listed in the winner's `rw` has reached the clock given there,
-     so that it can see the winner's rewrites. Then, in each of its spans: if the span also
-     holds the winner's new name, it deletes its own inserted characters; if not, it
-     replaces its own characters with the winner's name (E37).
-   - **Renamed by a repair** (`by: "repair"`, a clash suffix): repairs never rewrite links,
-     so it replaces its own characters with the repaired name (E38).
-   - **Renamed later by a user who saw its rename** (`by: "user"`, `base` not lower than
-     its `rev`): nothing. That device rewrote the links it knew.
+3. **L3.** When the path the view gives the entry differs from the path in the journal,
+   the device looks at its own spans, and only those whose inserted characters all still
+   stand:
+   - **Lost to a concurrent rename** (the register holds another `by: "user"` value whose
+     `base` is lower than its own `rev`: the winner had not seen its rename): it waits
+     until each note listed in the winner's `rw` has reached the end of the range given
+     there, so that it can see the winner's rewrites. Then, in each span: if the span
+     also holds the winner's segment, it deletes its own characters; if not, it replaces
+     them with the winner's segment (E37).
+   - **Renamed by a repair** (`by: "repair"`, a clash suffix): repairs never rewrite
+     links, so it replaces its own characters with the repaired segment (E38).
+   - **Renamed later by a user who saw its rename**, or moved under a renamed folder:
+     nothing. That device rewrote its own segment in every note.
    - A span whose text is no longer exactly its own inserted characters (the user edited
      the link) is left alone.
 4. **L4.** A link written to the old name on another device while the rename happened is
    not rewritten by anyone. It shows as unresolved, as it would in Obsidian, and the index
-   (P1-04a) reports it (E39).
+   (P1-04a) reports it (E39). There is no redirect from old names in v1.
 
 The journal is kept for 90 days after the rename reached the server (P4-02 can say when).
 Three or more concurrent renames of one note, each rewriting the same link, are fixed only
 on a best-effort basis: the link can end with two names or none, and the index reports it
-as unresolved.
+as unresolved. The review accepted this; link rewrites are not held until the rename has
+reached the server.
 
 A rename with link rewrites touches several documents, which no single Yjs transaction
-covers. P1-08a writes the plan of the rename to private state before the first write and
-finishes it after a crash.
+covers. P1-08a writes the plan of the rename to private state before the first write, and
+commits each note's rewrite with its progress mark (decision 16), so that a restart
+finishes the plan without rewriting a note twice.
 
 Obsidian running on the same folder (desktop) rewrites links for renames made in
 Obsidian. The core sees those as outside changes: a move matched by identity, and edits to
@@ -659,13 +918,16 @@ the linking notes. Nothing is rewritten twice.
 ## Undo (P1-05a)
 
 1. Undo lives in the editor: a `yjs` `Y.UndoManager` on the editor's `Y.Text`, driven by
-   `yUndoManagerKeymap` from `y-codemirror.next`, given priority over CodeMirror's own
-   history (as in P0-S4). It tracks the editor's own transactions (the binding's
+   `yUndoManagerKeymap` from `y-codemirror.next`. P1-05a leaves CodeMirror's `history()`
+   extension out, so that only one undo stack exists (P0-S4 kept it under a keymap of
+   higher precedence). It tracks the editor's own transactions (the binding's
    `YSyncConfig` origin).
 2. `Y.UndoManager` tracks transactions with a `null` origin by default
-   (`trackedOrigins = new Set([null])` in `yjs` 13.6). The editor must apply every update
-   from the core with its own non-null origin, `Y.applyUpdate(doc, update, CORE)`. An
-   update applied with no origin would become undoable by this editor.
+   (`trackedOrigins = new Set([null])` in `yjs` 13.6). The editor applies every update from
+   the core with its own origin, a unique object never added to `trackedOrigins`:
+   `const CORE = Symbol('robsidian-core')`, `Y.applyUpdate(doc, update, CORE)`. Checked
+   with `yjs` 13.6.33: when another tab's text arrives with `CORE`, undo removes only the
+   editor's own text; when it arrives with `null`, undo removes the other tab's text too.
 3. Everything the core sends is therefore off the stack: other tabs, outside changes,
    sync, repairs, link rewrites, accepted agent edits. Undo removes only text this editor
    inserted and puts back only text this editor deleted (E40). Undoing a delete inserts new
@@ -685,10 +947,10 @@ the linking notes. Nothing is rewritten twice.
 | Data | Where | Synced | Source of truth for |
 |---|---|---|---|
 | `.md` files and attachments | The vault folder (`VaultConfig.files`): a real folder natively, OPFS SQLite rows on the web (P0-S1) | as note documents and blobs | What a note says and what Obsidian sees |
-| Vault document: base update plus a tail of updates | Private state (`VaultConfig.state`), keyed by `VaultId`, outside the vault folder | yes | Ids, names, folders, tombstones |
-| Per note: lineage, base update, tail of updates, dirty flag | Private state | the updates are | History and merging |
+| Vault document: a base update plus a tail of updates | Private state (`VaultConfig.state`), keyed by `VaultId`, outside the vault folder | yes | Ids, names, folders, tombstones |
+| Per note: lineage, base, tail, candidate (while a write is pending), first text (provisional vaults) | Private state | the updates are | History and merging |
 | Per file: local path, disk record (stat, version token, identity, SHA-256, envelope) | Private state | no | What this device last read or wrote |
-| Local aliases, the link-rewrite journal, pending multi-document operations, join progress | Private state | no | |
+| Local aliases, the link-rewrite journal, pending multi-document operations, join progress, the op log | Private state | no | |
 | Loaded documents, sessions, the view | Memory | no | |
 
 Nothing is written into the vault folder but the user's files: no `.robsidian/`, no id in
@@ -703,209 +965,264 @@ are in OPFS too, so clearing site data loses both, and the export (P1-15b) is th
 
 1. Each committed transaction on a document appends its update, as an
    `observe_update_v1` callback receives it, to the document's tail, batched as P1-15a
-   decides (P0-S1 measured 2.4 ms per commit).
+   decides (P0-S1 measured 2.4 ms per commit). Edits the core derives from texts are
+   committed with their records instead (decision 16).
 2. The file is written after the debounce, as in [Writing the file](#writing-the-file).
-3. On open, each note is checked against its disk record: same stat and not dirty,
-   nothing to do; same stat and dirty, write the file; different stat, merge as an outside
-   change. The document is the base plus the tail, applied in order (E26).
+3. On open, the op-log recovery runs first (storage.md). Then each note is checked
+   against its disk record: same stat and not dirty, nothing to do; same stat and dirty,
+   write the file; different stat, merge as an outside change. The document is the base
+   plus the tail, applied in order (E26).
 
 ### Compaction and garbage collection
 
-1. A document's tail is folded into its base at each file write, and when the tail passes
-   500 updates or 1 MiB, by encoding the whole state again.
-2. Yjs GC is on: deleted text is dropped at commit. What stays per deleted run is an id
+1. The stored document is its base plus its tail. The base moves only when a file write
+   or a merge is recorded; it is then encoded again from the document, with GC applied.
+   There is no other compaction base.
+2. When the tail passes 500 updates or 1 MiB, it is replaced by one update made with
+   `merge_updates_v1`. The updates a pending candidate covers are merged on their own, so
+   that its count stays right. The base is left alone, because it must stay the state the
+   file was last merged against.
+3. Yjs GC is on: deleted text is dropped at commit. What stays per deleted run is an id
    and a length.
-3. A synced document is never started again from its current text to make it smaller.
+4. A synced document is never started again from its current text to make it smaller.
    Devices that are behind hold items that point at the old ids, and a fresh start would
    double their text. P4-02 snapshots are merged updates (`merge_updates_v1`) of the same
    history.
-4. GC is a local setting: a replica with GC off merges with replicas with GC on, but does
+5. GC is a local setting: a replica with GC off merges with replicas with GC on, but does
    not get text deleted before it saw it. Note history (P5-07a) can therefore choose
    `skip_gc: true` on one device, or keep text versions, without changing this note.
-5. Each client id ever used stays in the document's state vector, about 10 bytes each. A
-   new client per load per device, plus one per editor session, adds up over years of
-   daily edits. P1-16b measures it; the open questions list a fix.
+6. Each client id that ever wrote stays in the document's state vector, about 10 bytes
+   each. A new client per load per device, plus one per editor session that types, adds
+   up over years of daily edits. P1-16b measures it (open questions).
 
 ## Worked examples
 
-Names used below: devices A and B. In the vault document, A's session client is 101
-and B's is 202, so where both write one field at once, B's value wins. In note documents,
-A's client is 11 and B's is 22, and where both insert at one place, A's text comes first.
-`f:x` is a `FileId`, `d:x` a `FolderId`, `g(t)` the genesis id of `t`. Unless a case says
-otherwise, A and B start with the same synced state, work offline, and then exchange all
-updates. The results marked "checked" were run against `yrs` 0.28.2 and `similar` 3.2.1 in
-a throwaway program.
+Names used below: devices A and B. In the vault document, A's session client is 101 and
+B's is 202. In note documents, A's client is 11 and B's is 22, and where both insert at one
+place from the same state, A's text comes first. For two writes of one register made from
+the same state, the higher client wins, so B's value wins; in general the rules and the
+tests read the register instead of predicting the winner. `f:x` is a `FileId`, `d:x` a
+`FolderId`, `g(t)` the genesis id of `t`. A register is written `name ["Bar.md", 5, 4,
+user]` for `[value, rev, base, by]`. Unless a case says otherwise, A and B start with the
+same synced state, work offline, and then exchange all updates. The results marked
+"checked" were run against `yrs` 0.28.2 and `similar` 3.2.1 in a throwaway program, and
+the `yjs` ones against `yjs` 13.6.33.
+
+Each example names, in brackets, the row whose tests cover it. Examples marked [P1-02b]
+are the cases the note assigns to P1-02b; the others need a later row.
 
 ### Path map
 
-**E1. Create a note in a new folder.**
+**E1. Create a note in a new folder.** [P1-02b]
 Before: an empty vault on A, highest `rev` 0.
 Operation: `create_note("Inbox/Idea.md", "# Idea\n")`.
-After: one vault transaction inserts `d:in {name "Inbox", parent "", state live, rev 1,
-base 0, by user}` and `f:id {kind note, name "Idea.md", parent d:in, state live, genesis
-g("# Idea\n"), rev 1, base 0, by user}`. The note document applies `genesis("# Idea\n")`:
-one item, client `g("# Idea\n")`, clocks 0 to 6. The file `Inbox/Idea.md` holds the 7
-bytes `# Idea\n`. Events: a folder-created event, `EntryCreated` with origin `Local`.
+After: one vault transaction inserts `d:in {name ["Inbox", 1, 0, user], parent ["", 1, 0,
+user], state ["live"]}` and `f:id {kind note, name ["Idea.md", 1, 0, user], parent
+[d:in, 1, 0, user], state ["live"], genesis g("# Idea\n")}`. The note document applies
+`genesis("# Idea\n")`: one item, client `g("# Idea\n")`, clocks 0 to 6. The file
+`Inbox/Idea.md` holds the 7 bytes `# Idea\n`. Events: a folder-created event,
+`EntryCreated` with origin `Local`.
 
-**E2. Concurrent renames of one note.**
-Before: `f:n {name "Foo.md", rev 4}`.
-Operations: A renames it to `Bar.md` (`rev 5, base 4`); B renames it to `Baz.md` (`rev 5,
-base 4`).
-After: `name` is `Baz.md` on both (202 > 101; checked). A moves its file from `Bar.md`
-to `Baz.md` and sends `EntryRenamed {from "Bar.md", to "Baz.md", origin Sync}`.
+**E2. Concurrent renames of one note.** [P1-02b]
+Before: `f:n {name ["Foo.md", 4, 0, user]}`.
+Operations: A renames it to `Bar.md` (`name ["Bar.md", 5, 4, user]`); B renames it to
+`Baz.md` (`name ["Baz.md", 5, 4, user]`).
+After: the register holds `["Baz.md", 5, 4, user]` on both (checked). A moves its file
+from `Bar.md` to `Baz.md` and sends `EntryRenamed {from "Bar.md", to "Baz.md", origin
+Sync}`.
 
-**E3. Rename and move of one note at once.**
-Before: `f:n {name "Foo.md", parent ""}`, folder `d:ar "Archive"`.
+**E3. Rename and move of one note at once.** [P1-02b]
+Before: `f:n {name ["Foo.md", 4, 0, user], parent ["", 4, 0, user]}`, folder `d:ar
+"Archive"`.
 Operations: A renames it to `Qux.md`; B moves it to `d:ar`.
-After: `{name "Qux.md", parent d:ar}`: the file is `Archive/Qux.md` on both. The two
-writes are different keys, so both stick (checked).
+After: `name ["Qux.md", 6, 5, user]` (A's) and `parent [d:ar, 6, 4, user]` (B's), each with
+its own metadata: the file is `Archive/Qux.md` on both. The two writes are different
+registers, so both stick (checked).
 
-**E4. Two notes take one path.**
-Before: `f:a {name "Plan.md", rev 3, base 0}`, highest `rev` 8 on B, 6 on A.
-Operations: A creates `Roadmap.md` (`f:r {rev 7, base 0, genesis g("# Roadmap\n")}`). B
-renames `f:a` to `Roadmap.md` (`rev 9, base 3`).
-After: both are visible at `Roadmap.md`. The keeper is the smaller `(rev, id)`: `f:r`.
-`f:a` is not eligible for a merge (`base` 3, and another genesis), so a repair writes
-`f:a {name "Roadmap 1.md", rev 10, base 9, by repair}`. Files: `Roadmap.md` (A's new note)
-and `Roadmap 1.md` (the old Plan). Both devices compute the same repair; the second write
-is equal and changes nothing visible. Each device sends `EntryRenamed` for `f:a` and a
+**E4. Two notes take one path.** [P1-02b]
+Before: `f:a {name ["Plan.md", 3, 0, user]}`, highest `rev` 8 on B, 6 on A.
+Operations: A creates `Roadmap.md` (`f:r`, `rev` 7, `genesis g("# Roadmap\n")`). B
+renames `f:a` to `Roadmap.md` (`name ["Roadmap.md", 9, 3, user]`).
+After: both are visible at `Roadmap.md`. The keeper is the smaller `(rev, id)`: `f:r`
+(7). `f:a` is not eligible for a merge (its `name` base is 3, and another genesis), so a
+repair writes `f:a name ["Roadmap 1.md", 10, 9, repair]`. Files: `Roadmap.md` (A's new
+note) and `Roadmap 1.md` (the old Plan). Both devices compute the same repair; the second
+write is equal and changes nothing. Each device sends `EntryRenamed` for `f:a` and a
 `Warning` (`collisionRenamed`).
 
-**E5. The same daily note created on two devices.**
+**E5. The same daily note created on two devices.** [P1-02b]
 Before: the folder `Daily` exists; the daily template fills to
 `T = "# 2026-12-02\n\n## Log\n\n## Tasks\n"`.
-Operations: A and B each create `Daily/2026-12-02.md` from `T` (`f:da` on A, `f:db` on B,
-both `genesis g(T)`, `base 0`). A types `- call Ana\n` after `## Log\n`. B appends
-`- [ ] buy milk\n`.
-After: the two clash. Same non-null genesis and both `base 0`: merged. Keeper `f:da`
-(smaller `(rev, id)`, assumed). A device holding both documents applies `f:db`'s state to
-`f:da`'s document: the text is `"# 2026-12-02\n\n## Log\n- call Ana\n\n## Tasks\n- [ ] buy milk\n"`
-(checked; applying it twice gives the same). `f:db {state merged, into f:da}`. B sends
-`FileIdReplaced {old f:db, new f:da}`, and B's editor on `f:db` gets `Reset` with the
-keeper's lineage. One file on each device. Without the shared genesis the merged text
+Operations: A creates `Daily/2026-12-02.md` from `T` as `f:da` with `rev` 4; B creates it
+as `f:db` with `rev` 6. Both have `genesis g(T)` and `base` 0 in both registers. A types
+`- call Ana\n` after `## Log\n`. B appends `- [ ] buy milk\n`.
+After: the two clash. Same non-null genesis and all bases 0: merged. Keeper `f:da` (`rev`
+4 is smaller than 6). A device holding both documents applies `f:db`'s state to `f:da`'s
+document: the text is `"# 2026-12-02\n\n## Log\n- call Ana\n\n## Tasks\n- [ ] buy
+milk\n"` (checked; applying it twice gives the same). `f:db state ["merged", f:da]`. B
+sends `FileIdReplaced {old f:db, new f:da}`, and B's editor on `f:db` gets `Reset` with
+the keeper's lineage. One file on each device. Without the shared genesis the merged text
 would hold `T` twice.
+While B has A's vault update but not yet `f:da`'s document, the view gives the path to
+`f:da` and `f:db` has none; B's own file at the path stays as it is, B's edits still go to
+`f:db`'s document, and the merge carries them over when `f:da`'s document arrives. A, in
+the same position, does not write `f:db`'s file. Neither renames anything to
+`2026-12-02 1.md` while it waits.
 
-**E6. Rename and delete at once.**
-Before: `f:x {name "Old.md", state live}`, text `Draft\n`.
-Operations: A renames it to `New.md`. B deletes it in trash mode: `{state trashed, gone
-<B's state vector of f:x>}`, and moves its file to `.trash/Old.md`.
-After: `{name "New.md", state trashed}`. A has no edits past `gone`, so the delete stands:
-A moves `New.md` to `.trash/New.md` and sends `EntryDeleted {origin Sync}`. A restore on
-either device brings it back as `New.md`.
+**E6. Rename and delete at once.** [P1-02b]
+Before: `f:x {name ["Old.md", 2, 0, user], state ["live"]}`, text `Draft\n`.
+Operations: A renames it to `New.md`. B deletes it in trash mode: `state ["trashed",
+<B's state vector of f:x>]`, and moves its file to `.trash/Old.md`.
+After: `name ["New.md", 3, 2, user]`, `state ["trashed", ...]`. A has no edits past
+`gone`, so the delete stands: A moves `New.md` to `.trash/New.md` and sends `EntryDeleted
+{origin Sync}`. A restore on either device brings it back as `New.md`.
 
-**E7. Edit and delete at once.**
-Before: `f:x {name "Draft.md"}` with text `Draft\n`; its state vector is
+**E6a. A delete before the note's document has arrived.** [P4-12]
+Before: B attached to a synced vault a minute ago; the first download is still running
+and `f:x`'s document has not arrived.
+Operation: the user deletes `x.md` on B.
+After: online, B downloads `f:x`'s document first and writes `gone` from it. Offline,
+`delete_file` fails with `busy`/`syncPending`, and the UI says the note is still
+arriving.
+
+**E7. Edit and delete at once.** [P1-02b]
+Before: `f:x {name ["Draft.md", ...]}` with text `Draft\n`; its state vector is
 `{g("Draft\n"): 6}`.
-Operations: B deletes it (`gone {g: 6}`). A appends `more\n` (client 11, clocks 0 to 4).
-After: A's document has client 11 at clock 5, past `gone` (checked). A writes `{state
-live, by repair}` and sends a `Warning` (`resurrected`). B receives A's text update and
-the new state, and writes `Draft.md` back with `Draft\nmore\n` from its kept document. If B
-had already dropped the document, it downloads it again.
+Operations: B deletes it (`state ["trashed", {g: 6}]`). A appends `more\n` (client 11,
+clocks 0 to 4).
+After: A's document has client 11 at clock 5, past `gone` (checked). A writes `state
+["live"]` and sends a `Warning` (`resurrected`). B receives A's text update and the new
+state, and writes `Draft.md` back with `Draft\nmore\n` from its kept document. If B had
+already dropped the document, it downloads it again.
 
-**E8. Folder rename while a note is created in it.**
-Before: `d:w {name "Work"}`, `f:a {name "a.md", parent d:w}`.
-Operations: A renames the folder to `Job`: one write, `d:w {name "Job"}`. B creates
-`Work/meeting.md`, which resolves `Work` to `d:w`: `f:m {parent d:w}`.
+**E7a. A link rewrite and a delete at once.** [P1-08a]
+Before: note `f:x` holds `See [[Foo]].\n` (state vector `{g: 13}`); `f:n {name ["Foo.md",
+4, 0, user]}`.
+Operations: A renames `f:n` to `Bar.md` and rewrites `f:x` with client 11, clocks 0 to 2
+(`name ["Bar.md", 5, 4, user, {f:x: [11, 0, 3]}]`). B deletes `f:x` (`gone {g: 13}`).
+After: `f:x`'s state vector has client 11 at clock 3, past `gone`, but clocks 0 to 2 of
+client 11 are listed in the rename's `rw`, so nothing counts: `f:x` stays trashed. Had A
+typed in `f:x` as well, it would come back.
+
+**E8. Folder rename while a note is created in it.** [P1-02b]
+Before: `d:w {name ["Work", ...]}`, `f:a {name ["a.md", ...], parent [d:w, ...]}`.
+Operations: A renames the folder to `Job`: one write, `d:w name ["Job", ...]`. B creates
+`Work/meeting.md`, which resolves `Work` to `d:w`: `f:m parent [d:w, ...]`.
 After: `Job/a.md` and `Job/meeting.md` on both. With path strings, `meeting.md` would have
 stayed in a new `Work/` folder.
 
-**E9. Folder rename while a note in it is renamed.**
+**E9. Folder rename while a note in it is renamed.** [P1-02b]
 Before: as in E8.
 Operations: A renames the folder to `Job`; B renames `Work/a.md` to `Work/b.md`.
 After: `Job/b.md`. The writes are on two entries.
 
-**E10. Folder moves that form a cycle.**
-Before: `d:x {name "X", parent ""}`, `d:y {name "Y", parent ""}`.
-Operations: A moves `Y` into `X`: `d:y {parent d:x, rev 10}`. B moves `X` into `Y`:
-`d:x {parent d:y, rev 11}`.
-After: the parents form a loop. The member with the greatest `(rev, id)` is `d:x`, so a
-repair writes `d:x {parent "", rev 12, base 11, by repair}`. Both devices have `X/Y/`. B,
-which had `Y/X/`, moves `X` to the root and then `Y` into it.
+**E10. Folder moves that form a cycle.** [P1-02b]
+Before: `d:x {name ["X", ...], parent ["", 2, 0, user]}`, `d:y {name ["Y", ...], parent
+["", 3, 0, user]}`.
+Operations: A moves `Y` into `X`: `d:y parent [d:x, 10, 3, user]`. B moves `X` into `Y`:
+`d:x parent [d:y, 11, 2, user]`.
+After: the parents form a loop. The member with the greatest `(rev, id)` is `d:x` (11),
+so a repair writes `d:x parent ["", 12, 11, repair]`. Both devices have `X/Y/`. B, which
+had `Y/X/`, moves `X` to the root and then `Y` into it.
 
-**E11. The same folder created on two devices.**
+**E11. The same folder created on two devices.** [P1-02b]
 Before: no `Projects` folder.
-Operations: A creates `Projects/a.md` (`d:pa`, `rev 5`); B creates `Projects/b.md`
-(`d:pb`, `rev 6`).
-After: two visible folders named `Projects` clash. Folders always merge: `d:pb {state
-merged, into d:pa}`. `f:b` keeps `parent d:pb` and shows under `d:pa`: `Projects/a.md`
-and `Projects/b.md` on both. A later move of `f:b` by B is not undone, because no repair
+Operations: A creates `Projects/a.md` (`d:pa`, `rev` 5); B creates `Projects/b.md`
+(`d:pb`, `rev` 6).
+After: two visible folders named `Projects` clash. Folders always merge: `d:pb state
+["merged", d:pa]`. `f:b` keeps `parent d:pb` and shows under `d:pa`: `Projects/a.md` and
+`Projects/b.md` on both. A later move of `f:b` by B is not undone, because no repair
 rewrote it.
 
-**E12. Folder delete while a note is created in it.**
+**E12. Folder delete while a note is created in it.** [P1-02b]
 Before: `d:w "Work"` with `f:a`.
-Operations: A deletes the folder: `d:w {state deleted}`, `f:a {state trashed}`. B creates
-`Work/new.md` (`f:n {parent d:w}`).
+Operations: A deletes the folder: `d:w state ["deleted"]`, `f:a state ["trashed", ...]`.
+B creates `Work/new.md` (`f:n parent [d:w, ...]`).
 After: `d:w` is deleted but has a live child, so it shows. Both devices have
 `Work/new.md`; `a.md` is in each trash. A sends a folder-created event with origin
 `Sync`.
 
-**E13. Names that differ only in case.**
+**E13. Names that differ only in case.** [P1-02b, with a memory storage that ignores case]
 Before: on Linux (case-sensitive storage), a vault with `Foo.md` and `foo.md`.
 Operations: (a) Linux imports it. (b) Later a Mac attaches to the synced vault.
-After (a): both are imported unchanged: `f:1 {name "Foo.md", rev 1}`, `f:2 {name "foo.md",
-rev 1}`. Linux storage can hold both, so no repair.
+After (a): both are imported unchanged: `f:1 {name ["Foo.md", 1, 0, user]}`, `f:2 {name
+["foo.md", 1, 0, user]}`. Linux storage can hold both, so no repair.
 After (b): the Mac's storage ignores case, so the two clash there. Keeper `f:1` (smaller
-id at equal `rev`); the Mac writes `f:2 {name "foo 1.md", by repair}`. Linux renames its
-file to match.
+id at equal `rev`); the Mac writes `f:2 name ["foo 1.md", 2, 1, repair]`, the first name
+free by key. Linux renames its file to match.
 
-**E14. Case-only rename outside the app.**
-Before: on a Mac, `f:x {name "foo.md"}`.
+**E14. Case-only rename outside the app.** [P2-04]
+Before: on a Mac, `f:x {name ["foo.md", ...]}`.
 Operation: the user renames it to `Foo.md` in Finder.
 After: the watch event (or a scan) shows `Foo.md` with the same key and the same file
-identity as `f:x`: `f:x {name "Foo.md", by user}`, `EntryRenamed {origin Disk}`. Not a
+identity as `f:x`: `f:x name ["Foo.md", ..., user]`, `EntryRenamed {origin Disk}`. Not a
 delete and a create.
 
-**E15. A move outside the app.**
-Before: on A, `f:a {name "a.md", parent ""}`; the app is closed.
+**E15. A move outside the app.** [P2-04]
+Before: on A, `f:a {name ["a.md", ...], parent ["", ...]}`; the app is closed.
 Operation: the user moves `a.md` into `Archive/` in a file manager.
 After: the scan on open finds `a.md` gone and `Archive/a.md` new, with the same file
 identity (or, without identity, the same SHA-256 and no other file with it). It writes a
-folder entry `d:ar "Archive"` if there is none and `f:a {parent d:ar}`. If two identical
-files moved and there is no identity, they are a delete (as `"trashed"`) plus a create
-with new ids.
+folder entry `d:ar "Archive"` if there is none and `f:a parent [d:ar, ...]`. If two
+identical files moved and there is no identity, they are a delete (as `trashed`) plus a
+create with new ids.
 
-**E16. Mass disappearance.**
+**E16. Mass disappearance.** [P2-04]
 Before: a 5,000-note vault on an external drive.
 Operation: the drive is unmounted while the app runs; a rescan finds 0 files.
 After: more than 50 files and more than 20% would be deleted, so nothing is written. A
 `Warning` (`massDeleteHeld`) is sent and the UI asks. Without the guard, every synced
 device would trash the vault.
 
-**E17. An old id after a merge.**
+**E17. An old id after a merge.** [P1-02b]
 Before: after E5, on B, the editor still holds `f:db`.
 Operation: `read_text(f:db)`.
-After: `f:db` is `{state merged, into f:da}`, so the call reads `f:da` and returns the
+After: `f:db` is `state ["merged", f:da]`, so the call reads `f:da` and returns the
 merged text. On a device that attached in bulk, the local alias table answers the same
 way for its old ids.
 
 ### Outside changes
 
-**E18. An outside change with nothing pending.**
+**E18. An outside change with nothing pending.** [P1-02b]
 Before: the file and the base are `Tea 🍵 time\n`; the document is not dirty.
 Operation: another editor saves `Tea 🍵🍪 time\nok\n`.
-After: the diff gives `insert(6, "🍪")` and `insert(14, "ok\n")` in UTF-16 units (checked;
-`🍵` counts 2). In UTF-8 bytes the positions would be 8 and 16. One transaction with origin
-`"disk"`; `NoteChanged {origin Disk}`; a new base.
+After: step 5. The diff gives `insert(6, "🍪")` and `insert(13, "\nok")` in UTF-16 units
+(checked; `🍵` counts 2, and the common suffix `\n` stays in place). In UTF-8 bytes the
+positions would be 8 and 17. One transaction with origin `"disk"`; `NoteChanged {origin
+Disk}`; a new base.
 
-**E19. An outside change while in-app edits are not yet written.**
-Before: the base text is `Hello world\nSecond line\n`. The editor has inserted `dear ` at 6,
-so the document is `Hello dear world\nSecond line\n`, dirty, not yet written.
+**E19. An outside change while in-app edits are not yet written.** [P1-02b]
+Before: the base text is `Hello world\nSecond line\n`. The editor has inserted `dear ` at 6
+(client 11), so the document is `Hello dear world\nSecond line\n`, dirty.
 Operation: another editor saves `Hello World!\nSecond line\n`.
-After: on a scratch copy of the base, the diff gives `remove_range(6, 1)`,
-`insert(6, "W")`, `insert(11, "!")`. Applied to the document as an update, the text is
-`Hello dear World!\nSecond line\n` (checked). The core then writes that to the file. A
-two-way diff from the document's text would have given `Hello World!\nSecond line\n` and
-lost `dear ` (checked).
+After: step 6. The merge by hunks conflicts: the document's `dear w` and the file's `W`
+stand at one place and both changed (checked). The scratch merge (scratch client 23)
+diffs the base to the file: `remove_range(6, 1)`, `insert(6, "W")`, `insert(11, "!")`
+(checked). Applied to the document, the text is `Hello dear World!\nSecond line\n`
+(checked). The core writes that to the file at once. A two-way diff from the document's
+text would have given `Hello World!\nSecond line\n` and lost `dear ` (checked).
 
-**E20. An outside change and an in-app edit at one place.**
-Before: the base text is `Hello\n`. The editor has inserted ` there` at 5 (client 44 in
-the check), not yet written.
-Operation: another editor saves `Hello!\n` (the scratch client was 55).
-After: both insertions follow `o`. The lower client comes first: `Hello there!\n`
-(checked). With other client ids the order could be `Hello! there\n`; either way, both
+**E19a. A crash between a merge's update and its record.** [P1-02b, with `crash_after`]
+Before: as in E19.
+Operation: suppose the scratch merge's update were stored in the tail and the process died
+before the new base and disk record were stored, which step 7 rules out.
+After: on the next open the file still differs from the old disk record and the base is
+still `Hello world\nSecond line\n`. Step 6 runs again; the merge by hunks conflicts
+again (checked), and a second scratch merge with a fresh client inserts `W` and `!` a
+second time: `Hello dear WWorld!!\nSecond line\n` (checked). With step 7, the update,
+the base and the disk record are one transaction: after a crash either none of the merge
+is stored, and it runs once on the next open, or all of it is, and step 1 or 3 stops it.
+
+**E20. An outside change and an in-app edit at one place.** [P1-02b]
+Before: the base text is `Hello\n`. The editor has inserted ` there` at 5 (client 11), not
+yet written.
+Operation: another editor saves `Hello!\n`.
+After: the merge by hunks conflicts (` there` against `!`, checked), so the scratch merge
+runs with scratch client 23. Both insertions follow `o`; the result is `Hello there!\n`
+(checked). With scratch client 7 it would be `Hello! there\n` (checked). Either way, both
 texts are there once.
 
-**E21. Line endings, BOM and the final newline.**
+**E21. Line endings, BOM and the final newline.** [P1-02b]
 - (a) Bytes `a\r\nb\r\n`: text `a\nb\n`, envelope `{bom: no, eol: CRLF}`. Appending `c\n`
   writes `a\r\nb\r\nc\r\n`.
 - (b) Bytes `a\r\nb\nc\r\n`: text `a\nb\nc\n`, envelope `{eol: CRLF, except break 1: LF}`.
@@ -917,148 +1234,244 @@ texts are there once.
 - (e) Another tool converts (a) to `a\nb\n`: the text is unchanged, so there is no edit and
   no write; the envelope becomes `{eol: LF}`.
 
-**E22. A file that is not UTF-8.**
+**E22. A file that is not UTF-8.** [P1-02b]
 Before: `old.md` holds the bytes `63 61 66 E9 0A` (`café\n` in Latin-1).
-Operation: the core finds it.
-After: `f:o {kind note, genesis null}`, held as bytes with a SHA-256, read-only, and a
-`Warning` (`notEditable`). The core never writes it. If another tool later saves it as UTF-8
-`café\n`, the entry gets `genesis g("café\n")` and a document.
+Operations: (a) the core finds it. (b) Later another tool saves it as UTF-8 `café\n`.
+After (a): `f:o {kind note, genesis null, blob [h, 5, []]}`, held as bytes, read-only,
+with a `Warning` (`notEditable`). No document; the core never writes the file.
+After (b): one vault transaction writes `f:o state ["trashed", h]` and creates `f:o2
+{name ["old.md", ...], genesis g("café\n")}`, whose document starts from
+`genesis("café\n")`. Every device keeps the Latin-1 bytes in its trash. If two devices
+see (b) (a folder also synced by another tool), their two new entries are twins (same
+genesis, all bases 0) and merge as in E5. Writing a genesis into `f:o`'s missing document
+instead would let two devices give one note two different first texts.
 
-**E23. `write_file` onto an open note.**
+**E23. `write_file` onto an open note.** [P1-02b]
 Before: as in E19 (`dear ` not yet written).
 Operation: `write_file("x.md", "Hello World!\nSecond line\n", overwrite: true)`.
 After: as in E19, with origin `"local"`: `Hello dear World!\nSecond line\n`. The call does
 not replace the note's history, and the open editor keeps its text.
 
-**E24. The echo of the core's own write.**
+**E24. The echo of the core's own write.** [P1-02b]
 Before: the core has written `v2` (hash `h2`) and recorded the stat `s2`.
 Operation: the watcher reports the change.
 After: the stat equals `s2`, so nothing happens. If the stat differs (a file system that
 rounds times) and the hash is `h2`, only the stat is recorded. No edit, no event.
 
-**E25. A crash between the file write and the record.**
-Before: the base and the file are `a\n`; the document is `a\nb\n` (its tail is in private
-state).
-Operation: the flush writes `a\nb\n` to the file and the process dies before the record is
-saved.
-After, on the next open: the stat differs from the record; the file's text equals the
-document's text (step 3), so the core records the stat, the hash and a new base. No edit.
-If the process had died before the file write, the stat would match, the document would be
-dirty, and the core would write the file.
+**E25. A crash around the file write.** [P1-02b, with `crash_after`]
+Before: the base and the file are `a\n`; the document is `a\nb\n` (dirty). The flush has
+committed op-log step 1: `Write {old_hash h("a\n"), new_hash h("a\nb\n")}` and the
+candidate, the document's state.
+- (a) The process dies after the file write, before step 3. On open, the file's hash is
+  `new_hash`: step 3 makes the candidate the base and records the disk record. No edit.
+- (b) It dies before the file write. The file's hash is `old_hash`: the entry and the
+  candidate are dropped, and the file is written again as a new op.
+- (c) After the write, another editor changes the file to `a\nbc\n`, then the process dies.
+  On open the hash matches neither. Distances: 3 from the old base, 1 from the candidate
+  (checked), so the candidate is the base. Against it the document is not dirty: step 5
+  gives `insert(3, "c")` and `a\nbc\n` (checked). Taking the old base, as storage.md's
+  row says today, the merge by hunks conflicts (checked) and the scratch merge gives
+  `a\nb\nbc\n` (checked): the line the core had written, twice.
+- (d) As (c), but the editor changed `b` to `B`: distances 2 and 2 (checked), a tie, so the
+  candidate: `a\nB\n`.
 
-**E26. A restart replays the base and the tail.**
+**E26. A restart replays the base and the tail.** [P1-02b]
 Before: base `B0` with text `x\n`; tail `[u1, u2]`, where `u1` is `insert(1, "y")` and
 `u2` is `insert(2, "z")`; the file holds `x\n` and matches the disk record; dirty.
 Operation: the core opens the vault.
 After: the document is `B0` with `u1` and `u2` applied: `xyz\n`. The stat matches and the
-document is dirty, so the core writes `xyz\n`, folds the tail into a new base and empties
-the tail. Had the file changed too, the core would merge it against `B0` as in E19.
+document is dirty, so the core writes `xyz\n`; when the write is recorded, the base is the
+document and the tail is empty. Had the file changed too, the core would merge it against
+`B0` as in E19.
+
+**E26a. The vault folder is also synced by another tool.** [(a) to (c): P1-02b with the
+fetch stubbed, and P4-12; (d): not tested, a known limit]
+Before: A and B are attached and synced, and Dropbox also syncs the folder. Base `Milk\n`
+on both. The user edits the file in Obsidian on A: `Milk\nEggs\n`. A merges it (step 5,
+client 11) and uploads. Dropbox carries the file to B.
+- (a) B is online. Step 4 fetches A's update, and B's text is now `Milk\nEggs\n`, equal to
+  the file (checked): step 3, no edit.
+- (b) The fetch also brings `Bread\n`, which C typed after A's update: the document is
+  `Milk\nEggs\nBread\n`, the file `Milk\nEggs\n`, dirty. The merge by hunks takes nothing
+  (checked: no hunk), and the file is written with `Milk\nEggs\nBread\n`. A scratch merge
+  would have given `Milk\nEggs\nBread\nEggs\n` (checked).
+- (c) The user typed `Jam\n` in Obsidian on B after Dropbox delivered: the file is
+  `Milk\nEggs\nJam\n`, the document after the fetch `Milk\nEggs\n`, dirty. The merge by
+  hunks takes `insert(10, "Jam\n")`: `Milk\nEggs\nJam\n` (checked). A scratch merge would
+  have given `Milk\nEggs\nEggs\nJam\n` (checked).
+- (d) Known limit: B's sync is down while Dropbox works. Step 4 cannot fetch, and B is not
+  dirty, so step 5 diffs `Eggs\n` in with its client 22. When B reconnects, both
+  documents hold `Milk\nEggs\nEggs\n` (checked), and the user deletes one line. The same
+  holds for two twin notes (E5) that both received one change through another tool before
+  they met. Content-addressing outside edits would avoid it but is not safe: a change in
+  the diff library or in Unicode data between versions would put different items under
+  one client id.
 
 ### Attaching to sync
 
-**E27. The same vault on two devices, no edits.**
+The examples call `plan_join` and check the plan, then apply it.
+
+**E27. The same vault on two devices, no edits.** [P1-02b]
 Before: A and B each imported the same Obsidian vault while offline. On both, `Plan.md`
 holds `# Plan\n- one\n`; A has `f:a1`, B has `f:b1`, both `genesis g(...)` =
 1921648015257371.
 Operations: A attaches as the creator. B attaches as a joiner.
-After: B matches `Plan.md` by path. The genesis ids are equal: R0. B's document already
-holds every shared item, and B uploads nothing for this note. B records the alias
-`f:b1 -> f:a1` and sends `FileIdReplaced`; its lineage, and its open editor, stay. The text
-is `# Plan\n- one\n` on both, once.
+After: B matches `Plan.md` by path. The genesis ids are equal and B's document is at its
+genesis: R0 (checked). B's document already holds every shared item, and B uploads
+nothing for this note. B records the alias `f:b1 -> f:a1` and sends `FileIdReplaced`; its
+lineage, and its open editor, stay. The text is `# Plan\n- one\n` on both, once.
 
-**E28. The same vault, both edited one note before attaching.**
+**E28. The same vault, both edited one note before attaching.** [P1-02b]
 Before: as in E27 with `Hello world\n` (same genesis on both). A made it
 `Hello brave world\n`; B made it `Hello world!\n`.
 Operations: A attaches; B attaches.
-After: R0. B applies the shared state to its document and uploads its own item. Both have
-`Hello brave world!\n` (checked).
+After: both documents are past the genesis and the texts differ: R2 with the first text
+`Hello world\n` as base. The merge by hunks keeps A's `brave ` and takes B's `!`: one
+update on the shared document, `insert(17, "!")`. Both have `Hello brave world!\n`
+(checked).
 
-**E29. The joiner's text equals the shared text.**
+**E28a. The same outside change on both devices before attaching.** [P1-02b]
+Before: A and B imported `Hello world\n` on Monday (same genesis). On Tuesday the user
+edited the file in Obsidian elsewhere, and Dropbox delivered `Hello world\nTuesday\n` to
+both folders; A diffed it in with client 11, B with client 22.
+Operation: A attaches; B attaches.
+After: R1: the texts are equal, and B takes the shared document (checked). The text is
+`Hello world\nTuesday\n`. Merging the two histories, as R0 did before the review, gives
+`Hello world\nTuesday\nTuesday\n` (checked).
+
+**E28b. The same outside change, and different edits, before attaching.** [P1-02b]
+Before: as in E28a; then A typed `brave ` (`Hello brave world\nTuesday\n`) and B typed `!`
+(`Hello world!\nTuesday\n`).
+Operation: A attaches; B attaches.
+After: R2 with base `Hello world\n`. `Tuesday` is common to both texts, so it is no hunk;
+the merge keeps `brave ` and takes `!`: `insert(17, "!")`, and the text is `Hello brave
+world!\nTuesday\n` (checked). This works although the two diffs from the base place the
+`Tuesday` insertion differently (one as `\nTuesday` before the final newline, one inside
+`!\nTuesday`). Merging the histories gives `Hello brave world!\nTuesday\nTuesday\n`
+(checked).
+
+**E28c. Two different additions at one place.** [P1-02b]
+Before: as in E28a, and B also added `Call Ana\n` after `Tuesday\n`.
+Operation: B attaches.
+After: R2. `Call Ana\n` is B's only hunk, at a point A did not change: `insert(20, "Call
+Ana\n")`, text `Hello world\nTuesday\nCall Ana\n` (checked). Had B's file instead held
+`Hello world\nWednesday\n`, both sides would have changed one place, `Tuesday` against
+`Wednesday`: the merge conflicts (checked), and R3 keeps A's text with B's as a conflict
+copy.
+
+**E29. The joiner's text equals the shared text.** [P1-02b]
 Before: A imported `v1` and edited it to `v2`; Dropbox carried `v2` to B before B imported,
 so B's genesis is `g(v2)` and A's is `g(v1)`. Neither changed it since.
 Operation: B attaches.
 After: R1. B replaces its document with the shared one (new lineage; an open editor gets
 `Reset` and reloads). No edit. The file's bytes do not change.
 
-**E30. The joiner started from the shared text.**
-Before: as in E29, but B then edited `v2` to `v2 + x`. The shared text is still `v2`.
+**E30. The shared note still holds the joiner's first text.** [P1-02b]
+Before: A imported `# Plan\n` and edited it to `# Plan\n- a\n` (shared). Dropbox carried
+that to B before B imported it (B's genesis `g("# Plan\n- a\n")`), and B then added
+`- x\n`.
 Operation: B attaches.
-After: R2: B's genesis is `g(v2)`, which equals `genesis_id(shared text)`. B takes the
-shared document and diffs `v2` to `v2 + x` into it as one edit. The shared text is
-`v2 + x`. If A had changed the shared text again in the meantime, R2 would not apply, and
-R3 would.
+After: R2: `genesis_id` of the shared text equals B's genesis, so the base is the shared
+text. Every hunk is B's: `insert(11, "- x\n")`, and the shared text is `# Plan\n- a\n-
+x\n` (checked). If A had changed the shared text again in the meantime, the base would not
+be known and R3 would apply.
 
-**E31. No common base.**
+**E30a. The joiner holds the shared note's first text.** [P1-02b]
+Before: B imported `# Plan\n` and edited it to `# Plan\n- a\n`. Dropbox carried that to A
+before A imported it, so the shared genesis is `g("# Plan\n- a\n")`; A then added `- b\n`.
+Operation: B attaches.
+After: R2: `genesis_id` of B's text equals the shared genesis, so B's file is an ancestor
+of the shared note and the base is B's text. Every hunk is A's; nothing is applied
+(checked: no operations). B takes `# Plan\n- a\n- b\n`. No conflict copy.
+
+**E31. No common base.** [P1-02b]
 Before: A imported `Plan.md` as `v1` and edited it to `v1a` (shared). B's copy had been
 edited in Obsidian to `v1b` before B imported it (genesis `g(v1b)`).
 Operation: B attaches on 2 December 2026.
-After: R3. B takes the shared document at `Plan.md` (its file now holds `v1a`) and creates
-`Plan (conflict 2026-12-02).md` holding `v1b`, a new note with its own id and genesis,
-uploaded by B. `Warning` (`conflictCopy`). Nothing is lost and nothing is doubled.
+After: R3 (checked). B first writes `Plan (conflict 2026-12-02).md` holding `v1b`, a new
+note with its own id and genesis, after checking that its `Plan.md` still has the hash it
+planned with. Then it takes the shared document at `Plan.md` (its file now holds `v1a`).
+One `Warning` (`conflictCopy`) lists every copy the join made. Nothing is lost and nothing
+is doubled. Had an earlier run of the join stopped after writing the copy, the second run
+finds a copy with the same bytes and does not make another.
 
-**E32. A note renamed on one side before attaching.**
-Before: shared `f:a {name "Ideas.md", genesis g1}`. B imported the same file and renamed it
-to `Ideas 2025.md` while provisional (its document still has genesis `g1`; no other note has
-`g1` on either side).
+**E32. A note renamed by the joiner before attaching.** [P1-02b]
+Before: shared `f:a {name ["Ideas.md", 1, 0, user], genesis g1}`. B imported the same file
+and renamed it to `Ideas 2025.md` while provisional (`name ["Ideas 2025.md", 2, 1, user]`;
+its document is still at its genesis `g1`; no other note has `g1` on either side).
 Operation: B attaches.
-After: no path match; step 3 matches by genesis. R0 merges the documents. B writes its own
-name onto the shared entry as a rename: `f:a {name "Ideas 2025.md", by user}`. One note,
-not two.
+After: no path match; step 3 matches by genesis. R0 for the document. B's `name` base is
+1 and the shared one is 0, so B writes its name onto the shared entry as a rename: `f:a
+name ["Ideas 2025.md", 2, 1, user]`. One note, not two.
 
-**E33. A note deleted on one side before attaching.**
-Before: shared `f:o {name "Old.md", genesis g2}`, whose document holds only its genesis. B
-deleted its copy (genesis `g2`) while provisional.
+**E32a. A note renamed by the creator, not by the joiner.** [P1-02b]
+Before: A imported `Ideas.md` and renamed it `Ideas 2025.md` before attaching (shared
+`name ["Ideas 2025.md", 2, 1, user]`). B imported the same file and did not rename it
+(`name ["Ideas.md", 1, 0, user]`).
 Operation: B attaches.
-After: step 6: the shared document has nothing past its genesis, so B writes `f:o {state
-trashed}`. Had A edited `Old.md`, B's delete would be dropped and `Old.md` would appear on
-B.
+After: step 3 matches by genesis. B's `name` base is 0, so B adopts the shared name: it
+moves its file to `Ideas 2025.md` and writes nothing to the entry. Writing B's name would
+have undone A's rename. Had both renamed it, the shared name would stay and B's file
+would move to it.
+
+**E33. A note deleted on one side before attaching.** [P1-02b]
+Before: shared `f:o {name ["Old.md", ...], genesis g2}`, whose document is at its genesis.
+B deleted its copy (genesis `g2`) while provisional.
+Operation: B attaches.
+After: step 6: the shared document is at its genesis, so B writes `f:o state ["trashed",
+...]`. Had A edited `Old.md`, B's delete would be dropped and `Old.md` would appear on B.
 
 ### Attachments
 
-**E34. An attachment changed on two devices.**
-Before: `f:p {name "plot.png", hash h0}`.
-Operations: A saves a new version (`hash h1, hbase h0`); B saves another (`hash h2, hbase
-h0`).
-After: `hash h2` (202 wins). A sees that `hash` is not the `h1` it wrote and that the
-winner's `hbase` is `h0`, not `h1`, so the winner had not seen A's version. A creates
-`plot (conflict 2026-12-02).png` with its bytes (`h1`). B does nothing.
+**E34. An attachment changed on two devices.** [P1-02b]
+Before: `f:p {name ["plot.png", ...], blob [h0, 1000, []]}`.
+Operations: A saves a new version (`blob [h1, 1200, [h0]]`); B saves another (`blob [h2,
+900, [h0]]`).
+After: the register holds B's value. A sees that it holds `h2`, not the `h1` it wrote,
+and that `h1` is not in the winner's `seen`: the winner had not seen A's version. A
+creates `plot (conflict 2026-12-02).png` with its bytes (`h1`). B does nothing. Had B seen
+`h1` and then saved twice (`blob [h3, ..., [h2, h1, h0]]`), A would find `h1` in `seen` and
+do nothing; comparing only the hash replaced, as the first draft did, would have made a
+needless copy.
 
-**E35. The same attachment added on two devices.**
+**E35. The same attachment added on two devices.** [P1-02b]
 Before: no `img.png`.
-Operations: A and B each add `img.png` with the same bytes (`hash h1`, `base 0`).
-After: they clash, same hash, both `base 0`: merged, `f:b {state merged, into f:a}`. With
+Operations: A and B each add `img.png` with the same bytes (`hash h1`, all bases 0).
+After: they clash, same hash, all bases 0: merged, `f:b state ["merged", f:a]`. With
 different bytes, B's would become `img 1.png` (or A's, by `(rev, id)`).
 
 ### Links
 
-**E36. A rename that rewrites links.**
-Before: `f:n {name "Foo.md", rev 4}`; note `X` holds `See [[Foo]].\n`.
+**E36. A rename that rewrites links.** [P1-08a]
+Before: `f:n {name ["Foo.md", 4, 0, user]}`; note `X` holds `See [[Foo]].\n`.
 Operation: A renames `f:n` to `Bar.md` with `update_links`.
 After: in `X`'s document, one transaction: `remove_range(6, 3)`, `insert(6, "Bar")`, made
-by A's client 11 at clocks 0 to 2. In the vault document: `f:n {name "Bar.md", rev 5, base
-4, by user, rw {X: [11, 3]}}`. A's journal: span in `X` = ids `11:0..3`.
+by A's client 11 at clocks 0 to 2. In the vault document: `f:n name ["Bar.md", 5, 4,
+user, {X: [11, 0, 3]}]`. A's journal: path `Bar.md`; span in `X` = ids `11:0..3`.
 
-**E37. Concurrent renames that both rewrote one link.**
+**E37. Concurrent renames that both rewrote one link.** [P1-08a]
 Before: as in E36. Note `Z` also holds `[[Foo]]`, but B has not received `Z` yet.
 Operations: A renames to `Bar.md` and rewrites `X` and `Z`. B renames to `Baz.md` and
-rewrites `X` (`rw {X: [22, 3]}`).
-After the exchange: `name` is `Baz.md` (202 wins); `X` reads `See [[BarBaz]].\n` (checked);
-`Z` reads `[[Bar]]`. A has lost (`base` 4 is lower than its `rev` 5). It waits until `X`
-has client 22 at clock 3, then: in `X` the span also holds `Baz`, so A deletes its own
+rewrites `X` (`name ["Baz.md", 5, 4, user, {X: [22, 0, 3]}]`).
+After the exchange: the register holds `Baz.md`; `X` reads `See [[BarBaz]].\n` (checked);
+`Z` reads `[[Bar]]`. A's path is now `Baz.md`, not the `Bar.md` in its journal, and the
+winner's `base` 4 is lower than A's `rev` 5: lost to a concurrent rename. A waits until
+`X` has client 22 at clock 3, then: in `X` the span also holds `Baz`, so A deletes its own
 `Bar` (`See [[Baz]].\n`, checked); in `Z` the span holds only A's text, so A replaces it
 with `Baz`. B does nothing. Without L3, `X` would stay broken; without L2, both devices
 would rewrite again.
 
-**E38. A clash repair moves a renamed note.**
-Before: `f:b {name "Draft.md", rev 6}`; note `Y` holds `[[Draft]]`.
-Operations: A creates `Roadmap.md` (`f:r`, `rev 7`). B renames `f:b` to `Roadmap.md` (`rev
-9, base 6`) and rewrites `Y` to `[[Roadmap]]`.
-After: the keeper is `f:r` (rev 7); a repair renames `f:b` to `Roadmap 1.md` (`by
-repair`). B sees that its rename was moved by a repair, and replaces its own `Roadmap` in
-`Y` with `Roadmap 1`: `[[Roadmap 1]]`. Without this, `Y` would link to A's new note.
+**E38. A clash repair moves a renamed note.** [P1-08a]
+Before: `f:b {name ["Draft.md", 6, 0, user]}`; note `Y` holds `[[Draft]]`.
+Operations: A creates `Roadmap.md` (`f:r`, `rev` 7). B renames `f:b` to `Roadmap.md`
+(`name ["Roadmap.md", 9, 6, user]`) and rewrites `Y` to `[[Roadmap]]`.
+After: the keeper is `f:r` (rev 7); a repair writes `f:b name ["Roadmap 1.md", 10, 9,
+repair]`. B's path differs from its journal, and the register says `repair`, so B replaces
+its own `Roadmap` in `Y` with `Roadmap 1`: `[[Roadmap 1]]`. Without this, `Y` would link to
+A's new note.
 
-**E39. A link to the old name, written during a rename.**
-Before: `f:n {name "Foo.md"}`.
+**E39. A link to the old name, written during a rename.** [P1-08a]
+Before: `f:n {name ["Foo.md", ...]}`.
 Operations: A renames it to `Bar.md` and rewrites the links it has. B writes a new note
 with `[[Foo]]`.
 After: B's `[[Foo]]` is not rewritten by anyone (L2, L4). It is an unresolved link on both
@@ -1067,26 +1480,46 @@ that note, as in Obsidian.
 
 ### Undo and sessions
 
-**E40. Undo with other writers.**
+**E40. Undo with other writers.** [P1-05a]
 Before: a note with `a\n`, open in tabs T1 and T2.
 Operations: T1 types `x` after `a` (`ax\n`). T2 types `y\n` at the end (`ax\ny\n`). The
 file is written. Another editor changes `a` to `A` in the file: the outside change gives
 `Ax\ny\n`. Then T1 presses undo.
 After: T1's `Y.UndoManager` holds only T1's insert of `x`: T2's update and the outside
-change reached T1 from the core with T1's non-null `CORE` origin. Undo deletes `x`. Both
-tabs show `A\ny\n`.
+change reached T1 from the core with the `CORE` origin. Undo deletes `x`. Both tabs show
+`A\ny\n`. (The `yjs` check of Undo rule 2 is this case without the outside change.)
 
-**E41. Lineage: resync or reset.**
+**E41. Lineage: resync or reset.** [P1-05a]
 - (a) On the web, the leader tab closes and another tab's worker takes over (P0-S1). It
   loads the document from private state; the lineage is the stored one. Editors receive
   `Reset` with the same lineage, apply the snapshot to their `Y.Doc`, and send back
   `encode_state_as_update(doc, snapshot.stateVector)`. Undo stacks are kept.
-- (b) R1 or R3 while the note is open: the new document has a new lineage. The editor gets
-  `Reset`, replaces its `Y.Doc` and loses its undo stack. It has no unsent edits, because
-  the joiner applied them and held the session read-only before it replaced the document.
+- (b) R1, R2 or R3 while the note is open: the new document has a new lineage. The editor
+  gets `Reset`, replaces its `Y.Doc` and loses its undo stack. It has no unsent edits,
+  because the joiner applied them and held the session read-only before it replaced the
+  document.
 - (c) E5 on B: the editor of the loser `f:db` gets `Reset` with `f:da`'s lineage and
   replaces its `Y.Doc`. Anything it sent to `f:db` after the merge reaches `f:da` by the
   merge rule (any device applies the loser's newer items to the keeper).
+
+## Known limits
+
+1. An outside change that reaches two devices through another tool that syncs the folder
+   is merged twice when the receiving device cannot fetch first (E26a d), or when both
+   devices hold it in twin notes before they merge. The text then holds it twice.
+2. The merge by hunks is conservative: where both sides changed one place, it conflicts.
+   A join then makes a conflict copy (E28c), and an outside change falls back to the
+   scratch merge.
+3. An edit that only deletes text does not bring a deleted note back.
+4. Three or more concurrent renames of one note with link rewrites are best effort (L3);
+   links written to an old name during a rename stay unresolved (L4).
+5. Two different first texts of one note with the same 53-bit genesis id corrupt that
+   note: about 1 in 9 * 10^15 per pair.
+6. A provisional vault keeps the first text of every note edited in the app, until it is
+   attached: up to the size of the edited notes once more.
+7. After a merge by hunks that leaves in-app edits pending, a second outside change that
+   arrives before the core's own write, and whose merge conflicts, becomes a conflict
+   copy rather than a scratch merge.
 
 ## Changes this note asks of core-api.md
 
@@ -1097,16 +1530,16 @@ tabs show `A\ny\n`.
    the document, never synced, new only when the core replaces the document. Same lineage
    after R0 and after a leader change; new after R1 to R3; the keeper's after a merge.
 3. Paths: "Rename of a folder is a rename of each entry under it" becomes one write on the
-   folder entry. P1-08a still visits each entry under it to rewrite links. `FolderId` is
-   internal and does not cross a boundary; folders cross as `VaultPath`.
+   folder entry. P1-08a still visits each note to rewrite links. `FolderId` is internal
+   and does not cross a boundary; folders cross as `VaultPath`.
 4. Document sessions: replace "A note's text has one owner at a time: its Yjs document when
    one is loaded, the file otherwise" with: the note document is the text, ahead of the file
    by at most the write debounce, and an outside change is merged into it before a read
    returns.
-5. Yjs client ids come from `Env::fill_random`, like `FileId`s; `Doc::new`,
-   `ClientID::random` and `yrs::UndoManager::new` are not used in the core.
-6. `Warning` codes this note uses: `collisionRenamed`, `conflictCopy`, `resurrected`,
-   `notEditable`, `massDeleteHeld`.
+5. Yjs client ids come from `Env::fill_random`, like `FileId`s, and are never stored;
+   `Doc::new`, `ClientID::random` and `yrs::UndoManager::new` are not used in the core.
+6. `Warning` codes this note uses: `collisionRenamed`, `conflictCopy` (one warning per
+   join, listing every copy), `resurrected`, `notEditable`, `massDeleteHeld`.
 7. Origins: repairs, merges and attaching to sync report `Sync`; `write_file` onto a note
    reports `Local` or `Agent`.
 8. `create_note`: its text is the genesis, so two devices that create a note with the same
@@ -1114,17 +1547,35 @@ tabs show `A\ny\n`.
 9. Open question 1 there is answered: private state lives outside the vault folder.
    Open question 2 is answered: ids stay random; it is the genesis that is
    content-addressed.
+10. A new error code `syncPending` under kind `busy`, retryable: a delete, or a rename with
+    link updates, on an attached vault whose first download has not brought the documents
+    it needs.
+
+## Changes this note asks of storage.md
+
+1. The `Write` recovery row "Anything else" becomes the rule in
+   [Writing the file](#writing-the-file): of the old base and the candidate, the one whose
+   text is nearer the file's, a tie going to the candidate. "The recorded base" alone
+   doubles the text the core had just written (E25 c).
+2. P1-02a adds no column to the `op_log` row: the candidate is kept in the note's record,
+   keyed by `FileId`. Step 3 of a write takes effect in memory as soon as step 2 returns;
+   only its commit is lazy.
+3. Open question 6 there (two vanished files with one content and no identity) is
+   answered: they are not paired; each is a delete, and the new files are new entries.
+4. The hash function is SHA-256 over the bytes, for notes and attachments alike.
 
 ## Requirements on other rows
 
 | Row | Needs from this note |
 |---|---|
-| P1-01a, P1-01b, P2-04 | `WriteCondition::Unchanged`; case-only renames on storage that ignores case; `StorageCaps::case_insensitive`; `FileStat` version token and file identity; watch coalescing; streamed SHA-256 for large attachments; cloud placeholders reported as present; one private-state transaction for a disk record, a base and an empty tail; on the web, files and private state in one SQLite transaction if they share a database |
+| P1-01a, P1-01b, P2-04 | `WriteCondition::Unchanged`; case-only renames on storage that ignores case; `StorageCaps::case_insensitive`; `FileStat` version token and file identity; watch coalescing; streamed SHA-256 for large attachments; cloud placeholders reported as present; the `Write` op-log rules above; on the web, files and private state in one SQLite transaction; device-local substitute names for names the OS cannot hold |
 | P1-04a | Link resolution through the view, case-insensitive as in Obsidian; unresolved links reported, including links left by L4 and by three-way renames |
-| P1-05a | Apply core updates with a non-null origin; handle `Reset` by lineage; keep the `Y.Text` free of `\r` |
-| P1-08a | L1 to L4, `rw`, the journal, crash-safe multi-document renames |
-| P1-02c | Random edits, renames, moves, folder operations, deletes, outside changes, imports and joins across several replicas, checking I1 to I7 |
-| P4-02 | Ids, names, genesis ids, client ids and state vectors stay inside the AEAD envelope; the creator uploads its state as it is and joiners never upload a provisional vault document; tombstoned notes' histories are kept until purged; compaction merges updates and never restarts a history; a way to know that every device has seen an update (tombstone purge, journal expiry); blob addresses that do not reveal a plain content hash |
+| P1-05a | Apply core updates with the `CORE` symbol origin, never `null`; leave CodeMirror's `history()` out; handle `Reset` by lineage; keep the `Y.Text` free of `\r` |
+| P1-08a | L1 to L4: segment-only rewrites replaced whole, `rw` ranges in the register, trashed and deleted notes skipped, the journal with the produced path, the L3 trigger on a changed path, each note's rewrite committed with its progress mark |
+| P1-02c | Random edits, renames, moves, folder operations, deletes, outside changes, imports and joins across several replicas, checking I1 to I7. Outside changes are events of one device; a folder-sync tool between devices is not modelled, since E26a (d) is a known limit. Each random insert carries a unique marker token, and I2 is checked as "every marker appears at most once" |
+| P4-02 | Ids, names, genesis ids, client ids and state vectors stay inside the AEAD envelope; the creator uploads its state as it is and joiners never upload a provisional vault document; every attached device holds every live note's document; a fetch of one note's pending updates with a bounded wait (step 4); tombstoned notes' histories kept until purged; compaction merges updates and never restarts a history; a way to know that every device has seen an update (tombstone purge, journal expiry); blob addresses that do not reveal a plain content hash |
+| P4-12 | E6a and E26a with sync; joins under dropped and repeated messages |
+| S-01 | A person a note is shared with learns its genesis id, and with it can confirm a guess of the note's first text, even if that text was later deleted. The sharing spec decides whether a shared note starts a new history from its current text |
 
 ## Crate versions
 
@@ -1135,7 +1586,7 @@ Checked with `cargo info` on 2 December 2026. Re-check before pinning.
 | `yrs` | 0.28.2 (the latest), default features | Both documents |
 | `similar` | 3.2.1, features `unicode` | The diff (lines, then grapheme clusters). `wasm32_web_time` is not needed because no deadline is set |
 | `sha2` | 0.11.3 | Genesis ids, file hashes, attachment hashes |
-| `unicode-segmentation` | 1.13.3 | Pulled in by `similar`'s `unicode` feature |
+| `unicode-segmentation` | 1.13.3 | Pulled in by `similar`'s `unicode` feature; the prefix and suffix trim on grapheme boundaries |
 | `yjs`, `y-codemirror.next` | 13.6.33, 0.3.6 (as in P0-S4) | The editor (P1-05a) |
 
 Considered and not used: `imara-diff` 0.2.0 (faster, lines only), `dissimilar` 1.0.11
@@ -1143,35 +1594,53 @@ Considered and not used: `imara-diff` 0.2.0 (faster, lines only), `dissimilar` 1
 
 ## Open questions
 
-1. **State vector growth.** A fresh client id per load and per editor session adds about
-   10 bytes per session to each note's state vector, forever. A fix: keep one client id per
-   device per note in the same private-state record as the document's updates, and drop it
-   whenever that record could be older than what sync holds. P1-16b measures first.
-2. **Three or more concurrent renames of one note** with link rewrites are best effort
-   (L3). Is that acceptable, or should P1-08a hold link rewrites until the rename has
-   reached the server?
-3. **Links written to the old name during a rename** stay unresolved (L4). A redirect from
-   old names in the vault document would let the index resolve them, but Obsidian would not.
-4. **The 53-bit genesis id.** A collision between two different first texts of one note
-   corrupts that note. The odds are about 1 in 9 * 10^15 per such pair. A keyed hash
-   would not help, since devices must agree before they share a key.
-5. **Conflict copy names** (`(conflict YYYY-MM-DD)`) and clash suffixes (` 1`) are not
+1. **State vector growth.** A fresh client id per load, and per editor session that types,
+   adds about 10 bytes to each note's state vector, forever. Storing client ids is ruled
+   out ([Client ids](#client-ids), rule 3). P1-16b measures the growth before anything
+   else is tried.
+2. **Conflict copy names** (`(conflict YYYY-MM-DD)`) and clash suffixes (` 1`) are not
    localized and may clash with real names; the suffix search handles the clash, not the
    meaning.
-6. **UTF-16 and Latin-1 `.md` files** are read-only in v1. Decoding them, and writing them
+3. **UTF-16 and Latin-1 `.md` files** are read-only in v1. Decoding them, and writing them
    back in their encoding, is possible later.
-7. **The mass-delete thresholds** (50 files and 20%) are a guess. P2-04 tunes them.
-8. **Tombstone purge** needs P4-02 to say when every device has seen a delete. Until then,
-   tombstones and their note documents grow without limit.
-9. **Names one OS cannot hold** (`a:b.md` from Linux on Windows). A device-local substitute
-   name, kept in the local record and never synced, is the likely answer.
-10. **Accepted agent edits and undo**: P3-09 decides whether they go through the editor so
-    that Ctrl-Z undoes them.
-11. **Lazy documents.** A note never edited and never synced has the document
-    `genesis(file text)`, which could be computed on demand instead of stored. An outside
-    change to such a note would then start a new genesis. A storage saving for large
-    imports; P1-02b may skip it.
-12. **The `base: 0` merge condition** also blocks merging a note that was created, renamed
-    once, and then met its twin at the new path. Is that rare enough?
-13. **Process:** P1-02a needs P0-07, which is not merged. This note is written against the
-    drafts of core-api.md and the P0-S1 finding; the P0-S4 finding had not been written.
+4. **The mass-delete thresholds** (50 files and 20%) are a guess. P2-04 tunes them.
+5. **Accepted agent edits and undo**: P3-09 decides whether they go through the editor so
+   that Ctrl-Z undoes them.
+
+Answered by the review: three or more concurrent renames are best effort, with no held
+rewrites; no redirect from old names in v1; the 53-bit genesis collision is accepted;
+lazy documents only while a vault is provisional; the `base` 0 merge condition is kept,
+which means a note renamed once and then met by its twin, two notes from a template that
+inserts the time, and two notes whose first text is empty all end as `Name 1.md`;
+tombstones are purged when P4-02 says every device has seen the delete; names one OS
+cannot hold get a device-local substitute.
+
+## Advisor review
+
+The advisor reviewed the first version of this note. Each point, and what was done.
+
+| # | Point | What was done |
+|---|---|---|
+| 1 | R0 doubles text when both devices diffed the same outside change before attaching. Test R1 before R0, keep R0 only for a local document at its genesis, and otherwise merge texts three-way on the first text, dropping hunks identical on both sides; keep the first text recoverable | Done, with one change of method. R0 now needs the local document at its genesis, and R1 comes before any text merge (E28a). The three-way merge is [the merge by hunks](#merging-two-texts-by-hunks): it diffs the shared text against the local one and attributes each hunk with the two diffs from the base. Identical changes are then common text and never form a hunk; matching identical hunks of the two base diffs instead would fail whenever the two diffs align one change differently, and E28b is such a case (`\nTuesday` against `!\nTuesday`). The old R2 and the advisor's R2b are the same merge with another known base, so they are one rule. The first text is stored (from the first change past the genesis, while provisional), not kept by `skip_gc: true`, which would keep every deleted character of a provisional vault. E28 still gives `Hello brave world!\n` (checked) |
+| 2 | Doubling after attach when another tool also syncs the folder. Do not content-address disk edits; fetch pending updates and re-run step 3; name the offline case; tell P1-02c | Done: step 4 of [Merging a change](#merging-a-change), E26a (a), the known limit in E26a (d), and P1-02c's row. Content-addressing is not used, for the reason given. In addition, step 6 tries the merge by hunks before the scratch merge, because the fetched updates often hold the file's change and more (E26a b) or the file holds it and more (E26a c); the scratch merge doubles both (checked) |
+| 3 | Steps 4 and 5 of the merge are not crash-atomic | Done: step 7 commits the update, the base and the disk record in one transaction, and sessions and the outbox see the update only after it; decision 16 extends the rule to join edits and link rewrites. E19a shows the doubled `WWorld!!` |
+| 4 | Reconcile writing the file with storage.md's op log, and fix its "Anything else" row | Done: [Writing the file](#writing-the-file) is the op log's three steps with the candidate; the recovery table keeps both candidates and picks the nearer text. A tie goes to the candidate, because the window after the write is the longer one. E25 has four cases, and storage.md's change is listed |
+| 5 | "Base" meant both the merge base and the compaction base | Done: the stored document is its merge base plus its tail, and there is no other compaction base. A long tail is merged with `merge_updates_v1` and the base left alone |
+| 6 | `gone` is undefined when the deleter does not hold the document; L1 must skip trashed notes; say whether automatic edits resurrect | Done: `gone` only from the full document, else download first or `syncPending` (E6a); L1 skips trashed and deleted notes; link rewrites listed in `rw` do not resurrect (E7a), while twin-merge application and join edits do, since they carry user text, and so do L3 fixes, which are rare. Delete-only edits do not resurrect; that is named as a limit |
+| 7 | Join step 3 undoes the creator's rename | Done, per register (E32, E32a) |
+| 8 | State when a shared genesis id is safe; close the E22 hole; apply the genesis only to an empty document at creation; bump the domain on any change; golden vector and a `yjs` 53-bit check in P1-02b | Done in [Genesis](#genesis). E22 is now a trash plus a create. The golden vector is in the note, and the `yjs` checks were run here with 13.6.33; P1-02b keeps them as tests |
+| 9 | Tag each example with its row; change P1-02b's "Done when"; specify the join as a pure function; give E5 and E20 concrete ids | Done. The plan row now reads "A unit test for each case the note assigns to P1-02b passes". `plan_join` is in [Join as a function](#join-as-a-function) |
+| 10 | The plan row's genesis wording | Done in `docs/plan/tasks-v1.md`, with the advisor's text |
+| 11 | Display while a clash is unrepaired | Done in [The view](#the-view) and E5: the keeper is materialised, the loser is not written, and no timeout renames it. One addition: a device whose own file for the loser is already at the path leaves it there until the merge, because it may not yet hold the keeper's document and must not remove the user's file |
+| 12 | Each register carries its own metadata, as one `Any` | Done for `name`, `parent` and `state`, and for attachments as `blob` (checked: rename and move keep their own metadata; `try_update` with an equal array writes nothing) |
+| 13 | Repair determinism | Done: free names by key on every device, cycles followed through `into`, the `into`-loop rule for files, the termination argument, and the register winner read rather than predicted |
+| 14 | Links: rewrite only the changed segment; trigger L3 on a changed path; L1 needs every note document | Done; the segment is replaced whole, and P4-02's row requires every live note's document on every attached device |
+| 15 | Add R2b; make R3's copy durable, re-check the hash, skip an identical copy | Done: R2b is R2 with the joiner's text as base (E30a); the plan's application order does the rest (E31) |
+| 16 | Client ids: fresh per load, never stored, only writers, scratch ids, the vault document | Done in [Client ids](#client-ids); open question 1 no longer proposes storing an id |
+| 17 | Undo: `CORE` must be a unique object outside `trackedOrigins`; P1-05a drops `history()` | Done, and checked with `yjs` 13.6.33 |
+| 18 | Open questions 2, 3, 4, 8, 9, 11, 12 | Done as the advisor proposed; they are listed under "Answered by the review" |
+| 19 | P1-02c marker oracle; one `conflictCopy` warning per join; the attachment `hbase` test | Done; `hbase` became the `seen` list (E34) |
+| 20 | Genesis ids in phase 8; jitter before repairs | Done: S-01's row, and the delay and re-check in [The view](#the-view) |
+
+Nothing was rejected. Open question 13 of the first version (P1-02a's dependency on P0-07)
+is removed from the note; the owner handles it.
