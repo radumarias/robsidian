@@ -11,6 +11,7 @@ import { SettingsDialog } from "./SettingsDialog.tsx";
 import { Sidebar } from "./Sidebar.tsx";
 import { CommandPalette } from "./CommandPalette.tsx";
 import { QuickSwitcher } from "./QuickSwitcher.tsx";
+import { TemplatePicker } from "./TemplatePicker.tsx";
 import { useVaultSession } from "../vault/instance.ts";
 
 registerBuiltinPanels();
@@ -98,6 +99,7 @@ export function Shell() {
       {overlay === "settings" && <SettingsDialog onClose={closeOverlay} />}
       {overlay === "palette" && <CommandPalette />}
       {overlay === "switcher" && <QuickSwitcher />}
+      {overlay === "templates" && <TemplatePicker />}
     </div>
   );
 }

@@ -100,8 +100,8 @@ describe("links", () => {
     expect(shown("[a](u) [b](v¦)")).toBe("a [b](v)");
   });
 
-  it("leaves reference links, shortcut references and wikilinks alone", () => {
-    expect(shown("[a][r] [b] [[w]] ¦")).toBe("[a][r] [b] [[w]] ");
+  it("leaves reference links and shortcut references alone (wikilinks are in wikilinks.test.ts)", () => {
+    expect(shown("[a][r] [b] ¦")).toBe("[a][r] [b] ");
     expect(decorate("[a][r] [b] ¦").marks).toEqual([]);
   });
 

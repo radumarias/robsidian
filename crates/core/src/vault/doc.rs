@@ -26,8 +26,9 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, Weak};
 
 use futures_core::Stream;
+use yrs::updates::decoder::Decode;
 use yrs::updates::encoder::Encode;
-use yrs::{ReadTxn, Transact};
+use yrs::{ReadTxn, Transact, Update};
 
 use super::model::{Model, NoteSignal};
 use super::{Vault, VaultInner, lock, ops};
@@ -175,9 +176,153 @@ pub struct DocSession {
     id: SessionId,
     file_id: FileId,
     shared: Arc<Shared>,
-    /// One `apply_update` at a time, so one session's updates are applied in order
-    /// (worker-protocol.md, ordering rule 4).
-    applying: async_lock::Mutex<()>,
+    /// One `apply_update` at a time, in the order the calls began, so one session's
+    /// updates are applied in order (worker-protocol.md, ordering rule 4).
+    applying: Turns,
+    /// Updates waiting for their turn. Whoever gets the turn applies every one waiting,
+    /// merged, in one commit (a group commit), and answers each.
+    waiting: Mutex<Vec<Queued>>,
+}
+
+/// An update waiting in [`DocSession::waiting`], with where its answer goes.
+struct Queued {
+    lineage: LineageId,
+    update: Vec<u8>,
+    answer: async_channel::Sender<Result<()>>,
+}
+
+/// The same error again, for each update of a group (`Error` is not `Clone`: its sources
+/// are kept as their text).
+fn copy_of(error: &Error) -> Error {
+    let source = |s: &Option<crate::error::BoxError>| {
+        s.as_ref()
+            .map(|s| -> crate::error::BoxError { s.to_string().into() })
+    };
+    match error {
+        Error::NotFound { code, target } => Error::NotFound {
+            code: *code,
+            target: target.clone(),
+        },
+        Error::AlreadyExists { code, target } => Error::AlreadyExists {
+            code: *code,
+            target: target.clone(),
+        },
+        Error::Invalid { code, target } => Error::Invalid {
+            code: *code,
+            target: target.clone(),
+        },
+        Error::Conflict { code, target } => Error::Conflict {
+            code: *code,
+            target: target.clone(),
+        },
+        Error::Unsupported { code } => Error::Unsupported { code: *code },
+        Error::Denied { code, target } => Error::Denied {
+            code: *code,
+            target: target.clone(),
+        },
+        Error::Closed => Error::Closed,
+        Error::Busy => Error::Busy,
+        Error::Interrupted { code } => Error::Interrupted { code: *code },
+        Error::Cancelled => Error::Cancelled,
+        Error::Storage {
+            code,
+            target,
+            source: s,
+        } => Error::Storage {
+            code: *code,
+            target: target.clone(),
+            source: source(s),
+        },
+        Error::Corrupt {
+            code,
+            target,
+            source: s,
+        } => Error::Corrupt {
+            code: *code,
+            target: target.clone(),
+            source: source(s),
+        },
+        Error::Internal { code, source: s } => Error::Internal {
+            code: *code,
+            source: source(s),
+        },
+    }
+}
+
+/// Turns taken strictly in the order they were asked for. `async_lock::Mutex` is not
+/// enough: on Wasm it has no starvation guard, so a waiter woken by an unlock can lose the
+/// lock to a newer caller and go to the back of the line. An editor sends each edit at once,
+/// without waiting for the reply before (P1-15a), so several updates of one session wait
+/// here together and must not overtake each other.
+#[derive(Default)]
+struct Turns {
+    state: Mutex<TurnState>,
+}
+
+#[derive(Default)]
+struct TurnState {
+    busy: bool,
+    /// Callers waiting, oldest first. A send hands the turn over.
+    queue: VecDeque<async_channel::Sender<()>>,
+}
+
+impl Turns {
+    /// Waits for this caller's turn. Dropping the future gives up its place, or passes the
+    /// turn on when it had just been handed one.
+    async fn take(&self) -> Turn<'_> {
+        let rx = {
+            let mut state = lock(&self.state);
+            if state.busy {
+                let (tx, rx) = async_channel::bounded(1);
+                state.queue.push_back(tx);
+                Some(rx)
+            } else {
+                state.busy = true;
+                None
+            }
+        };
+        if let Some(rx) = rx {
+            let waiting = Waiting { turns: self, rx };
+            let _ = waiting.rx.recv().await;
+            core::mem::forget(waiting);
+        }
+        Turn(self)
+    }
+
+    /// Hands the turn to the oldest caller still waiting, or frees it.
+    fn pass(&self) {
+        let mut state = lock(&self.state);
+        while let Some(next) = state.queue.pop_front() {
+            if next.try_send(()).is_ok() {
+                return;
+            }
+        }
+        state.busy = false;
+    }
+}
+
+/// A caller in the line; dropped while waiting, it passes on a turn it was handed.
+struct Waiting<'a> {
+    turns: &'a Turns,
+    rx: async_channel::Receiver<()>,
+}
+
+impl Drop for Waiting<'_> {
+    fn drop(&mut self) {
+        self.rx.close();
+        if self.rx.try_recv().is_ok() {
+            self.turns.pass();
+        }
+    }
+}
+
+/// The turn; dropping it hands the turn on.
+struct Turn<'a>(&'a Turns);
+
+impl Drop for Turn<'_> {
+    fn drop(&mut self) {
+        self.0.pass();
+    }
 }
 
 impl DocSession {
@@ -204,8 +349,63 @@ impl DocSession {
     /// is closed; `invalid`/`updateMalformed` for bytes that are not an update; `denied`
     /// for a read-only vault or a note held as bytes; a state store error, after which a
     /// `Reset` with the same lineage follows.
+    ///
+    /// Updates that arrive while one is being applied wait, and are then applied together:
+    /// merged into one update and one commit, each answered with its result. An editor that
+    /// sends every edit at once therefore costs one commit per round, not one per keystroke,
+    /// and an edit waits at most for the commit before its own (P1-15a).
     pub async fn apply_update(&self, lineage: LineageId, update: Vec<u8>) -> Result<()> {
-        let _turn = self.applying.lock().await;
+        let (answer, answered) = async_channel::bounded(1);
+        lock(&self.waiting).push(Queued {
+            lineage,
+            update,
+            answer,
+        });
+        let _turn = self.applying.take().await;
+        if let Ok(done) = answered.try_recv() {
+            // Applied with an earlier caller's group.
+            return done;
+        }
+        let queued = core::mem::take(&mut *lock(&self.waiting));
+        let mut group: Vec<Queued> = Vec::new();
+        for item in queued {
+            if Update::decode_v1(&item.update).is_err() {
+                let _ = item.answer.try_send(Err(Error::Invalid {
+                    code: ErrorCode::UpdateMalformed,
+                    target: Target::File(self.file_id),
+                }));
+                continue;
+            }
+            if group
+                .first()
+                .is_some_and(|first| first.lineage != item.lineage)
+            {
+                self.apply_group(core::mem::take(&mut group)).await;
+            }
+            group.push(item);
+        }
+        self.apply_group(group).await;
+        // Nothing answered: an earlier caller took the update and was dropped mid-way.
+        answered.try_recv().unwrap_or(Err(Error::Cancelled))
+    }
+
+    /// Applies updates of one lineage, merged, and answers each with the result.
+    async fn apply_group(&self, group: Vec<Queued>) {
+        let Some(first) = group.first() else { return };
+        let lineage = first.lineage;
+        let result = match merge(group.iter().map(|q| q.update.as_slice())) {
+            Ok(update) => self.apply_one(lineage, update).await,
+            Err(error) => Err(error),
+        };
+        for item in &group {
+            let _ = item.answer.try_send(match &result {
+                Ok(()) => Ok(()),
+                Err(error) => Err(copy_of(error)),
+            });
+        }
+    }
+
+    async fn apply_one(&self, lineage: LineageId, update: Vec<u8>) -> Result<()> {
         if self.shared.ended() {
             return Err(Error::Closed);
         }
@@ -371,7 +571,8 @@ pub(super) async fn open(vault: &Vault, id: FileId) -> Result<(DocSession, DocSn
             id: session,
             file_id: id,
             shared,
-            applying: async_lock::Mutex::new(()),
+            applying: Turns::default(),
+            waiting: Mutex::new(Vec::new()),
         },
         snapshot,
     ))

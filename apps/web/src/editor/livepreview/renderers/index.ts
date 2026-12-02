@@ -12,8 +12,13 @@ import { autolinkRenderer, bareUrlRenderer, linkRenderer } from "./links.ts";
 import { customTaskRenderer, listMarkRenderer, taskMarkerRenderer } from "./lists.ts";
 import { blockquoteRenderer, quoteMarkRenderer } from "./quotes.ts";
 import { horizontalRuleRenderer } from "./rules.ts";
+import { embedBlockRenderer, embedRenderer, noteLinkRenderer, wikilinkRenderer, wikilinkTheme } from "./wikilinks.ts";
 
 export {
+  embedBlockRenderer,
+  embedRenderer,
+  noteLinkRenderer,
+  wikilinkRenderer,
   tableRenderer,
   blockMathRenderer,
   inlineMathRenderer,
@@ -64,7 +69,12 @@ export const defaultRenderers: readonly SyntaxRenderer[] = [
   mermaidRenderer,
   // P1-06f: tables
   tableRenderer,
+  // P1-06c: wikilinks, links to notes, embeds
+  wikilinkRenderer,
+  noteLinkRenderer,
+  embedRenderer,
+  embedBlockRenderer,
 ];
 
 /** Styles and highlight rules the block renderers need. */
-export const rendererExtensions: readonly Extension[] = [codeBlockTheme, calloutTheme];
+export const rendererExtensions: readonly Extension[] = [codeBlockTheme, calloutTheme, wikilinkTheme];

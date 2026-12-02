@@ -11,16 +11,16 @@ use crate::error::Result;
 use crate::markdown::{Link, LinkTarget, NoteMetadata, parse_note};
 
 /// The vault's files at one moment, and the notes read so far.
-struct Resolver<'a> {
-    vault: &'a Vault,
-    index: LinkIndex,
-    ids: HashMap<VaultPath, FileId>,
+pub(super) struct Resolver<'a> {
+    pub(super) vault: &'a Vault,
+    pub(super) index: LinkIndex,
+    pub(super) ids: HashMap<VaultPath, FileId>,
     /// Parsed notes, `None` for one that could not be read as text.
     notes: HashMap<VaultPath, Option<NoteMetadata>>,
 }
 
 impl<'a> Resolver<'a> {
-    async fn new(vault: &'a Vault) -> Result<Self> {
+    pub(super) async fn new(vault: &'a Vault) -> Result<Self> {
         vault.inner().check_open()?;
         let ids: HashMap<VaultPath, FileId> = {
             let m = vault.inner().model.lock().await;
@@ -56,7 +56,7 @@ impl<'a> Resolver<'a> {
         self.notes.get(path).and_then(Option::as_ref)
     }
 
-    async fn resolve(&mut self, from: &VaultPath, target: &LinkTarget) -> Resolution {
+    pub(super) async fn resolve(&mut self, from: &VaultPath, target: &LinkTarget) -> Resolution {
         let Some(path) = self.index.resolve(from, &target.path).cloned() else {
             return Resolution::Unresolved;
         };

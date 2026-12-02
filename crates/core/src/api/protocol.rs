@@ -14,9 +14,10 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     AliasRef, ClientId, CoreError, DeleteMode, DirListing, DocEvent, DocSnapshot, Epoch, Event,
-    FileEntry, FileId, FileRef, Heading, LineageId, LinkRef, Mention, NoteMetadata, RenameOptions,
-    RequestId, SearchHit, SessionId, StorageSpec, SubscriptionId, TagCount, TaskRef, Timestamp,
-    UploadId, VaultId, VaultInfo, VaultOptions, VaultPath,
+    FileEntry, FileId, FileRef, Heading, LineageId, LinkRef, LinkSuggestion, LinkTarget, Mention,
+    NoteMetadata, RenameOptions, RequestId, ResolvedTarget, SearchHit, SessionId, StorageSpec,
+    SubscriptionId, TagCount, TaskRef, Timestamp, UploadId, VaultId, VaultInfo, VaultOptions,
+    VaultPath,
 };
 use crate::storage::EntryKind;
 
@@ -444,6 +445,26 @@ pub enum Request {
         limit: u32,
     },
 
+    // The editor's link queries (P1-06c).
+    /// Where link targets written in a note point, and which part of the target note a
+    /// heading or block link names. Reply `resolvedTargets`, one per target, in order.
+    ResolveLinks {
+        /// The note the links are written in; the rules prefer its own folder.
+        from: FileId,
+        /// The targets, as parsed from the text.
+        targets: Vec<LinkTarget>,
+    },
+    /// What to offer after `[[`: notes, aliases, headings or block ids. Reply
+    /// `linkSuggestions`, best first.
+    SuggestLinks {
+        /// The note being written.
+        from: FileId,
+        /// The text typed since `[[`: a name, `name#heading`, `name#^block` or `#heading`.
+        query: String,
+        /// Most entries to return (200 at most).
+        limit: u32,
+    },
+
     // Documents.
     /// Opens a document session. Reply `docSnapshot`; `doc` messages for the session
     /// follow it.
@@ -553,6 +574,8 @@ impl Request {
         RequestSpec::new("outline", "headings", Read, false),
         RequestSpec::new("tasks", "taskRefs", Read, false),
         RequestSpec::new("search", "searchHits", Read, false),
+        RequestSpec::new("resolveLinks", "resolvedTargets", Read, true),
+        RequestSpec::new("suggestLinks", "linkSuggestions", Read, true),
         RequestSpec::new("openDoc", "docSnapshot", Session, true),
         RequestSpec::new("applyUpdate", "unit", Session, true),
         RequestSpec::new("closeDoc", "unit", Session, true),
@@ -615,6 +638,12 @@ impl Request {
             Self::Outline { .. } => RequestSpec::new("outline", "headings", Read, false),
             Self::Tasks { .. } => RequestSpec::new("tasks", "taskRefs", Read, false),
             Self::Search { .. } => RequestSpec::new("search", "searchHits", Read, false),
+            Self::ResolveLinks { .. } => {
+                RequestSpec::new("resolveLinks", "resolvedTargets", Read, true)
+            }
+            Self::SuggestLinks { .. } => {
+                RequestSpec::new("suggestLinks", "linkSuggestions", Read, true)
+            }
             Self::OpenDoc { .. } => RequestSpec::new("openDoc", "docSnapshot", Session, true),
             Self::ApplyUpdate { .. } => RequestSpec::new("applyUpdate", "unit", Session, true),
             Self::CloseDoc { .. } => RequestSpec::new("closeDoc", "unit", Session, true),
@@ -765,6 +794,16 @@ pub enum Reply {
         /// The hits.
         value: Vec<SearchHit>,
     },
+    /// Where link targets point.
+    ResolvedTargets {
+        /// One per target asked about, in order.
+        value: Vec<ResolvedTarget>,
+    },
+    /// Entries for the list after `[[`.
+    LinkSuggestions {
+        /// The entries.
+        value: Vec<LinkSuggestion>,
+    },
     /// An opened document session.
     DocSnapshot {
         /// The whole state.
@@ -802,6 +841,8 @@ impl Reply {
             Self::Headings { .. } => "headings",
             Self::TaskRefs { .. } => "taskRefs",
             Self::SearchHits { .. } => "searchHits",
+            Self::ResolvedTargets { .. } => "resolvedTargets",
+            Self::LinkSuggestions { .. } => "linkSuggestions",
             Self::DocSnapshot { .. } => "docSnapshot",
             Self::Subscribed { .. } => "subscribed",
         }

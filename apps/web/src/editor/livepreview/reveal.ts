@@ -1,4 +1,4 @@
-import type { EditorSelection, EditorState } from "@codemirror/state";
+import { Facet, type EditorSelection, type EditorState } from "@codemirror/state";
 
 /**
  * When a node's Markdown syntax is shown instead of rendered.
@@ -27,8 +27,15 @@ export function selectionTouchesLines(state: EditorState, from: number, to: numb
   return selectionTouches(state.selection, start, end);
 }
 
+/**
+ * For an editor that only shows a note (an embed): no syntax is ever shown, wherever the
+ * selection is. Provide `true`.
+ */
+export const revealDisabled = Facet.define<boolean, boolean>({ combine: (values) => values.includes(true) });
+
 /** Whether the rule shows the syntax of the node at `[from, to]` in this state. */
 export function isRevealed(rule: RevealRule, state: EditorState, from: number, to: number): boolean {
+  if (state.facet(revealDisabled)) return false;
   switch (rule) {
     case "node":
       return selectionTouches(state.selection, from, to);

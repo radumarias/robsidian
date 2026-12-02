@@ -197,22 +197,27 @@ fn five_thousand_notes_created_one_by_one() {
 
     let env = env(44);
     let d = Device::new(&env, Backend::Colocated);
-    let vault = synthetic_vault(std::env::var("PERF_NOTES").map_or(5_000, |n| n.parse().unwrap()), 42);
+    let vault = synthetic_vault(
+        std::env::var("PERF_NOTES").map_or(5_000, |n| n.parse().unwrap()),
+        42,
+    );
     for folder in 0..50 {
-        d.run(d.vault.create_folder(Device::path(&format!("Folder {folder}"))))
-            .unwrap();
+        d.run(
+            d.vault
+                .create_folder(Device::path(&format!("Folder {folder}"))),
+        )
+        .unwrap();
     }
     let mut per_thousand = Vec::new();
     let mut start = Instant::now();
     for (i, (path, text)) in vault.notes.iter().enumerate() {
-        d.run(d.vault.create_note(path.clone(), text.clone())).unwrap();
+        d.run(d.vault.create_note(path.clone(), text.clone()))
+            .unwrap();
         if (i + 1) % 1_000 == 0 {
             per_thousand.push(start.elapsed().as_micros() / 1_000);
             start = Instant::now();
         }
     }
     d.settle();
-    eprintln!(
-        "vault: create_note, us per call for each thousand notes: {per_thousand:?}"
-    );
+    eprintln!("vault: create_note, us per call for each thousand notes: {per_thousand:?}");
 }

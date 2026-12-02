@@ -159,7 +159,7 @@ script there: `pnpm --filter web build && node e2e/live-preview-perf.mjs`.
 | Row | Renderers | Kind |
 |---|---|---|
 | P1-06b (done, see below) | headings, emphasis, strikethrough, highlight, inline code, links, list markers, quotes, task checkboxes, rules | inline |
-| P1-06c | wikilinks and embeds; embeds alone on a line are block widgets with `scanInline` | inline, block |
+| P1-06c (done, see below) | wikilinks, Markdown links to notes, embeds; embeds alone on a line are block widgets | inline, block |
 | P1-06d | code blocks with highlighting, callouts (a `Blockquote` whose first line is `[!type]`) | block |
 | P1-06e | inline math (inline); block math and Mermaid diagrams | inline, block |
 | P1-06f | tables (done: see Tables below) | block |
@@ -274,7 +274,8 @@ the smallest single change:
 row, and the table becomes as wide as it), but typing one in the header makes the header longer
 than the delimiter row, which GFM does not read as a table until a column is added. The
 delimiter row is edited with the align commands, not by hand. The wikilink pattern in cells
-(`tables/inline.ts`) is local until P1-06c adds a wikilink node to the grammar; then the cell
+(`tables/inline.ts`) is still local: P1-06c added the `WikiLink` node, but a table cell is
+parsed by the table renderer, not by the grammar, so it keeps its own pattern; the cell
 renderer should use it.
 
 **Tests.** `tables/model.test.ts` and `tables/commands.test.ts` hold the property-style checks
@@ -356,3 +357,96 @@ source.
 
 Both renderers show the source when the cursor is on any line of the block (reveal rule `lines`) or
 inside the inline formula (`node`), and a click on the rendered widget puts the cursor there.
+
+## Wikilinks and embeds (P1-06c)
+
+### Syntax
+
+`syntax/wikilink.ts` is a `@lezer/markdown` inline extension (`before: "Escape"`) that makes
+`WikiLink` for `[[...]]` and `WikiEmbed` for `![[...]]`, each with `WikiLinkMark` children for
+the brackets. A link is one line, closes at the first `]]`, and is not empty. `editor/links/parse.ts`
+splits the inside into path, heading, block, alias and (for embeds) `|width` or `|WxH`.
+
+### Drawing
+
+| Renderer | Nodes | Kind | Draws |
+|---|---|---|---|
+| `wikilink` | `WikiLink` | inline | the alias, or the note name (`Note > Heading`); brackets hidden |
+| `noteLink` | `Link` whose destination is a note of the vault | inline | the link text, styled as a wikilink |
+| `embed` | `WikiEmbed` | inline | an image (`img.cm-lp-image`, with width and height), a chip for a note or a PDF |
+| `embedBlock` | `Paragraph` that holds `![[` | block | a note embed alone on a line, a placeholder for a PDF |
+
+Reveal is the usual `node` rule for the inline ones; the paragraph is revealed as a whole for
+the block one. A link in `cm-lp-unresolved` is dashed; the others are plain links. Which is
+which comes from the core, not from a guess: see below.
+
+The block renderer asks for `Paragraph`, which is every paragraph, so the registry has a new
+optional `select(node, doc)` that keeps only the paragraphs with `![[`. The text test runs on
+the paragraph's own text, and a 10,000-line document stays inside the block-walk budget (a unit
+test checks the number of nodes that reach `build`). An embed that shares its line with text, or
+sits in a list or a quote, is drawn inline.
+
+`revealDisabled` (a facet) turns the reveal rule off, for the read-only editor inside an embed.
+`refreshLivePreview` (an effect) makes the decorations be built again when the core's answers
+arrive; both are exported from `livepreview/index.ts`.
+
+### Asking the core
+
+`editor/links/host.ts` is the seam. The editor knows paths; a `LinkHost` (`resolve`, `suggest`,
+`readText`, `readBytes`, `open`, `create`, `subscribe`) is what turns them into core calls.
+`vault/session.ts` installs `coreLinkHost` (over `CoreClient`) when a vault opens and removes
+it on close; `idForPath` answers are cached and dropped on structural events. With no host
+(the sample vault) links are drawn as plain links and nothing is asked.
+
+- **Resolution.** The `resolutions` state field holds the core's last answer per target.
+  `linkResolver` (a view plugin) collects the targets, asks `resolveLinks` for the new ones
+  200 ms after an edit, and for all of them 400 ms after a vault change. Links with a heading
+  or a block are asked again after an edit of the note, because the answer depends on its text.
+  The field comes before the block-decoration field in the extension list, so block widgets
+  see an answer in the same transaction.
+- **Following.** Ctrl or Cmd with a click, as for web links (a plain click puts the cursor in the
+  link and shows its text). A resolved note opens in its tab at the heading or block (a link to
+  the note itself scrolls; another note takes the reveal when its text has arrived, and an
+  editor that is only an embedded copy never takes it). An unresolved link makes the note
+  (`createNote`, empty) and opens it. Images and PDFs do not open: there is no tab for them yet.
+- **Autocomplete.** After `[[` or `![[` the list is the core's (`suggestLinks`), shown by
+  CodeMirror's `autocompletion` with its own filtering and sorting turned off. Notes show their
+  path, aliases say `alias of path`, headings the level, block ids an excerpt. Picking writes the
+  shortest form that resolves and closes the brackets (or moves past `]]` that is already there).
+
+### Embeds
+
+- A note embed draws a nested read-only `EditorView` with the same Live Preview extensions, from
+  `readText` (properties stripped), cut to the heading section or block when the link has one.
+  It reloads when the core says the embedded note changed. The nested editor has a link chain:
+  a note that is already in the chain is drawn as an "Embeds itself" placeholder, and the depth
+  is at most `MAX_EMBED_CHAIN` (3). Widgets keep their cleanup per DOM element, since
+  CodeMirror keeps the old DOM of an equal widget and drops the widget object.
+- An image embed reads `readBytes`, makes an object URL, and revokes it when the widget is
+  destroyed. A missing image shows its name, dashed. `|300` sets the width, `|300x200` both.
+- `![[file.pdf]]` is a placeholder with the file name; no viewer yet.
+
+### Checks
+
+- `syntax/wikilink.test.ts`, `editor/links/*.test.ts` and `renderers/wikilinks.test.ts` (parsing,
+  the completion source, the resolver, following, nested embeds, the walk over 10,000 lines).
+- `e2e/live-preview-snapshots.mjs` has four new scenes (`links-cursor-off`, `-dark`,
+  `links-cursor-in-wikilink`, `links-cursor-on-embed`) with a stand-in host (the sample vault has no
+  core), and Ctrl-click checks. `SNAPSHOT_FILTER=links-` runs only these; with `UPDATE_SNAPSHOTS=1`
+  it rewrites only those baselines.
+- `e2e/live-preview-links.mjs` makes a real vault: typing `[[` lists notes and aliases, `Note#`
+  the headings, `Note#^` the block ids, `![[` the notes; picking writes the link; dashed links,
+  Ctrl-click to a heading and to a new note, an embed with its text, and a note that embeds itself.
+- `links/tests/editor.rs` and `link_queries_are_served_through_the_dispatcher` for the core.
+
+### Decisions and limits
+
+- Autocomplete and resolution are core queries only; the editor has no index of notes.
+- Block ids are offered after `#^`, parsed from the note's text by the core.
+- An empty query lists in path order; "recent first" needs a recents list the core does not
+  have yet.
+- Markdown images (`![alt](img.png)`) are still drawn as links; only `![[...]]` embeds are.
+- `readBytes` is not on boundary B yet (see worker-protocol.md); native hosts will serve images
+  through the attachment URL scheme.
+- The editor reads two globals only for tests: `__robsidianTestLinkHost` (a stand-in host, as
+  `TIMINGS_GLOBAL` does for timings).

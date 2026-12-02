@@ -1002,6 +1002,25 @@ input {
   white-space: nowrap;
 }
 
+/* Daily notes and templates settings */
+.settings-group {
+  margin: 0 0 12px;
+  padding: 8px 12px 0;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.settings-group legend {
+  padding: 0 4px;
+  font-size: 0.9em;
+  color: var(--text-muted, inherit);
+}
+.settings-group input[type="text"] {
+  padding: 4px 6px;
+  background: var(--bg-secondary);
+  color: inherit;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+
 /* Search panel */
 .search-panel {
   display: flex;

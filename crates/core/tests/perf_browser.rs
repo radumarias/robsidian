@@ -272,10 +272,7 @@ async fn storage_and_document_budgets_on_opfs() {
     let start = performance_now();
     let mut offset = 0;
     while offset < size {
-        let got = files
-            .read_range(&big, offset, 4 << 20)
-            .await
-            .unwrap();
+        let got = files.read_range(&big, offset, 4 << 20).await.unwrap();
         offset += u64::try_from(got.len()).unwrap();
     }
     let read_attachment_ms = performance_now() - start;
@@ -365,7 +362,10 @@ async fn storage_and_document_budgets_on_opfs() {
         assert!(read_p95 < 20.0, "a read took {read_p95} ms");
         assert!(write_p95 < 100.0, "a write took {write_p95} ms");
         assert!(rename_ms < 100.0, "a folder rename took {rename_ms} ms");
-        assert!(write_peak < 16 << 20 && read_peak < 16 << 20, "streaming held too much");
+        assert!(
+            write_peak < 16 << 20 && read_peak < 16 << 20,
+            "streaming held too much"
+        );
         assert!(ratio < 2.0, "the database is {ratio} times the files");
     }
 }

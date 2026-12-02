@@ -154,6 +154,8 @@ change fail with `interrupted`/`leaderChanged` (see [Leader change](#leader-chan
 | `outline` | `id` | `headings` | read | | `Vault::outline` |
 | `tasks` | `id` (or `null`) | `taskRefs` | read | | `Vault::tasks` |
 | `search` | `query`, `limit` | `searchHits` | read | | `Vault::search` |
+| `resolveLinks` | `from`, `targets` | `resolvedTargets` | read | yes | `Vault::resolve_targets` (P1-06c) |
+| `suggestLinks` | `from`, `query`, `limit` | `linkSuggestions` | read | yes | `Vault::suggest_links` (P1-06c) |
 | `openDoc` | `id` | `docSnapshot` | session | yes | `Vault::open_doc` |
 | `applyUpdate` | `session`, `lineage`, `update` | `unit` | session | yes | `DocSession::apply_update` |
 | `closeDoc` | `session` | `unit` | session | yes | `DocSession::close` |
@@ -352,7 +354,9 @@ answered by each tab's worker as in step 1 and 2.
    writes: a client that needs a write's effect waits for its reply.
 4. **One session's updates are applied in order.** `applyUpdate`s of one session are
    applied in the order received, and its `doc` messages are posted in the order the core
-   made them. Never dropped.
+   made them. Never dropped. An editor may send the next `applyUpdate` before the last is
+   answered (P1-15a): the core gives a session's updates their turns in a strict FIFO, and
+   applies the updates waiting together, merged, in one commit, answering each.
 5. **One upload's chunks are appended in order.** `writeFileCommit` takes effect after
    every chunk sent before it.
 6. **Events before the reply** for the synchronous `entry*`/`folder*` events of a request;
@@ -415,7 +419,7 @@ messages, as JSON:
 
 No vault events, no writes other than `applyUpdate`, and no `local` requests travel on B.
 The editor reaches the vault list and settings through the native UI, not through the web
-view. `ResolveLink` and `SuggestLinks` join the subset when P1-06c adds them; the index queries of P1-04b are not on B (the panels that use them are in the web UI, and the editor autocomplete is P1-06c's).
+view. `ResolveLinks` and `SuggestLinks` (P1-06c) are on B: they are what the editor asks while it draws links and offers the list after `[[`. The index queries of P1-04b are not on B (the panels that use them are in the web UI). `ReadBytes`, which the editor uses for image embeds, is not on B yet; the native bridges serve images through the attachment URL scheme (A-04).
 
 `Request::on_editor_host` (and `editorHost` in `REQUESTS`) is the list the bridge checks.
 Bytes on B are base64 strings, written by the bridge codec, not by a `serde` impl on the
@@ -553,12 +557,31 @@ Gaps, left to later rows:
 - **Unsent edits at a reload.** A note's edits are durable once `applyUpdate` is answered
   (the core keeps each update in its state store, and `data-doc-sync="synced"` on the
   editor shows it). Keystrokes still in flight when the tab is reloaded or closed are
-  lost, since a worker cannot finish work during `pagehide`.
+  lost, since a worker cannot finish work during `pagehide`. P1-15a made that window as
+  small as it can be: see [What P1-15a changed](#what-p1-15a-changed).
 - **UI state is not keyed by vault.** Layout and bookmarks stay in `localStorage` as
   before; tabs of notes the opened vault does not have are closed when it opens.
 - **No memory-vault fallback** when OPFS sync access handles are missing: opening fails
   and the picker shows the error. `?vault=sample` shows the in-memory sample vault the
-  app had before, which the older end-to-end tests use.
+  app had before, which the older end-to-end tests use. P1-15a kept it so, on purpose,
+  and made the message plain (below).
+
+## What P1-15a changed
+
+| Piece | Was | Now |
+|---|---|---|
+| The editor (`apps/web/src/editor/yjs/coreSource.ts`) | One `applyUpdate` at a time; edits made meanwhile waited in the page, merged | Each task's edits are sent in that task, without waiting for the reply before. The reply comes back as a message task, which Chromium runs after pending input, so while typing fast the old queue held up to 100 ms of edits in the page, where a killed tab loses them |
+| `DocSession::apply_update` | One at a time behind an `async_lock::Mutex` | A strict FIFO of turns (`async_lock` has no starvation guard on Wasm, so a woken waiter could lose to a newer one), and a group commit: the caller that gets the turn applies every update waiting, merged, and answers each. A malformed update fails alone; updates of another lineage are their own group |
+| `WebEnv::yield_now` | `setTimeout(0)` | A message on one `MessageChannel` in the worker. Browsers clamp nested timers to 4 ms, and with requests overlapping every yield of the core paid it |
+| The picker without sync access handles | "The vault did not open" and the bare error text | "Vaults cannot be stored in this browser", what to do, and the sample vault as an explicit choice labelled "nothing is saved"; no automatic memory vault |
+
+No `pagehide` or `visibilitychange` flush was added: nothing waits in the page any more,
+and a worker is terminated with its document, so a message posted during `pagehide` may
+never be read. The loss window measured, and the kill test, are in
+[storage.md](storage.md#crash-safety-in-the-browser).
+
+Still a gap: a second tab on the same vault is told the vault is open elsewhere; follower
+forwarding is a later row.
 
 ## What P1-04b wired
 

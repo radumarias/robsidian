@@ -14,7 +14,10 @@ use robsidian_core::index::synthetic::synthetic_vault;
 
 fn main() {
     let mut args = std::env::args().skip(1);
-    let dir = PathBuf::from(args.next().expect("usage: synthetic_vault <dir> [notes] [seed]"));
+    let dir = PathBuf::from(
+        args.next()
+            .expect("usage: synthetic_vault <dir> [notes] [seed]"),
+    );
     let notes = args.next().map_or(5_000, |n| n.parse().expect("notes"));
     let seed = args.next().map_or(42, |s| s.parse().expect("seed"));
     let vault = synthetic_vault(notes, seed);

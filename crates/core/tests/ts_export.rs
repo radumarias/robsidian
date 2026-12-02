@@ -14,12 +14,13 @@ use std::path::{Path, PathBuf};
 use robsidian_core::api::{
     AliasRef, BlockId, Callout, ClientId, ClientMessage, ControlMessage, CoreError, DeleteMode,
     DirListing, DocEvent, DocSnapshot, EntryKind, Epoch, ErrorCode, ErrorKind, Event, FileEntry,
-    FileId, FileKind, FileList, FileRef, Fold, Frontmatter, Heading, LineageId, Link, LinkKind,
-    LinkOrigin, LinkRef, LinkTarget, ListedFile, Mention, NoteMetadata, Origin, Outcome,
-    PROTOCOL_VERSION, PropertyLink, PropertyValue, RenameOptions, Reply, Request, RequestId, Role,
-    SearchHit, ServerMessage, SessionId, Snippet, SnippetMark, Span, StorageCaps, StorageSpec,
-    SubscriptionId, TabMessage, Tag, TagCount, Task, TaskRef, Timestamp, UploadId, VaultId,
-    VaultInfo, VaultOptions, VaultPath, VaultState, VaultSummary,
+    FileId, FileKind, FileList, FileRef, Fold, Fragment, Frontmatter, Heading, LineageId, Link,
+    LinkKind, LinkOrigin, LinkRef, LinkSuggestion, LinkTarget, ListedFile, Mention, NoteMetadata,
+    Origin, Outcome, PROTOCOL_VERSION, PropertyLink, PropertyValue, RenameOptions, Reply, Request,
+    RequestId, Resolution, ResolvedTarget, Role, SearchHit, ServerMessage, SessionId, Snippet,
+    SnippetMark, Span, StorageCaps, StorageSpec, SubscriptionId, SuggestionKind, TabMessage, Tag,
+    TagCount, Task, TaskRef, Timestamp, UploadId, VaultId, VaultInfo, VaultOptions, VaultPath,
+    VaultState, VaultSummary,
 };
 use ts_rs::{Config, TS};
 
@@ -85,6 +86,12 @@ macro_rules! for_each_type {
             SnippetMark,
             TagCount,
             TaskRef,
+            // Editor link queries (P1-06c)
+            Fragment,
+            LinkSuggestion,
+            Resolution,
+            ResolvedTarget,
+            SuggestionKind,
             // Documents
             DocEvent,
             DocSnapshot,

@@ -115,7 +115,9 @@ fn classes_and_the_editor_host_subset_follow_the_note() {
             "aliases",
             "outline",
             "tasks",
-            "search"
+            "search",
+            "resolveLinks",
+            "suggestLinks"
         ]
     );
     let editor_host: Vec<_> = samples::requests()
@@ -130,6 +132,8 @@ fn classes_and_the_editor_host_subset_follow_the_note() {
             "idForPath",
             "readText",
             "metadata",
+            "resolveLinks",
+            "suggestLinks",
             "openDoc",
             "applyUpdate",
             "closeDoc"
