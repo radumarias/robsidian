@@ -1,5 +1,6 @@
 import { closeBrackets, closeBracketsKeymap } from "@codemirror/autocomplete";
 import { defaultKeymap } from "@codemirror/commands";
+import { languages } from "@codemirror/language-data";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { indentUnit } from "@codemirror/language";
 import { search, searchKeymap } from "@codemirror/search";
@@ -8,6 +9,7 @@ import { crosshairCursor, drawSelection, dropCursor, EditorView, keymap, placeho
 import { mathSyntax } from "./math/syntax.ts";
 import { markdownKeymap } from "./keymap.ts";
 import { livePreviewExtensions } from "./livepreview/index.ts";
+import { livePreviewMarkdown } from "./livepreview/syntax/index.ts";
 import { pasteExtension } from "./paste.ts";
 import { editorThemeExtensions } from "./theme.ts";
 
@@ -16,7 +18,7 @@ export function baseExtensions(): Extension[] {
   return [
     // GFM: tables, task lists, strikethrough, autolinks. The language's own keymap is off; ours
     // is in `markdownKeymap`.
-    markdown({ base: markdownLanguage, addKeymap: false, extensions: [mathSyntax] }),
+    markdown({ base: markdownLanguage, addKeymap: false, extensions: [...livePreviewMarkdown, mathSyntax], codeLanguages: languages }),
     EditorView.lineWrapping,
     EditorState.allowMultipleSelections.of(true),
     drawSelection(),
