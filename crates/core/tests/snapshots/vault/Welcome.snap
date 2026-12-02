@@ -1,0 +1,129 @@
+---
+source: crates/core/tests/markdown_fixture.rs
+input_file: fixtures/vaults/sample/Welcome.md
+---
+{
+  "frontmatter": {
+    "span": {"start": 0, "end": 117, "line": 1},
+    "properties": {
+      "title": "Welcome to the vault",
+      "aliases": ["Home", "Start here"],
+      "tags": ["meta", "index"],
+      "cssclasses": ["wide-page"]
+    },
+    "error": null
+  },
+  "title": "Welcome to the vault",
+  "aliases": ["Home", "Start here"],
+  "frontmatter_tags": ["meta", "index"],
+  "tags": [
+    {
+      "name": "meta",
+      "span": {"start": 738, "end": 743, "line": 29}
+    },
+    {
+      "name": "index",
+      "span": {"start": 802, "end": 808, "line": 31}
+    }
+  ],
+  "links": [
+    {
+      "kind": "wiki",
+      "target": {"path": "Projects/Robsidian Roadmap", "heading": null, "block": null},
+      "alias": "The roadmap",
+      "span": {"start": 285, "end": 327, "line": 19}
+    },
+    {
+      "kind": "wiki",
+      "target": {"path": "Projects/Kanban Board", "heading": null, "block": null},
+      "alias": null,
+      "span": {"start": 336, "end": 361, "line": 19}
+    },
+    {
+      "kind": "wiki",
+      "target": {"path": "Daily/2026-12-01", "heading": null, "block": null},
+      "alias": null,
+      "span": {"start": 378, "end": 398, "line": 20}
+    },
+    {
+      "kind": "wiki",
+      "target": {"path": "Ada Lovelace", "heading": null, "block": null},
+      "alias": null,
+      "span": {"start": 409, "end": 425, "line": 21}
+    },
+    {
+      "kind": "wiki",
+      "target": {"path": "Grace Hopper", "heading": null, "block": null},
+      "alias": "Grace",
+      "span": {"start": 427, "end": 449, "line": 21}
+    },
+    {
+      "kind": "wiki",
+      "target": {"path": "Markdown Syntax Tour", "heading": null, "block": null},
+      "alias": null,
+      "span": {"start": 501, "end": 525, "line": 22}
+    },
+    {
+      "kind": "markdown",
+      "target": {"path": "Projects/Website Redesign.md", "heading": null, "block": null},
+      "alias": "Website redesign",
+      "span": {"start": 551, "end": 601, "line": 23}
+    },
+    {
+      "kind": "wiki",
+      "target": {"path": "日本語のノート", "heading": null, "block": null},
+      "alias": null,
+      "span": {"start": 628, "end": 653, "line": 24}
+    },
+    {
+      "kind": "wiki",
+      "target": {"path": "Ünïcode Café", "heading": null, "block": null},
+      "alias": null,
+      "span": {"start": 655, "end": 674, "line": 24}
+    },
+    {
+      "kind": "wiki",
+      "target": {"path": "Заметки", "heading": null, "block": null},
+      "alias": null,
+      "span": {"start": 679, "end": 697, "line": 24}
+    },
+    {
+      "kind": "wiki",
+      "target": {"path": "Tags Showcase", "heading": null, "block": null},
+      "alias": null,
+      "span": {"start": 782, "end": 799, "line": 29}
+    }
+  ],
+  "embeds": [
+    {
+      "kind": "wiki",
+      "target": {"path": "pixel.png", "heading": null, "block": null},
+      "alias": "40",
+      "span": {"start": 699, "end": 716, "line": 26}
+    }
+  ],
+  "property_links": [],
+  "headings": [
+    {
+      "level": 1,
+      "text": "Welcome",
+      "span": {"start": 119, "end": 128, "line": 12}
+    },
+    {
+      "level": 2,
+      "text": "Where to go next",
+      "span": {"start": 262, "end": 281, "line": 17}
+    }
+  ],
+  "block_ids": [],
+  "callouts": [
+    {
+      "kind": "tip",
+      "fold": null,
+      "title": "Tags",
+      "metadata": null,
+      "span": {"start": 718, "end": 800, "line": 28}
+    }
+  ],
+  "tasks": []
+}

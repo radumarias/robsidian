@@ -1,0 +1,2 @@
+# Fixture vaults are byte-exact: snapshots hold byte offsets, so no line-ending conversion.
+fixtures/vaults/** -text

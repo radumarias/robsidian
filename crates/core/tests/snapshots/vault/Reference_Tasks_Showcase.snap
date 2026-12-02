@@ -1,0 +1,375 @@
+---
+source: crates/core/tests/markdown_fixture.rs
+input_file: fixtures/vaults/sample/Reference/Tasks Showcase.md
+---
+{
+  "frontmatter": {
+    "span": {"start": 0, "end": 32, "line": 1},
+    "properties": {
+      "tags": ["reference", "tasks"]
+    },
+    "error": null
+  },
+  "title": null,
+  "aliases": [],
+  "frontmatter_tags": ["reference", "tasks"],
+  "tags": [
+    {
+      "name": "work",
+      "span": {"start": 949, "end": 954, "line": 47}
+    },
+    {
+      "name": "work/urgent",
+      "span": {"start": 955, "end": 967, "line": 47}
+    }
+  ],
+  "links": [
+    {
+      "kind": "wiki",
+      "target": {"path": "Welcome", "heading": null, "block": null},
+      "alias": null,
+      "span": {"start": 979, "end": 990, "line": 47}
+    }
+  ],
+  "embeds": [],
+  "property_links": [],
+  "headings": [
+    {
+      "level": 1,
+      "text": "Tasks Showcase",
+      "span": {"start": 33, "end": 49, "line": 4}
+    },
+    {
+      "level": 2,
+      "text": "Statuses",
+      "span": {"start": 128, "end": 139, "line": 8}
+    },
+    {
+      "level": 2,
+      "text": "Tasks plugin",
+      "span": {"start": 452, "end": 467, "line": 34}
+    },
+    {
+      "level": 2,
+      "text": "Subtasks",
+      "span": {"start": 1059, "end": 1070, "line": 50}
+    },
+    {
+      "level": 2,
+      "text": "Other shapes",
+      "span": {"start": 1208, "end": 1223, "line": 59}
+    }
+  ],
+  "block_ids": [],
+  "callouts": [],
+  "tasks": [
+    {
+      "status": " ",
+      "checked": false,
+      "text": "To do",
+      "depth": 0,
+      "span": {"start": 141, "end": 152, "line": 10}
+    },
+    {
+      "status": "x",
+      "checked": true,
+      "text": "Done",
+      "depth": 0,
+      "span": {"start": 153, "end": 163, "line": 11}
+    },
+    {
+      "status": "X",
+      "checked": true,
+      "text": "Done, upper case",
+      "depth": 0,
+      "span": {"start": 164, "end": 186, "line": 12}
+    },
+    {
+      "status": "/",
+      "checked": true,
+      "text": "In progress",
+      "depth": 0,
+      "span": {"start": 187, "end": 204, "line": 13}
+    },
+    {
+      "status": "-",
+      "checked": true,
+      "text": "Cancelled",
+      "depth": 0,
+      "span": {"start": 205, "end": 220, "line": 14}
+    },
+    {
+      "status": ">",
+      "checked": true,
+      "text": "Forwarded",
+      "depth": 0,
+      "span": {"start": 221, "end": 236, "line": 15}
+    },
+    {
+      "status": "<",
+      "checked": true,
+      "text": "Scheduled",
+      "depth": 0,
+      "span": {"start": 237, "end": 252, "line": 16}
+    },
+    {
+      "status": "?",
+      "checked": true,
+      "text": "Question",
+      "depth": 0,
+      "span": {"start": 253, "end": 267, "line": 17}
+    },
+    {
+      "status": "!",
+      "checked": true,
+      "text": "Important",
+      "depth": 0,
+      "span": {"start": 268, "end": 283, "line": 18}
+    },
+    {
+      "status": "*",
+      "checked": true,
+      "text": "Star",
+      "depth": 0,
+      "span": {"start": 284, "end": 294, "line": 19}
+    },
+    {
+      "status": "\"",
+      "checked": true,
+      "text": "Quote",
+      "depth": 0,
+      "span": {"start": 295, "end": 306, "line": 20}
+    },
+    {
+      "status": "l",
+      "checked": true,
+      "text": "Location",
+      "depth": 0,
+      "span": {"start": 307, "end": 321, "line": 21}
+    },
+    {
+      "status": "b",
+      "checked": true,
+      "text": "Bookmark",
+      "depth": 0,
+      "span": {"start": 322, "end": 336, "line": 22}
+    },
+    {
+      "status": "i",
+      "checked": true,
+      "text": "Information",
+      "depth": 0,
+      "span": {"start": 337, "end": 354, "line": 23}
+    },
+    {
+      "status": "S",
+      "checked": true,
+      "text": "Savings",
+      "depth": 0,
+      "span": {"start": 355, "end": 368, "line": 24}
+    },
+    {
+      "status": "I",
+      "checked": true,
+      "text": "Idea",
+      "depth": 0,
+      "span": {"start": 369, "end": 379, "line": 25}
+    },
+    {
+      "status": "p",
+      "checked": true,
+      "text": "Pro",
+      "depth": 0,
+      "span": {"start": 380, "end": 389, "line": 26}
+    },
+    {
+      "status": "c",
+      "checked": true,
+      "text": "Con",
+      "depth": 0,
+      "span": {"start": 390, "end": 399, "line": 27}
+    },
+    {
+      "status": "f",
+      "checked": true,
+      "text": "Fire",
+      "depth": 0,
+      "span": {"start": 400, "end": 410, "line": 28}
+    },
+    {
+      "status": "k",
+      "checked": true,
+      "text": "Key",
+      "depth": 0,
+      "span": {"start": 411, "end": 420, "line": 29}
+    },
+    {
+      "status": "w",
+      "checked": true,
+      "text": "Win",
+      "depth": 0,
+      "span": {"start": 421, "end": 430, "line": 30}
+    },
+    {
+      "status": "u",
+      "checked": true,
+      "text": "Up",
+      "depth": 0,
+      "span": {"start": 431, "end": 439, "line": 31}
+    },
+    {
+      "status": "d",
+      "checked": true,
+      "text": "Down",
+      "depth": 0,
+      "span": {"start": 440, "end": 450, "line": 32}
+    },
+    {
+      "status": " ",
+      "checked": false,
+      "text": "Highest priority 🔺 📅 2026-12-05",
+      "depth": 0,
+      "span": {"start": 469, "end": 512, "line": 36}
+    },
+    {
+      "status": " ",
+      "checked": false,
+      "text": "High priority ⏫ 📅 2026-12-06",
+      "depth": 0,
+      "span": {"start": 513, "end": 552, "line": 37}
+    },
+    {
+      "status": " ",
+      "checked": false,
+      "text": "Medium priority 🔼",
+      "depth": 0,
+      "span": {"start": 553, "end": 579, "line": 38}
+    },
+    {
+      "status": " ",
+      "checked": false,
+      "text": "Low priority 🔽",
+      "depth": 0,
+      "span": {"start": 580, "end": 603, "line": 39}
+    },
+    {
+      "status": " ",
+      "checked": false,
+      "text": "Lowest priority ⏬",
+      "depth": 0,
+      "span": {"start": 604, "end": 629, "line": 40}
+    },
+    {
+      "status": " ",
+      "checked": false,
+      "text": "Created ➕ 2026-12-01 🛫 2026-12-03 ⏳ 2026-12-04 📅 2026-12-05",
+      "depth": 0,
+      "span": {"start": 630, "end": 705, "line": 41}
+    },
+    {
+      "status": "x",
+      "checked": true,
+      "text": "Completed ✅ 2026-12-01 📅 2026-11-30",
+      "depth": 0,
+      "span": {"start": 706, "end": 752, "line": 42}
+    },
+    {
+      "status": "-",
+      "checked": true,
+      "text": "Cancelled ❌ 2026-12-01",
+      "depth": 0,
+      "span": {"start": 753, "end": 783, "line": 43}
+    },
+    {
+      "status": " ",
+      "checked": false,
+      "text": "Recurring 🔁 every week on Sunday 📅 2026-12-06",
+      "depth": 0,
+      "span": {"start": 784, "end": 841, "line": 44}
+    },
+    {
+      "status": " ",
+      "checked": false,
+      "text": "Recurring when done 🔁 every 2 days when done",
+      "depth": 0,
+      "span": {"start": 842, "end": 895, "line": 45}
+    },
+    {
+      "status": " ",
+      "checked": false,
+      "text": "Blocked 🆔 abc123 ⛔ def456",
+      "depth": 0,
+      "span": {"start": 896, "end": 932, "line": 46}
+    },
+    {
+      "status": " ",
+      "checked": false,
+      "text": "With tags #work #work/urgent and a link [[Welcome]]",
+      "depth": 0,
+      "span": {"start": 933, "end": 990, "line": 47}
+    },
+    {
+      "status": " ",
+      "checked": false,
+      "text": "With dataview style [due:: 2026-12-10] and [priority:: high]",
+      "depth": 0,
+      "span": {"start": 991, "end": 1057, "line": 48}
+    },
+    {
+      "status": " ",
+      "checked": false,
+      "text": "Parent task",
+      "depth": 0,
+      "span": {"start": 1072, "end": 1089, "line": 52}
+    },
+    {
+      "status": "x",
+      "checked": true,
+      "text": "Child task one",
+      "depth": 1,
+      "span": {"start": 1092, "end": 1112, "line": 53}
+    },
+    {
+      "status": " ",
+      "checked": false,
+      "text": "Child task two",
+      "depth": 1,
+      "span": {"start": 1115, "end": 1135, "line": 54}
+    },
+    {
+      "status": " ",
+      "checked": false,
+      "text": "Grandchild task",
+      "depth": 2,
+      "span": {"start": 1140, "end": 1161, "line": 55}
+    },
+    {
+      "status": " ",
+      "checked": false,
+      "text": "Task under a plain item",
+      "depth": 1,
+      "span": {"start": 1177, "end": 1206, "line": 57}
+    },
+    {
+      "status": " ",
+      "checked": false,
+      "text": "Numbered task",
+      "depth": 0,
+      "span": {"start": 1225, "end": 1245, "line": 61}
+    },
+    {
+      "status": "x",
+      "checked": true,
+      "text": "Numbered done",
+      "depth": 0,
+      "span": {"start": 1246, "end": 1266, "line": 62}
+    },
+    {
+      "status": " ",
+      "checked": false,
+      "text": "Task with a continuation line",
+      "depth": 0,
+      "span": {"start": 1268, "end": 1303, "line": 64}
+    }
+  ]
+}

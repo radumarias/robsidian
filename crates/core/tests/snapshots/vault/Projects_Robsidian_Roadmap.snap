@@ -1,0 +1,200 @@
+---
+source: crates/core/tests/markdown_fixture.rs
+input_file: fixtures/vaults/sample/Projects/Robsidian Roadmap.md
+---
+{
+  "frontmatter": {
+    "span": {"start": 0, "end": 287, "line": 1},
+    "properties": {
+      "title": "Robsidian Roadmap",
+      "status": "active",
+      "priority": 1,
+      "progress": 0.35,
+      "started": "2026-09-01",
+      "due": "2027-03-31T17:00:00",
+      "done": false,
+      "owner": "[[Ada Lovelace]]",
+      "related": ["[[Website Redesign]]", "[[Kanban Board|Board]]"],
+      "aliases": ["Roadmap", "Plan"],
+      "tags": ["project", "project/robsidian"]
+    },
+    "error": null
+  },
+  "title": "Robsidian Roadmap",
+  "aliases": ["Roadmap", "Plan"],
+  "frontmatter_tags": ["project", "project/robsidian"],
+  "tags": [
+    {
+      "name": "project/robsidian/p0",
+      "span": {"start": 536, "end": 557, "line": 27}
+    },
+    {
+      "name": "risk",
+      "span": {"start": 1004, "end": 1009, "line": 45}
+    }
+  ],
+  "links": [
+    {
+      "kind": "wiki",
+      "target": {"path": "Ada Lovelace", "heading": null, "block": null},
+      "alias": null,
+      "span": {"start": 317, "end": 333, "line": 21}
+    },
+    {
+      "kind": "wiki",
+      "target": {"path": "Kanban Board", "heading": "Doing", "block": null},
+      "alias": "board",
+      "span": {"start": 370, "end": 398, "line": 21}
+    },
+    {
+      "kind": "wiki",
+      "target": {"path": "Block References", "heading": null, "block": "quote-1"},
+      "alias": null,
+      "span": {"start": 909, "end": 938, "line": 42}
+    },
+    {
+      "kind": "wiki",
+      "target": {"path": "2027-01-15", "heading": null, "block": null},
+      "alias": null,
+      "span": {"start": 983, "end": 997, "line": 45}
+    }
+  ],
+  "embeds": [],
+  "property_links": [
+    {
+      "key": "owner",
+      "target": {"path": "Ada Lovelace", "heading": null, "block": null},
+      "alias": null
+    },
+    {
+      "key": "related",
+      "target": {"path": "Website Redesign", "heading": null, "block": null},
+      "alias": null
+    },
+    {
+      "key": "related",
+      "target": {"path": "Kanban Board", "heading": null, "block": null},
+      "alias": "Board"
+    }
+  ],
+  "headings": [
+    {
+      "level": 1,
+      "text": "Robsidian Roadmap",
+      "span": {"start": 289, "end": 308, "line": 19}
+    },
+    {
+      "level": 2,
+      "text": "Phase 0: foundations",
+      "span": {"start": 401, "end": 424, "line": 23}
+    },
+    {
+      "level": 2,
+      "text": "Phase 1: web MVP",
+      "span": {"start": 691, "end": 710, "line": 33}
+    },
+    {
+      "level": 3,
+      "text": "Open questions",
+      "span": {"start": 790, "end": 819, "line": 39}
+    }
+  ],
+  "block_ids": [
+    {
+      "id": "questions",
+      "span": {"start": 809, "end": 819, "line": 39}
+    },
+    {
+      "id": "summary",
+      "span": {"start": 1053, "end": 1061, "line": 47}
+    }
+  ],
+  "callouts": [
+    {
+      "kind": "question",
+      "fold": "collapsed",
+      "title": "Which index do we need?",
+      "metadata": null,
+      "span": {"start": 821, "end": 939, "line": 41}
+    },
+    {
+      "kind": "warning",
+      "fold": null,
+      "title": "Deadline",
+      "metadata": null,
+      "span": {"start": 941, "end": 1021, "line": 44}
+    }
+  ],
+  "tasks": [
+    {
+      "status": "x",
+      "checked": true,
+      "text": "Scaffold the workspace ✅ 2026-11-20",
+      "depth": 0,
+      "span": {"start": 426, "end": 469, "line": 25}
+    },
+    {
+      "status": "x",
+      "checked": true,
+      "text": "Pick the Markdown parser ✅ 2026-11-27",
+      "depth": 0,
+      "span": {"start": 470, "end": 515, "line": 26}
+    },
+    {
+      "status": "/",
+      "checked": true,
+      "text": "Fixture vault #project/robsidian/p0",
+      "depth": 0,
+      "span": {"start": 516, "end": 557, "line": 27}
+    },
+    {
+      "status": "x",
+      "checked": true,
+      "text": "Write the notes",
+      "depth": 1,
+      "span": {"start": 560, "end": 581, "line": 28}
+    },
+    {
+      "status": " ",
+      "checked": false,
+      "text": "Review the snapshots",
+      "depth": 1,
+      "span": {"start": 584, "end": 610, "line": 29}
+    },
+    {
+      "status": " ",
+      "checked": false,
+      "text": "Fix what the review finds",
+      "depth": 2,
+      "span": {"start": 615, "end": 646, "line": 30}
+    },
+    {
+      "status": " ",
+      "checked": false,
+      "text": "Wasm build in CI ⏫ 📅 2026-12-10",
+      "depth": 0,
+      "span": {"start": 647, "end": 689, "line": 31}
+    },
+    {
+      "status": " ",
+      "checked": false,
+      "text": "Editor shell 🔼 🛫 2026-12-15",
+      "depth": 0,
+      "span": {"start": 712, "end": 752, "line": 35}
+    },
+    {
+      "status": " ",
+      "checked": false,
+      "text": "Import a vault",
+      "depth": 0,
+      "span": {"start": 753, "end": 774, "line": 36}
+    },
+    {
+      "status": " ",
+      "checked": false,
+      "text": "Search",
+      "depth": 0,
+      "span": {"start": 775, "end": 788, "line": 37}
+    }
+  ]
+}
