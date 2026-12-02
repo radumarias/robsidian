@@ -2,6 +2,8 @@ import { create } from "zustand";
 import { CoreRequestError, type CoreClient } from "../core/client.ts";
 import type { SubscriptionId, VaultInfo, VaultSummary } from "../core/protocol.gen.ts";
 import { getDocumentSourceFactory, setDocumentSourceFactory, type DocumentSourceFactory } from "../editor/source.ts";
+import { coreLinkHost } from "../editor/links/coreHost.ts";
+import { setLinkHost } from "../editor/links/host.ts";
 import { coreDocumentSource, type NoteSession } from "../editor/yjs/coreSource.ts";
 import { CoreTreeSource } from "../filetree/core.ts";
 import type { TreeEntry } from "../filetree/model.ts";
@@ -38,7 +40,7 @@ export interface VaultSessionDeps {
   client: () => Pick<CoreClient, "request" | "onEvent" | "onDoc" | "onEpoch">;
   storage: KeyValueStorage;
   /** The tree's switchable source. */
-  tree: { setTarget(next: VaultTreeSource): Promise<TreeEntry[]> };
+  tree: { setTarget(next: VaultTreeSource): Promise<TreeEntry[]>; createNote?(path: string): Promise<void> };
   /** The sample vault the tree goes back to when the vault closes. */
   sample: VaultTreeSource;
   shell: { getState(): { layout: LayoutState; dispatch(action: LayoutAction): void } };
@@ -100,6 +102,16 @@ export function createVaultSession(deps: VaultSessionDeps) {
     });
   };
 
+  /** Links in the editors resolve, autocomplete and open through the open vault's core. */
+  const installLinkHost = () =>
+    setLinkHost(
+      coreLinkHost({
+        client: client(),
+        openNote: (path, title) => shell.getState().dispatch({ type: "openTab", path, title }),
+        createNote: (path) => (tree.createNote ? tree.createNote(path) : Promise.reject(new Error("the tree cannot create notes"))),
+      }),
+    );
+
   const api = {
     use,
 
@@ -160,6 +172,7 @@ export function createVaultSession(deps: VaultSessionDeps) {
       storage.setItem(LAST_VAULT_KEY, vaultId);
       sub = (await client().request<"subscribe">({ type: "subscribe" })).value;
       installVaultDocuments();
+      installLinkHost();
       const entries = await tree.setTarget(new CoreTreeSource(client()));
       closeMissingTabs(entries);
       set({ phase: { phase: "open", info } });
@@ -170,6 +183,7 @@ export function createVaultSession(deps: VaultSessionDeps) {
       // Edits still on their way reach the vault before it closes.
       await Promise.all([...notes].map((n) => n.close()));
       notes.clear();
+      setLinkHost(null);
       if (previousFactory) {
         setDocumentSourceFactory(previousFactory);
         previousFactory = null;

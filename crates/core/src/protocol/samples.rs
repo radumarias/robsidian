@@ -12,9 +12,10 @@
 use crate::api::{
     AliasRef, ClientId, ClientMessage, ControlMessage, CoreError, DeleteMode, DirListing, DocEvent,
     DocSnapshot, EntryKind, Epoch, ErrorCode, ErrorKind, Event, FileEntry, FileId, FileKind,
-    FileList, FileRef, LineageId, LinkKind, LinkOrigin, LinkRef, LinkTarget, ListedFile, Mention,
-    Origin, Outcome, PROTOCOL_VERSION, RenameOptions, Reply, Request, RequestId, Role, SearchHit,
-    ServerMessage, SessionId, Snippet, SnippetMark, Span, StorageCaps, StorageSpec, SubscriptionId,
+    FileList, FileRef, Fragment, LineageId, LinkKind, LinkOrigin, LinkRef, LinkSuggestion,
+    LinkTarget, ListedFile, Mention, Origin, Outcome, PROTOCOL_VERSION, RenameOptions, Reply,
+    Request, RequestId, Resolution, ResolvedTarget, Role, SearchHit, ServerMessage, SessionId,
+    Snippet, SnippetMark, Span, StorageCaps, StorageSpec, SubscriptionId, SuggestionKind,
     TabMessage, TagCount, TaskRef, Timestamp, UploadId, VaultId, VaultInfo, VaultOptions,
     VaultPath, VaultState, VaultSummary,
 };
@@ -330,6 +331,19 @@ pub fn requests() -> Vec<Request> {
             query: "\"to do\" 会議".to_owned(),
             limit: 50,
         },
+        Request::ResolveLinks {
+            from: file_id(),
+            targets: vec![LinkTarget {
+                path: "Target".to_owned(),
+                heading: Some("Section".to_owned()),
+                block: None,
+            }],
+        },
+        Request::SuggestLinks {
+            from: file_id(),
+            query: "Caf#intro".to_owned(),
+            limit: 20,
+        },
         Request::OpenDoc { id: file_id() },
         Request::ApplyUpdate {
             session: SessionId(7),
@@ -453,6 +467,37 @@ pub fn replies() -> Vec<Reply> {
                 path: path("Notes/Café 日本.md"),
                 title: "Café 日本".to_owned(),
                 snippet: snippet(),
+            }],
+        },
+        Reply::ResolvedTargets {
+            value: vec![
+                ResolvedTarget {
+                    resolution: Resolution::Resolved {
+                        id: file_id(),
+                        path: path("Target.md"),
+                        fragment: Fragment::Heading,
+                    },
+                    range: Some(Span {
+                        start: 4,
+                        end: 40,
+                        line: 2,
+                    }),
+                },
+                ResolvedTarget {
+                    resolution: Resolution::Unresolved,
+                    range: None,
+                },
+            ],
+        },
+        Reply::LinkSuggestions {
+            value: vec![LinkSuggestion {
+                kind: SuggestionKind::Heading,
+                id: file_id(),
+                path: path("Notes/Café 日本.md"),
+                label: "Intro".to_owned(),
+                insert: "Café 日本#Intro".to_owned(),
+                level: Some(2),
+                detail: None,
             }],
         },
         Reply::DocSnapshot {

@@ -6,6 +6,7 @@
 )]
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "tests")]
 
+mod editor;
 mod fixture;
 #[cfg(not(target_family = "wasm"))]
 pub(crate) mod generate;

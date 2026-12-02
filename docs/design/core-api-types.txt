@@ -65,6 +65,13 @@ SnippetMark
 TagCount
 TaskRef
 
+# Editor link queries (P1-06c)
+Fragment
+LinkSuggestion
+Resolution
+ResolvedTarget
+SuggestionKind
+
 # Documents
 DocEvent
 DocSnapshot

@@ -8,6 +8,8 @@ import { EditorState, Prec, type Extension } from "@codemirror/state";
 import { crosshairCursor, drawSelection, dropCursor, EditorView, keymap, placeholder, rectangularSelection } from "@codemirror/view";
 import { mathSyntax } from "./math/syntax.ts";
 import { markdownKeymap } from "./keymap.ts";
+import { embedExtensions } from "./links/host.ts";
+import { linkExtensions } from "./links/index.ts";
 import { livePreviewExtensions } from "./livepreview/index.ts";
 import { livePreviewMarkdown } from "./livepreview/syntax/index.ts";
 import { pasteExtension } from "./paste.ts";
@@ -37,8 +39,13 @@ export function baseExtensions(): Extension[] {
     Prec.high(keymap.of([...markdownKeymap, ...closeBracketsKeymap])),
     keymap.of([...searchKeymap, ...defaultKeymap]),
     editorThemeExtensions,
+    // Links: resolution through the core, Mod-click, autocomplete after `[[`. Before Live
+    // Preview, whose decorations read what it keeps.
+    linkExtensions,
     // Live Preview hides syntax away from the cursor; Mod-e switches to source mode.
     livePreviewExtensions(),
+    // An embedded note is shown in a read-only editor made from these.
+    embedExtensions.of(() => baseExtensions()),
   ];
 }
 

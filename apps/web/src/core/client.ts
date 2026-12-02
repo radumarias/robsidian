@@ -12,10 +12,13 @@ import {
   type FileRef,
   type Heading,
   type LinkRef,
+  type LinkSuggestion,
+  type LinkTarget,
   type Mention,
   type ReplyFor,
   type Request,
   type RequestId,
+  type ResolvedTarget,
   type Role,
   type SearchHit,
   type ServerMessage,
@@ -222,6 +225,18 @@ export class CoreClient {
   /** Full-text search: words that must all match as the start of a word, and "quoted phrases". */
   async search(query: string, limit = 50, options?: RequestOptions): Promise<SearchHit[]> {
     return (await this.request<"search">({ type: "search", query, limit }, options)).value;
+  }
+
+  // The editor's link queries (docs/design/live-preview.md, "Wikilinks and embeds").
+
+  /** Where link targets written in note `from` point, and the part of the note a heading or block link names. */
+  async resolveLinks(from: FileId, targets: LinkTarget[], options?: RequestOptions): Promise<ResolvedTarget[]> {
+    return (await this.request<"resolveLinks">({ type: "resolveLinks", from, targets }, options)).value;
+  }
+
+  /** What to offer after `[[`, for the text typed since the brackets, best first. */
+  async suggestLinks(from: FileId, query: string, limit = 50, options?: RequestOptions): Promise<LinkSuggestion[]> {
+    return (await this.request<"suggestLinks">({ type: "suggestLinks", from, query, limit }, options)).value;
   }
 
   /** Number of requests that have no reply yet. */

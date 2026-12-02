@@ -226,6 +226,12 @@ impl Vaults {
             R::Search { query, limit } => Reply::SearchHits {
                 value: vault.search(query, limit).await?,
             },
+            R::ResolveLinks { from, targets } => Reply::ResolvedTargets {
+                value: vault.resolve_targets(from, &targets).await?,
+            },
+            R::SuggestLinks { from, query, limit } => Reply::LinkSuggestions {
+                value: vault.suggest_links(from, &query, limit).await?,
+            },
             // Document sessions (P1-05a), ranged reads and uploads (P1-15b), and anything
             // a later row adds.
             _ => return Err(Error::not_yet()),
