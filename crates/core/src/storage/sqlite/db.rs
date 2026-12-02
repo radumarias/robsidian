@@ -1,0 +1,331 @@
+//! One SQLite database: its connections, how work runs on them, and the schema.
+
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+
+use super::SCHEMA_VERSION;
+use crate::api::{VaultId, VaultPath};
+use crate::env::{Env, MaybeSend, blocking};
+use crate::storage::{StorageError, StorageErrorKind};
+
+/// The root folder's row.
+pub(super) const ROOT: i64 = 1;
+/// `fs_entry.kind` of a file.
+pub(super) const KIND_FILE: i64 = 1;
+/// `fs_entry.kind` of a folder.
+pub(super) const KIND_DIR: i64 = 2;
+/// `fs_entry.kind` of a staging row: chunks of an uncommitted writer. Never listed.
+pub(super) const KIND_STAGING: i64 = 3;
+
+/// Where the database lives. Sets the flags and the journal mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Flavour {
+    /// In memory: nothing survives the handle.
+    Memory,
+    /// A file natively: WAL, a reader connection.
+    #[cfg(not(target_family = "wasm"))]
+    File,
+    /// OPFS through sahpool: journal mode `delete`, one connection.
+    #[cfg(target_family = "wasm")]
+    Browser,
+}
+
+impl Flavour {
+    pub(super) fn persistent(self) -> bool {
+        !matches!(self, Self::Memory)
+    }
+}
+
+pub(super) struct Db {
+    pub(super) env: Arc<dyn Env>,
+    pub(super) flavour: Flavour,
+    pub(super) vault_id: VaultId,
+    /// Files and state share this database and commit together.
+    pub(super) colocated: bool,
+    /// `close` was called on the files handle.
+    pub(super) files_closed: AtomicBool,
+    writer: Mutex<Option<Connection>>,
+    reader: Option<Mutex<Option<Connection>>>,
+    /// Natively, the exclusive lock on the sibling lock file.
+    #[cfg(not(target_family = "wasm"))]
+    lock_file: Mutex<Option<std::fs::File>>,
+    /// On Wasm, the vault's pool, paused at close so another tab can open it.
+    #[cfg(target_family = "wasm")]
+    pub(super) pool: Option<sqlite_wasm_vfs::sahpool::OpfsSAHPoolUtil>,
+}
+
+pub(super) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The mapping of `docs/design/storage.md`: `SQLITE_FULL` is the browser's quota on the
+/// web and a full disk natively.
+impl From<rusqlite::Error> for StorageError {
+    fn from(error: rusqlite::Error) -> Self {
+        use rusqlite::ErrorCode as C;
+        let kind = match error.sqlite_error_code() {
+            Some(C::DiskFull) if cfg!(target_family = "wasm") => StorageErrorKind::QuotaExceeded,
+            Some(C::DiskFull) => StorageErrorKind::NoSpace,
+            Some(C::DatabaseBusy | C::DatabaseLocked) => StorageErrorKind::Busy,
+            Some(C::DatabaseCorrupt | C::NotADatabase) => StorageErrorKind::Corrupt,
+            Some(C::ReadOnly) => StorageErrorKind::ReadOnly,
+            _ => StorageErrorKind::Io,
+        };
+        StorageError::with_source(kind, error)
+    }
+}
+
+/// So that a state closure returning the core's error can use `?` on SQLite calls.
+impl From<rusqlite::Error> for crate::Error {
+    fn from(error: rusqlite::Error) -> Self {
+        StorageError::from(error).into()
+    }
+}
+
+/// What opening found or made.
+pub(super) struct Opened {
+    pub(super) conn: Connection,
+    pub(super) vault_id: VaultId,
+}
+
+impl Db {
+    pub(super) fn new(
+        env: Arc<dyn Env>,
+        flavour: Flavour,
+        opened: Opened,
+        reader: Option<Connection>,
+        colocated: bool,
+    ) -> Self {
+        Self {
+            env,
+            flavour,
+            vault_id: opened.vault_id,
+            colocated,
+            files_closed: AtomicBool::new(false),
+            writer: Mutex::new(Some(opened.conn)),
+            reader: reader.map(|r| Mutex::new(Some(r))),
+            #[cfg(not(target_family = "wasm"))]
+            lock_file: Mutex::new(None),
+            #[cfg(target_family = "wasm")]
+            pool: None,
+        }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    pub(super) fn with_lock_file(self, file: std::fs::File) -> Self {
+        *lock(&self.lock_file) = Some(file);
+        self
+    }
+
+    /// One write transaction on the writer connection: natively on
+    /// [`Env::spawn_blocking`], on Wasm inline. Commits when `f` returns `Ok`, rolls back
+    /// otherwise.
+    pub(super) async fn write<R, E>(
+        self: &Arc<Self>,
+        f: impl FnOnce(&Transaction<'_>) -> Result<R, E> + MaybeSend + 'static,
+    ) -> Result<R, E>
+    where
+        R: MaybeSend + 'static,
+        E: From<StorageError> + MaybeSend + 'static,
+    {
+        let db = Arc::clone(self);
+        let out = blocking(&*self.env, move || {
+            let mut guard = lock(&db.writer);
+            let conn = guard
+                .as_mut()
+                .ok_or_else(|| E::from(StorageErrorKind::Closed.into()))?;
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|e| E::from(e.into()))?;
+            let value = f(&tx)?;
+            tx.commit().map_err(|e| E::from(e.into()))?;
+            Ok(value)
+        })
+        .await;
+        out.unwrap_or_else(|e| Err(E::from(StorageError::with_source(StorageErrorKind::Io, e))))
+    }
+
+    /// A read on the reader connection (natively, for a file) or the one connection.
+    pub(super) async fn read<R, E>(
+        self: &Arc<Self>,
+        f: impl FnOnce(&Connection) -> Result<R, E> + MaybeSend + 'static,
+    ) -> Result<R, E>
+    where
+        R: MaybeSend + 'static,
+        E: From<StorageError> + MaybeSend + 'static,
+    {
+        let db = Arc::clone(self);
+        let out = blocking(&*self.env, move || {
+            let guard = lock(db.reader.as_ref().unwrap_or(&db.writer));
+            let conn = guard
+                .as_ref()
+                .ok_or_else(|| E::from(StorageErrorKind::Closed.into()))?;
+            f(conn)
+        })
+        .await;
+        out.unwrap_or_else(|e| Err(E::from(StorageError::with_source(StorageErrorKind::Io, e))))
+    }
+
+    /// Closes the connections and releases the lock. Idempotent.
+    pub(super) fn close(&self) -> Result<(), StorageError> {
+        let reader = self.reader.as_ref().and_then(|reader| lock(reader).take());
+        if let Some(conn) = reader {
+            conn.close().map_err(|(_, e)| StorageError::from(e))?;
+        }
+        if let Some(conn) = lock(&self.writer).take() {
+            conn.close().map_err(|(_, e)| StorageError::from(e))?;
+        }
+        #[cfg(not(target_family = "wasm"))]
+        lock(&self.lock_file).take();
+        Ok(())
+    }
+}
+
+/// The Unicode tables that computed `name_key`: normalization's and case folding's.
+fn unicode_version() -> String {
+    let nfc = unicode_normalization::UNICODE_VERSION;
+    let case = char::UNICODE_VERSION;
+    format!(
+        "nfc {}.{}.{}; case {}.{}.{}",
+        nfc.0, nfc.1, nfc.2, case.0, case.1, case.2
+    )
+}
+
+/// The `VaultPath::key` of one name. The root's empty name keys to itself.
+pub(super) fn name_key(name: &str) -> String {
+    VaultPath::new(name).map_or_else(|_| String::new(), |p| p.key().as_str().to_owned())
+}
+
+/// Sets the pragmas, creates or checks the schema, and tidies up after a crash: the steps
+/// of "Opening a vault in a tab" that are about the database.
+///
+/// `want` is the vault the caller expects; a new database records it, or a new id from
+/// `env` when there is none.
+pub(super) fn init(
+    conn: Connection,
+    flavour: Flavour,
+    env: &dyn Env,
+    want: Option<VaultId>,
+) -> Result<Opened, StorageError> {
+    let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    if version > SCHEMA_VERSION {
+        return Err(StorageError::with_source(
+            StorageErrorKind::Unsupported,
+            "the database was written by a newer core",
+        ));
+    }
+    let fresh = version == 0;
+    if fresh {
+        // Before the first table.
+        conn.execute_batch("PRAGMA page_size = 4096; PRAGMA auto_vacuum = INCREMENTAL;")?;
+    }
+    let journal = match flavour {
+        #[cfg(not(target_family = "wasm"))]
+        Flavour::File => "WAL",
+        _ => "DELETE",
+    };
+    conn.execute_batch(&format!(
+        "PRAGMA journal_mode = {journal};
+         PRAGMA synchronous = FULL;
+         PRAGMA foreign_keys = ON;
+         PRAGMA temp_store = MEMORY;"
+    ))?;
+    let vault_id = if fresh {
+        let vault_id = want.unwrap_or_else(|| VaultId::generate(env));
+        create_schema(&conn, env, vault_id)?;
+        vault_id
+    } else {
+        let stored: String = conn.query_row(
+            "SELECT value FROM fs_meta WHERE key = 'vault_id'",
+            [],
+            |r| r.get(0),
+        )?;
+        let stored = VaultId::parse(&stored)
+            .map_err(|e| StorageError::with_source(StorageErrorKind::Corrupt, e))?;
+        if want.is_some_and(|want| want != stored) {
+            return Err(StorageError::with_source(
+                StorageErrorKind::Corrupt,
+                "the database belongs to another vault",
+            ));
+        }
+        tidy(&conn)?;
+        stored
+    };
+    Ok(Opened { conn, vault_id })
+}
+
+fn create_schema(conn: &Connection, env: &dyn Env, vault_id: VaultId) -> Result<(), StorageError> {
+    let tx = conn.unchecked_transaction()?;
+    tx.execute_batch(
+        "CREATE TABLE fs_entry (
+           id        INTEGER PRIMARY KEY AUTOINCREMENT,
+           parent    INTEGER REFERENCES fs_entry(id),
+           name      TEXT NOT NULL,
+           name_key  TEXT NOT NULL,
+           kind      INTEGER NOT NULL,
+           size      INTEGER NOT NULL DEFAULT 0,
+           modified  INTEGER NOT NULL,
+           version   INTEGER NOT NULL,
+           UNIQUE (parent, name)
+         );
+         CREATE INDEX fs_entry_key ON fs_entry (parent, name_key);
+         CREATE TABLE fs_chunk (
+           entry  INTEGER NOT NULL REFERENCES fs_entry(id) ON DELETE CASCADE,
+           seq    INTEGER NOT NULL,
+           data   BLOB NOT NULL,
+           PRIMARY KEY (entry, seq)
+         ) WITHOUT ROWID;
+         CREATE TABLE fs_meta (key TEXT PRIMARY KEY, value) WITHOUT ROWID;",
+    )?;
+    tx.execute(
+        "INSERT INTO fs_entry (id, parent, name, name_key, kind, modified, version)
+         VALUES (?1, NULL, '', '', ?2, ?3, 0)",
+        params![ROOT, KIND_DIR, env.now().as_millis()],
+    )?;
+    tx.execute(
+        "INSERT INTO fs_meta (key, value) VALUES
+           ('next_version', 1), ('name_key_unicode', ?1), ('vault_id', ?2)",
+        params![unicode_version(), vault_id.to_string()],
+    )?;
+    tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// At open: recompute `name_key` when the Unicode tables changed, and delete staging rows
+/// left by writers that never committed.
+fn tidy(conn: &Connection) -> Result<(), StorageError> {
+    let tx = conn.unchecked_transaction()?;
+    let recorded: Option<String> = tx
+        .query_row(
+            "SELECT value FROM fs_meta WHERE key = 'name_key_unicode'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let now = unicode_version();
+    if recorded.as_deref() != Some(now.as_str()) {
+        let names: Vec<(i64, String)> = tx
+            .prepare("SELECT id, name FROM fs_entry WHERE kind IN (?1, ?2)")?
+            .query_map(params![KIND_FILE, KIND_DIR], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_, _>>()?;
+        let mut update = tx.prepare("UPDATE fs_entry SET name_key = ?2 WHERE id = ?1")?;
+        for (id, name) in names {
+            update.execute(params![id, name_key(&name)])?;
+        }
+        drop(update);
+        tx.execute(
+            "INSERT OR REPLACE INTO fs_meta (key, value) VALUES ('name_key_unicode', ?1)",
+            [now],
+        )?;
+    }
+    tx.execute(
+        "DELETE FROM fs_chunk WHERE entry IN (SELECT id FROM fs_entry WHERE kind = ?1)",
+        [KIND_STAGING],
+    )?;
+    tx.execute("DELETE FROM fs_entry WHERE kind = ?1", [KIND_STAGING])?;
+    tx.commit()?;
+    Ok(())
+}

@@ -385,6 +385,10 @@ mod send_tests {
 }
 
 #[cfg(test)]
+#[cfg_attr(
+    target_family = "wasm",
+    allow(clippy::arc_with_non_send_sync, reason = "single-threaded Wasm")
+)]
 mod tests {
     use super::*;
     use crate::api::{ErrorCode, ErrorKind, StorageCaps};
@@ -532,7 +536,7 @@ mod tests {
     }
 
     fn open(env: &Arc<ManualEnv>) -> Vault {
-        let state = StateStore::memory(&**env);
+        let state = StateStore::memory(env.clone()).unwrap();
         let config =
             VaultConfig::new(Arc::new(NoStorage), state, env.clone()).with_options(VaultOptions {
                 read_only: true,

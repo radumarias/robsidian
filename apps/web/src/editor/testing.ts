@@ -3,6 +3,7 @@
 // backwards selection). They are not Markdown, so they cannot clash with the text under test.
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { indentUnit } from "@codemirror/language";
+import { livePreviewMarkdown } from "./livepreview/syntax/index.ts";
 import { EditorSelection, EditorState, type SelectionRange, type StateCommand } from "@codemirror/state";
 
 export function stateFrom(marked: string): EditorState {
@@ -20,7 +21,7 @@ export function stateFrom(marked: string): EditorState {
   return EditorState.create({
     doc,
     selection: ranges.length ? EditorSelection.create(ranges, ranges.length - 1) : undefined,
-    extensions: [markdown({ base: markdownLanguage, addKeymap: false }), EditorState.allowMultipleSelections.of(true), indentUnit.of("\t")],
+    extensions: [markdown({ base: markdownLanguage, addKeymap: false, extensions: livePreviewMarkdown }), EditorState.allowMultipleSelections.of(true), indentUnit.of("\t")],
   });
 }
 

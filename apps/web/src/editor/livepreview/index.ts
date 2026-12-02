@@ -3,7 +3,8 @@
 import type { Extension } from "@codemirror/state";
 import { livePreview, type LivePreviewOptions } from "./plugin.ts";
 import { registerRenderers } from "./registry.ts";
-import { defaultRenderers } from "./renderers/index.ts";
+import { defaultRenderers, rendererExtensions } from "./renderers/index.ts";
+import { inlineSyntaxExtensions } from "./renderers/extensions.ts";
 import { tablesExtension } from "./tables/index.ts";
 
 export { blockReveals, buildBlocks, buildInline, collectBlocks, type BlockItem } from "./build.ts";
@@ -28,12 +29,15 @@ export {
   type ResolvedRenderer,
   type SyntaxRenderer,
 } from "./registry.ts";
-export { defaultRenderers, emphasisRenderer, headingRenderer, tableRenderer } from "./renderers/index.ts";
+export * from "./renderers/index.ts";
+export { linkAt, linkOpener } from "./renderers/links.ts";
+export { toggleTask } from "./renderers/lists.ts";
+export { highlightSyntax, livePreviewMarkdown } from "./syntax/index.ts";
 export { tablesExtension } from "./tables/index.ts";
 export { isRevealed, selectionTouches, selectionTouchesLines, type RevealRule } from "./reveal.ts";
 export { LivePreviewWidget } from "./widget.ts";
 
 /** Live Preview with the renderers the editor ships. */
 export function livePreviewExtensions(options: LivePreviewOptions = {}): Extension {
-  return [livePreview(options), registerRenderers(...defaultRenderers), tablesExtension];
+  return [livePreview(options), registerRenderers(...defaultRenderers), inlineSyntaxExtensions, rendererExtensions, tablesExtension];
 }

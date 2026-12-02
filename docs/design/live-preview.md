@@ -15,9 +15,12 @@ and the performance budget each renderer must stay inside.
 | The walks that run renderers | `apps/web/src/editor/livepreview/build.ts` |
 | The view plugin, the block state field, source mode and keys | `apps/web/src/editor/livepreview/plugin.ts` |
 | The widget base class | `apps/web/src/editor/livepreview/widget.ts` |
-| Example renderers: headings, emphasis | `apps/web/src/editor/livepreview/renderers/` |
+| Renderers: headings, emphasis, inline (strikethrough, highlight, code), links, lists and tasks, quotes, rules | `apps/web/src/editor/livepreview/renderers/` |
+| Styles of those renderers | `apps/web/src/editor/livepreview/renderers/theme.ts` |
+| Markdown grammar additions (`==highlight==`) | `apps/web/src/editor/livepreview/syntax/` |
 | Unit tests | `apps/web/src/editor/livepreview/*.test.ts` |
 | Performance check | `apps/web/e2e/live-preview-perf.mjs` |
+| Visual snapshots and click checks | `apps/web/e2e/live-preview-snapshots.mjs`, baselines in `apps/web/e2e/snapshots/` |
 | Tables: renderer, model, commands, widget | `renderers/tables.ts`, `apps/web/src/editor/livepreview/tables/` |
 | Tables end-to-end check and screenshot baselines | `apps/web/e2e/live-preview-tables.mjs`, `apps/web/e2e/snapshots/` |
 
@@ -155,7 +158,7 @@ script there: `pnpm --filter web build && node e2e/live-preview-perf.mjs`.
 
 | Row | Renderers | Kind |
 |---|---|---|
-| P1-06b | headings (replacing the example), emphasis, strikethrough, inline code, links, list markers, quotes, task checkboxes | inline |
+| P1-06b (done, see below) | headings, emphasis, strikethrough, highlight, inline code, links, list markers, quotes, task checkboxes, rules | inline |
 | P1-06c | wikilinks and embeds; embeds alone on a line are block widgets with `scanInline` | inline, block |
 | P1-06d | code blocks with highlighting, callouts (a `Blockquote` whose first line is `[!type]`) | block |
 | P1-06e | inline math (inline); block math and Mermaid diagrams | inline, block |
@@ -164,6 +167,58 @@ script there: `pnpm --filter web build && node e2e/live-preview-perf.mjs`.
 A row that needs a node the Markdown grammar does not have yet (wikilinks, math,
 highlights) adds a `@lezer/markdown` extension to the editor's `markdown()` config in
 the same pull request, and registers renderers for its node names.
+
+## Inline syntax (P1-06b)
+
+What each renderer does. "Line" and "node" are the reveal rules above.
+
+| Syntax | Off the cursor | Reveal |
+|---|---|---|
+| `# Heading`, setext | `#` marks hidden; the setext underline is shrunk and dimmed (a line break cannot be hidden) | line |
+| `**b**`, `*i*`, `~~s~~`, `==h==` | marks hidden; highlight gets a background | node |
+| `` `code` `` | backticks hidden, monospace on a tint, nothing inside is parsed | node |
+| `[text](url "title")` | only the text, styled as a link | node |
+| `<https://x>`, bare URLs, `www.` | styled as links; the `<>` hidden | node |
+| `-`, `*`, `+` | a bullet (a different glyph for each of three levels) | line |
+| `1.`, `1)` | tinted number | line |
+| `- [ ]`, `- [x]` | a checkbox, no bullet; stays drawn on the cursor's line and opens only with the cursor between the brackets | never, with `touches` |
+| `- [-]`, `- [>]` (other statuses) | the `[c]` as a tag, not a toggle | never |
+| `>` | hidden; a bar per line and per nesting level | line, per `QuoteMark` |
+| `---`, `***` | a rule; not on the first line (front matter) | line |
+
+Decisions worth knowing:
+
+- Reference links, shortcut references and wikilinks are not touched by the link renderer:
+  it needs the `[`, `]`, `(` and `)` marks of an inline link.
+- Ctrl or Cmd with a click opens a link whose URL is `http(s):`, `mailto:` or `tel:`. A
+  plain click only moves the cursor, which opens the syntax. Other URLs (note paths,
+  `javascript:`) are left to later rows. `linkOpener.open` is what a test replaces.
+- Clicking a checkbox dispatches a change of one character (`input.toggle.task`), so undo,
+  sync and saving see it like typing. The click does not move the cursor.
+- A quote whose first line is `[!type]` is a callout: the quote renderers leave it alone for
+  P1-06d.
+- `==highlight==` is a Markdown extension (`syntax/highlight.ts`), added to the editor's
+  `markdown()` config in `create.ts` and to the test helper `stateFrom`.
+
+### Visual snapshots
+
+`apps/web/e2e/live-preview-snapshots.mjs` loads two fixed notes into the app's editor and
+screenshots them with the cursor away from the syntax and on it (11 scenes, one in the dark
+theme). The viewport is 1000x900 at device scale factor 1, the light theme, DejaVu Sans and
+DejaVu Sans Mono in place of the system fonts, no animation. The comparison is `pixelmatch`
+(threshold 0.1) and fails above 0.2% of pixels different, which is below the effect of a
+missing link underline and above anti-aliasing noise. It then clicks a checkbox and
+Ctrl-clicks two links in the real page.
+
+```
+pnpm --filter web build && node e2e/live-preview-snapshots.mjs     # check
+pnpm --filter web e2e:snapshots:update                             # rewrite the baselines (after a build)
+```
+
+A failing scene leaves `<scene>.actual.png` and `<scene>.diff.png` in
+`e2e/snapshots/__failures__/` (ignored by git). Review the diff, and commit the new baselines
+only when the change is intended. Baselines were made on Linux with DejaVu installed; on
+another platform, regenerate them first.
 
 ## Tables (P1-06f)
 
@@ -233,6 +288,9 @@ screenshots with `e2e/snapshots/` (`E2E_UPDATE_SNAPSHOTS=1` rewrites them).
 
 ## Limits and open questions
 
+- Wrapped list items and quotes do not hang-indent, and nested lists have no indentation
+  guides: the leading whitespace is real text in a proportional font, so a hanging indent
+  would be approximate.
 - An inline renderer cannot hide a line break; CodeMirror rejects that from a plugin. A
   node that needs it is a block renderer.
 - The block walk covers the whole document on every edit. At 1.4 ms for 10,000 lines that
@@ -242,3 +300,59 @@ screenshots with `e2e/snapshots/` (`E2E_UPDATE_SNAPSHOTS=1` rewrites them).
 - The end-to-end scripts reach the page's `EditorView` through `cmTile` on the content
   element, a CodeMirror internal (it is what `EditorView.findFromDOM` reads). A CodeMirror
   upgrade may need the scripts updated.
+
+## Code blocks and callouts (P1-06d)
+
+Files: `renderers/codeblocks.ts`, `renderers/callouts.ts`; both are block renderers with the
+`lines` rule. Snapshot check: `apps/web/e2e/live-preview-blocks.mjs` against
+`apps/web/e2e/snapshots/` (light and dark; a pixel differs past 24 per channel, the check
+fails past 0.5% differing; `UPDATE_SNAPSHOTS=1` rewrites the baselines).
+
+- Highlighting: `markdown({ codeLanguages: languages })` with `@codemirror/language-data`,
+  whose packs load on first use; colours are in `codeHighlight` and use `light-dark()`.
+- Away from the cursor the opening fence becomes a header (language label, copy button) and the
+  closing fence collapses to a thin strip. With the cursor on any line of the block both
+  fences show dimmed and the button stays. `mermaid`, `math`, `latex` and `tex` fences are
+  left to the P1-06e renderers.
+- Callouts: a `Blockquote` whose first line matches `> [!type]`, with the Obsidian types and
+  aliases. Unknown types look like `note`. The first line becomes icon, title and chevron;
+  body `>` marks are hidden; the raw text shows while the cursor is on any line.
+- Fold state is the `+` / `-` character in the document. Clicking the chevron rewrites it.
+  Obsidian keeps click state in the view only; writing it keeps the state across reloads and
+  sync and the file stays valid Obsidian Markdown. A `-` callout hides its body with a
+  zero-size replace across the line breaks (allowed from a state field).
+- Limits: the title is plain text (no inline Markdown); callouts nested in callouts show the
+  inner one as a quote.
+
+## Math and diagrams (P1-06e)
+
+| What | Where |
+|---|---|
+| The `InlineMath` and `BlockMath` Lezer Markdown extension | `apps/web/src/editor/math/syntax.ts` |
+| KaTeX renderers (inline widget, block widget) | `apps/web/src/editor/livepreview/renderers/math.ts` |
+| Mermaid renderer (Pele) and the SVG sanitizer | `apps/web/src/editor/livepreview/renderers/mermaid.ts` |
+| Snapshot test, baselines | `apps/web/e2e/livepreview-math-mermaid.mjs`, `apps/web/e2e/snapshots/` |
+
+**Math syntax** follows Obsidian. `$x$` and `$$x$$` inside a paragraph are `InlineMath`; a line that
+starts with `$$` opens a `BlockMath` that ends at a line ending with `$$` (or is one line, `$$ x $$`).
+The opening `$` must not be followed by a space, the closing `$` must not be preceded by a space or
+followed by a digit, and single-dollar math holds no other unescaped `$`, so "$5 and $10" is text.
+`\$` is an escape, and code never reaches the parser. An unclosed `$$` ends at the next blank line
+and is shown as source. Inline math stays on one line. Block math and diagrams are rendered only at
+the top level of the note, not inside quotes or lists.
+
+**KaTeX** (`katex` 0.19.1) and its stylesheet are loaded with a dynamic import on the first formula
+(a 259 kB chunk, 78 kB gzip, plus fonts), and the rendered HTML is cached by source. Bad LaTeX shows
+KaTeX's red error text for that formula; nothing throws.
+
+**Mermaid** is drawn with Pele, the `pele` npm package (MIT, no dependencies, Mermaid 12.1 syntax,
+SVG with CSS variables for theming). It is a JavaScript package, so it runs in the web view, not in
+the Rust core. The `pele` crate on crates.io is something else (a re-export of an unrelated
+`mermaid-rust`), and is not used. `pele/lazy` loads one chunk per diagram type on demand (50 kB
+shared, 4 to 45 kB per type, gzip 8 to 16 kB). The SVG is rebuilt from an allow-list of elements and
+attributes before it enters the page (no scripts, handlers, links, `foreignObject`, `use`, images, or
+`url()` to anything but a local `#id`). A diagram that does not parse shows Pele's message above its
+source.
+
+Both renderers show the source when the cursor is on any line of the block (reveal rule `lines`) or
+inside the inline formula (`node`), and a click on the rendered widget puts the cursor there.
