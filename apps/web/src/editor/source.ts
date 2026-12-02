@@ -53,6 +53,20 @@ export function clearMemoryDocuments(): void {
   memoryTexts.clear();
 }
 
+/** A note moved: its text follows it. Works for a folder too (every path inside moves). */
+export function moveMemoryDocuments(from: string, to: string): void {
+  for (const [p, text] of [...memoryTexts]) {
+    if (p !== from && !p.startsWith(`${from}/`)) continue;
+    memoryTexts.delete(p);
+    memoryTexts.set(to + p.slice(from.length), text);
+  }
+}
+
+/** A note or folder is gone: forget its text. */
+export function dropMemoryDocuments(path: string): void {
+  for (const p of [...memoryTexts.keys()]) if (p === path || p.startsWith(`${path}/`)) memoryTexts.delete(p);
+}
+
 let factory: DocumentSourceFactory = memoryDocumentSource;
 
 /** Replace how notes are loaded. P1-05a installs the Yjs-backed factory here. */

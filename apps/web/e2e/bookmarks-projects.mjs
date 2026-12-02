@@ -4,6 +4,7 @@
 // Starts `vite preview` itself unless E2E_URL is set. Set E2E_SHOT=/path.png for a screenshot.
 import { createRequire } from "node:module";
 import assert from "node:assert/strict";
+import { openFromTree, revealRow, rowPaths } from "./tree-helpers.mjs";
 
 const { chromium } = createRequire(import.meta.url)("playwright");
 const PORT = 4391; // not the shared 4173-4175: other worktrees run previews too
@@ -34,9 +35,10 @@ try {
 
   // Bookmark notes: from the file list, and from a tab's star.
   for (const [name, title] of [["Welcome.md", "Welcome"], ["Ideas.md", "Ideas"], ["Daily/2026-12-02.md", "2026-12-02"]]) {
+    await revealRow(page, name);
     await left.getByRole("button", { name: `Bookmark ${title}`, exact: true }).click();
   }
-  await left.getByRole("button", { name: "Projects/Robsidian.md", exact: true }).click(); // opens a tab
+  await openFromTree(page, "Projects/Robsidian.md"); // opens a tab
   await page.getByRole("tablist").getByRole("button", { name: "Bookmark Robsidian" }).click();
   await page.getByRole("tablist").getByRole("button", { name: "Remove bookmark Robsidian" }).waitFor();
 
@@ -81,7 +83,7 @@ try {
   await left.getByRole("button", { name: "Add folder" }).click();
   await left.getByText("Folder Daily").waitFor();
   await page.getByRole("button", { name: "Files", exact: true }).click();
-  assert.deepEqual(await left.locator(".file-item").allTextContents(), ["Daily/2026-12-02.md"]);
+  assert.deepEqual(await rowPaths(page), ["Daily", "Daily/2026-12-02.md"]);
   await page.getByRole("button", { name: "Bookmarks", exact: true }).click();
   await row("To read").waitFor();
 
@@ -99,7 +101,7 @@ try {
   assert.equal(await card.locator(".proj-name").textContent(), "Journal");
   await page.getByRole("button", { name: "Files", exact: true }).click();
   assert.equal(await left.getByTestId("project-scope").textContent(), "Project: Journal");
-  assert.deepEqual(await left.locator(".file-item").allTextContents(), ["Daily/2026-12-02.md"]);
+  assert.deepEqual(await rowPaths(page), ["Daily", "Daily/2026-12-02.md"]);
   assert.equal(await page.getByRole("tablist").getByRole("button", { name: "Remove bookmark Welcome" }).count(), 1, "tab star is on after reload");
 
   // Deactivate, then delete the project.
@@ -107,7 +109,7 @@ try {
   await left.getByRole("button", { name: "Delete project Journal" }).click();
   assert.equal(await left.getByTestId("project").count(), 0);
   await page.getByRole("button", { name: "Files", exact: true }).click();
-  assert.equal(await left.locator(".file-item").count(), 4);
+  assert.equal(await left.locator('[role="treeitem"][data-type="file"]').count(), 4);
 
   assert.deepEqual(problems, []);
   console.log("PASS bookmarks, groups, reorder and projects survive a reload");
