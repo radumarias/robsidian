@@ -5,6 +5,9 @@
 // a wrong or misspelt phrase, a failed user verification and a missing credential keep the vault
 // locked; a second protected vault has another key.
 // The key is compared through the `?e2e` hook `__robsidianLockFingerprint()` (a truncated hash).
+// The first lock screen of a page load asks for the passkey by itself (no click). So wherever a
+// check needs the screen to stay locked after a reload, the authenticator's user verification is
+// made to fail first: the automatic attempt then fails silently (no message, buttons enabled).
 // Usage: pnpm build && node e2e/passkey-lock.mjs
 // Starts a vite preview itself unless BASE_URL (or E2E_URL) is set, for example to the deployed
 // site. Passkey protection is offered on localhost and the production host only.
@@ -30,6 +33,20 @@ try {
   const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 }, colorScheme: "light" });
   const page = await ctx.newPage();
   page.setDefaultTimeout(20_000);
+  // Counts `credentials.get()` calls of this page load and, while the tab's sessionStorage flag is
+  // set, rejects them like a dismissed prompt (NotAllowedError). Chromium's virtual authenticator
+  // cannot be made to fail and then work again (user verification stays refused once switched
+  // off), and this works the same against a deployed site.
+  await page.addInitScript(() => {
+    const creds = navigator.credentials;
+    const real = creds.get.bind(creds);
+    window.__getCalls = 0;
+    creds.get = (options) => {
+      window.__getCalls++;
+      if (sessionStorage.getItem("e2e.failGets") === "1") return Promise.reject(new DOMException("dismissed", "NotAllowedError"));
+      return real(options);
+    };
+  });
   const problems = [];
   page.on("pageerror", (e) => problems.push(`pageerror: ${e.message}`));
   page.on("console", (m) => m.type() === "error" && problems.push(`console: ${m.text()}`));
@@ -90,6 +107,17 @@ try {
     return words;
   }
 
+  const failGets = (on) => page.evaluate((v) => sessionStorage.setItem("e2e.failGets", v ? "1" : "0"), on);
+  const getCalls = () => page.evaluate(() => window.__getCalls);
+  /** The automatic attempt failed without a word: no error, no "waiting" line, both buttons usable. */
+  const assertSilent = async (why, calls) => {
+    await page.waitForTimeout(1200); // the automatic attempt has long failed (or would have started)
+    if (calls !== undefined) assert.equal(await getCalls(), calls, `${why}: ${calls} passkey prompt(s) were asked for`);
+    assert.equal(await lockError.count(), 0, `${why}: the failed automatic attempt shows no error`);
+    assert.equal(await page.getByTestId("lock-waiting").count(), 0, `${why}: nothing is waiting for a passkey`);
+    assert.equal(await page.getByRole("button", { name: "Unlock with passkey" }).isEnabled(), true, `${why}: the passkey button is enabled`);
+    assert.equal(await page.getByRole("button", { name: "Use recovery phrase" }).isEnabled(), true, `${why}: the phrase button is enabled`);
+  };
   const assertLocked = async (why) => {
     await lockScreen.waitFor();
     assert.equal(await tree.count(), 0, `${why}: no file tree`);
@@ -118,6 +146,7 @@ try {
   await page.waitForTimeout(700); // the core's write debounce (500 ms)
 
   // 2. "Vault: Lock vault" from the palette, no reload: nothing of the vault stays, no switcher.
+  const callsAtCreation = await getCalls(); // setup's own check of the new passkey
   await page.keyboard.press("Control+p");
   await page.getByTestId("palette").waitFor();
   await page.getByTestId("palette-input").fill("Lock vault");
@@ -130,10 +159,17 @@ try {
     assert.equal(await page.getByTestId("palette").count(), 0, `${key} opens no palette while locked`);
   }
   assert.match(await page.getByTestId("not-encrypted").textContent(), /access gate, not encryption/);
+  // The authenticator works, yet nothing asks for the passkey: the user just locked the vault.
+  await assertSilent("after Lock vault (no automatic prompt)", callsAtCreation);
+  await assertLocked("after Lock vault, a second later");
 
-  // 3. Reload: still locked. The passkey unlocks the same key, and the note is there.
+  // 3. Reload with user verification failing: the automatic attempt fails silently and the vault
+  // stays locked. The button then unlocks the same key, and the note is there.
+  await failGets(true);
   await page.reload();
   await assertLocked("after a reload");
+  await assertSilent("after a reload with a dismissed prompt", 1);
+  await failGets(false);
   await page.getByRole("button", { name: "Unlock with passkey" }).click();
   await tree.waitFor();
   assert.deepEqual(await rowPaths(page), [`${NOTE}.md`]);
@@ -162,11 +198,27 @@ try {
   }
   await page.getByRole("button", { name: "Files", exact: true }).click(); // the left panel choice persists
   await page.waitForTimeout(1000);
+  await failGets(true);
   await page.goto(url.href);
+  await assertLocked("after coming back from the sample vault");
+  await assertSilent("after coming back from the sample vault", 1);
 
-  // 4. Reload: a valid phrase of another vault and a misspelt one are refused.
+  // 3c. Reload with a working authenticator: the passkey prompt comes up by itself and the vault
+  // opens with no click, with the same key.
+  await failGets(false);
+  await page.reload();
+  await tree.waitFor();
+  assert.equal(await getCalls(), 1, "one passkey prompt, not two");
+  assert.equal(await fingerprint(), atCreation, "a reload opens the vault by itself, with the key made at creation");
+  assert.deepEqual(await rowPaths(page), [`${NOTE}.md`]);
+  assert.equal(await lockScreen.count(), 0, "no lock screen is left after the automatic unlock");
+  assert.equal(await lockError.count(), 0, "no error after the automatic unlock");
+
+  // 4. Reload (verification failing): a valid phrase of another vault and a misspelt one are refused.
+  await failGets(true);
   await page.reload();
   await assertLocked("after a second reload");
+  await assertSilent("after a second reload", 1);
   await page.getByRole("button", { name: "Use recovery phrase" }).click();
   const phraseBox = page.getByLabel("Recovery phrase (24 words)");
   await phraseBox.fill(`${"abandon ".repeat(23)}art`); // BIP39's all-zero 24-word vector: valid, wrong
@@ -187,20 +239,25 @@ try {
   await tree.waitFor();
   assert.equal(await fingerprint(), atCreation, "the recovery phrase unwraps the vault key made at creation");
 
-  // 6. A failed user verification (as a cancelled prompt) keeps the vault locked.
+  // 6. A failed user verification (as a cancelled prompt; the authenticator stays refusing, so this
+  // is the last step that uses its credential) keeps the vault locked: silently when it
+  // is the automatic attempt, with a message when the button is clicked.
+  await failGets(false);
+  await cdp.send("WebAuthn.setUserVerified", { authenticatorId, isUserVerified: false });
   await page.reload();
   await assertLocked("before a cancelled prompt");
-  await cdp.send("WebAuthn.setUserVerified", { authenticatorId, isUserVerified: false });
+  await assertSilent("after a cancelled automatic prompt", 1);
   await page.getByRole("button", { name: "Unlock with passkey" }).click();
   await lockError.waitFor();
   await assertLocked("after a cancelled prompt");
-  await cdp.send("WebAuthn.setUserVerified", { authenticatorId, isUserVerified: true });
+  assert.equal(await getCalls(), 2, "the click asked once more");
 
   // 7. A fresh authenticator without the vault's credential cannot unlock it.
   await cdp.send("WebAuthn.removeVirtualAuthenticator", { authenticatorId });
   authenticatorId = await addAuthenticator();
   await page.reload();
   await assertLocked("with another authenticator");
+  await assertSilent("with another authenticator", 1);
   await page.getByRole("button", { name: "Unlock with passkey" }).click();
   await lockError.waitFor();
   await assertLocked("after unlocking with another authenticator");
@@ -231,7 +288,7 @@ try {
   // A cancelled prompt or a missing credential is logged by Chromium as an error; nothing else.
   const unexpected = problems.filter((p) => !/NotAllowedError|The operation either timed out or was not allowed/.test(p));
   assert.deepEqual(unexpected, [], "no page errors");
-  console.log(`PASS passkey-lock on ${url.origin}: passkey and phrase unwrap the key made at creation; Lock vault, wrong phrases, failed verification and another authenticator keep it locked`);
+  console.log(`PASS passkey-lock on ${url.origin}: passkey and phrase unwrap the key made at creation; a reload opens the vault with no click; Lock vault, wrong phrases, failed verification and another authenticator keep it locked, silently when the automatic prompt fails`);
 } catch (e) {
   try { await browser.contexts()[0]?.pages()[0]?.screenshot({ path: process.env.E2E_FAIL_SHOT ?? "e2e/__failures__/passkey-lock.png" }); } catch {}
   console.error(`FAIL passkey-lock: ${e instanceof Error ? e.stack : e}`);

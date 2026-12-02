@@ -395,7 +395,7 @@ async function lockScreen(browser, scheme) {
   watch(page);
   const cdp = await context.newCDPSession(page);
   await cdp.send("WebAuthn.enable", { enableUI: false });
-  await cdp.send("WebAuthn.addVirtualAuthenticator", {
+  const { authenticatorId } = await cdp.send("WebAuthn.addVirtualAuthenticator", {
     options: { protocol: "ctap2", transport: "internal", hasResidentKey: true, hasUserVerification: true, isUserVerified: true, hasPrf: true },
   });
   await page.goto(url());
@@ -419,9 +419,12 @@ async function lockScreen(browser, scheme) {
   for (let i = 0; i < 3; i++) await inputs.nth(i).fill(words[Number(/Word (\d+)/.exec(labels[i])[1]) - 1]);
   await page.getByRole("button", { name: "Finish" }).click();
   await page.getByRole("tree", { name: "Files" }).waitFor();
+  // The lock screen asks for the passkey by itself on a page load; failing user verification
+  // makes that attempt fail silently, so the screen stays for the shot.
+  await cdp.send("WebAuthn.setUserVerified", { authenticatorId, isUserVerified: false });
   await page.reload();
   await page.getByTestId("lock-screen").waitFor();
-  await settle(page, 300);
+  await settle(page, 1200);
   if (wanted("lock")) await shot(page, `lock-${scheme}`);
   await context.close();
 }

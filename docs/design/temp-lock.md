@@ -279,6 +279,19 @@ marks such vaults "Locked".
 A failure (cancelled prompt, failed verification, no matching passkey, wrong or invalid phrase)
 is shown on the screen and the vault stays locked.
 
+**Automatic passkey prompt.** The first lock screen of a page load (a module flag in
+`LockScreens.tsx`) starts "Unlock with passkey" by itself, so Touch ID appears on opening the
+page. Only when there is a record, no `problem`, the rp id is this host and WebAuthn exists. It
+does not run on a lock screen that "Lock vault" produced (`userLocked` on the locked phase), nor
+a second time after a cancel: the flag is spent by the first mount. If the document is not yet
+focused and visible it waits for the first `focus` or `visibilitychange`, because browsers
+reject `get()` from an unfocused page. While it is open the screen says "Waiting for your
+passkey…". A `NotAllowedError` or `AbortError` (cancelled, timed out, failed verification, no
+such passkey, or Safari wanting a click) leaves the screen as it is, with no message and both
+buttons usable; any other error is shown as before. One `AbortController` guards against a double
+prompt (React's dev double mount, or a click on the button while the prompt is open: the click
+does nothing). "Use recovery phrase" closes the open prompt.
+
 **Lock vault.** "Vault: Lock vault" in the command palette, shown while a vault this tab
 unlocked is open. It closes the vault as "Switch vault" does (open editors flush first; the
 tree goes back to the sample, the editors' note source and the link host are reset), closes
@@ -369,14 +382,23 @@ script fails if the host does not offer passkeys).
 2. "Vault: Lock vault" from the palette, no reload: the lock screen, no tree or editor, the
    fingerprint is `null`, the note's title and body are not in the page text, and Ctrl+O and
    Ctrl+P open no switcher or palette.
-3. Reload: still locked. "Unlock with passkey": the note is back, same fingerprint. Bookmark
-   it, then go to `?vault=sample` while unlocked: the restored tab's title is not in the page,
-   and the Bookmarks and Projects panels show the hidden notice, not the note.
-4. Reload: a valid phrase of another vault and a misspelt phrase are refused with their
+   It also checks that nothing prompts by itself after "Lock vault": the lock screen stays until
+   the button is clicked.
+3. Reload with the page's `credentials.get()` made to reject like a dismissed prompt (an init
+   script wraps it and counts calls; Chromium's virtual authenticator cannot recover once user
+   verification has been switched off): still locked, no error shown (the automatic attempt
+   failed silently, one `get()` call), both buttons enabled. "Unlock with passkey": the note is back, same
+   fingerprint. Bookmark it, then go to `?vault=sample` while unlocked: the restored tab's title
+   is not in the page, and the Bookmarks and Projects panels show the hidden notice, not the
+   note. Back to the vault, then a reload with a working authenticator: the vault opens with no
+   click, same fingerprint, exactly one `get()` call.
+4. Reload (dismissed prompt, so the automatic attempt fails silently): a valid phrase of another vault and a misspelt phrase are refused with their
    messages, and the vault stays locked.
 5. The captured phrase in capitals over two lines unlocks: same fingerprint.
-6. Reload with the authenticator's user verification off (a cancelled prompt): refused, locked.
-7. A fresh virtual authenticator without the vault's credential: refused, locked. Then the
+6. Reload with the authenticator's user verification off (a cancelled prompt): no message from
+   the automatic attempt; a click on the button is refused with a message, locked.
+7. A fresh virtual authenticator without the vault's credential: same, silent then refused on
+   click, locked. Then the
    record is damaged in `localStorage`: after a reload the lock screen says it cannot be read
    and offers neither unlock button; restored, the buttons are back.
 8. A second protected vault: a different fingerprint. The picker shows the first as "Locked".

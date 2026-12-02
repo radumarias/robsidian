@@ -31,7 +31,7 @@ export type VaultPhase =
    * not been called, so nothing of the vault is in the page. `record` is `null` with a `problem`
    * when the lock data cannot be read: the vault stays locked.
    */
-  | { phase: "locked"; vaultId: string; name: string; record: LockRecord | null; problem?: string }
+  | { phase: "locked"; vaultId: string; name: string; record: LockRecord | null; problem?: string; /** "Lock vault" put it here: it waits for a click, no passkey prompt of its own. */ userLocked?: boolean }
   /** A vault just created with "Protect with a passkey": the setup screens, before it opens. */
   | { phase: "protecting"; vaultId: string; name: string }
   | { phase: "failed"; vaultId: string | null; message: string; storageUnsupported?: boolean };
@@ -356,7 +356,7 @@ export function createVaultSession(deps: VaultSessionDeps) {
       } finally {
         // Fails closed: whatever went wrong above, the key is gone and the lock screen shows.
         forgetKey(vaultId);
-        set({ phase: { phase: "locked", vaultId, name: name || vaultName(vaultId), ...readLock(vaultId) }, unlocked: false });
+        set({ phase: { phase: "locked", vaultId, name: name || vaultName(vaultId), ...readLock(vaultId), userLocked: true }, unlocked: false });
       }
     },
 

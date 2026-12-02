@@ -10,7 +10,7 @@ import { evaluatePrf, type PasskeySecret } from "./webauthn.ts";
 export { LockDataError, type LockRecord } from "./format.ts";
 export { VaultKey, WrongSecretError } from "./crypto.ts";
 export { InvalidPhraseError, PHRASE_WORDS, normalisePhrase } from "./phrase.ts";
-export { PasskeyCancelledError, PrfUnsupportedError, RpMismatchError, registerPasskey, passkeyLabel, type PasskeySecret } from "./webauthn.ts";
+export { PasskeyCancelledError, PrfUnsupportedError, RpMismatchError, registerPasskey, passkeyLabel, passkeysSupported, type PasskeySecret } from "./webauthn.ts";
 export { createLockStore, LockWriteError, type LockStore } from "./store.ts";
 
 /** Said wherever the lock is set up or asked for. */
@@ -77,8 +77,8 @@ export async function unlockWithPrfOutput(vaultId: string, record: LockRecord, p
 }
 
 /** Asks the record's passkey (with user verification) and unwraps the vault key. */
-export async function unlockWithPasskey(vaultId: string, record: LockRecord): Promise<VaultKey> {
-  const out = await evaluatePrf(record.rpId, record.credentialId, record.prfSalt);
+export async function unlockWithPasskey(vaultId: string, record: LockRecord, signal?: AbortSignal): Promise<VaultKey> {
+  const out = await evaluatePrf(record.rpId, record.credentialId, record.prfSalt, signal);
   try {
     return await unlockWithPrfOutput(vaultId, record, out);
   } finally {
