@@ -120,8 +120,7 @@ impl VaultPath {
     /// link resolution (P1-03). Never a stored name.
     #[must_use]
     pub fn key(&self) -> PathKey {
-        let folded: String = self.0.nfc().flat_map(char::to_lowercase).collect();
-        PathKey(folded.nfc().collect())
+        PathKey(fold(&self.0))
     }
 
     /// Problems that would stop the file working on another OS or in Obsidian. The UI asks
@@ -150,6 +149,13 @@ impl VaultPath {
         }
         warnings
     }
+}
+
+/// NFC plus case folding: the text a [`PathKey`] holds. Link resolution folds the text of a
+/// link the same way, so a link and a path match exactly when their keys are equal.
+pub(crate) fn fold(s: &str) -> String {
+    let folded: String = s.nfc().flat_map(char::to_lowercase).collect();
+    folded.nfc().collect()
 }
 
 fn is_windows_reserved(segment: &str) -> bool {
