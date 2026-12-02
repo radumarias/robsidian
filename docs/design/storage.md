@@ -80,7 +80,7 @@ by a Web Lock).
 | P1-04a | Changed by P1-04a: the index is an in-memory database of its own, not in the `StateStore` ([index.md](index.md)) |
 | P1-08a/b | Folder rename and delete are one storage call and one op-log entry |
 | P1-15a | Crash safety in the browser; kill tests. Changed by P1-15a: see [Changes made by P1-15a](#changes-made-by-p1-15a) |
-| P1-15b | Export and import: byte-exact content, path-addressed reads, chunked writes, file times kept |
+| P1-15b | Export and import: byte-exact content, path-addressed reads, chunked writes, file times kept. Export done: see [Changes made by P1-15b](#changes-made-by-p1-15b) |
 | P1-16b | The budgets in [Budgets](#budgets) |
 | P2-04 | The native backend sketch, the native registry, watching, the case probe |
 | A-05 | The flags an Android Storage Access Framework backend sets |
@@ -1391,6 +1391,28 @@ error), `navigator.storage.estimate()` in settings, and the background `quick_ch
 
 Kill tests in the browser are `apps/web/e2e/vault-kill.mjs` (in `pnpm e2e`). The
 browser's own crash safety under power loss (open question 3) is still not measured.
+
+## Changes made by P1-15b
+
+Export of a vault as a zip (`apps/web/src/export/`). It uses what this note already
+promised: path-addressed reads of byte-exact content, in ranges.
+
+- `readFileRange` is served: `Vault::read_file_range(path, offset, len)` reads from the
+  `Storage` (`read_range`), by path, for any file, a dot-folder's included. Notes with
+  edits not yet written are flushed first, so an export taken a moment after typing
+  carries the typing.
+- The web lists the vault with `listFiles` (recursive), then reads each file in 4 MB
+  ranges and feeds `fflate`'s streaming zip writer (deflate for text, stored for formats
+  that are compressed already). Folders are entries of their own, so empty ones survive;
+  file times are the vault's `modified`. Bytes are not touched: no newline, BOM or
+  Unicode change.
+- The zip holds the vault's files and nothing else: the core's state (path map, Yjs
+  documents, op log) is a store of its own, not among the files. Only a core's
+  `.robsidian-move-*` file in flight is skipped. `.trash/` is a vault folder and goes in.
+- The page builds the zip as Blob parts and downloads it from the file explorer's toolbar
+  or the command "Vault: Export as zip". Streaming to a file chosen with
+  `showSaveFilePicker` is left for a later row; a vault bigger than the browser's Blob
+  limit cannot be exported yet.
 
 ## Advisor review
 

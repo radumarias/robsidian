@@ -166,7 +166,7 @@ P1-01c wired the registry (`listVaults`, `createVault`, `deleteVault`), `openVau
 `closeVault`, `vaultInfo`, the tree, content, file and folder requests, `metadata`,
 `listFiles`, `subscribe` and `unsubscribe` (see [What P1-01c wired](#what-p1-01c-wired)).
 P1-05a wired the document requests (`openDoc`, `applyUpdate`, `closeDoc`). The dispatcher
-still answers `unsupported`/`capability` for `readFileRange` and the uploads (P1-15b). `rename` and `renameFolder` with
+still answers `unsupported`/`capability` for the uploads (P1-15b import). `readFileRange` is served (P1-15b export: it writes dirty notes first). `rename` and `renameFolder` with
 `updateLinks: true` rewrite links (P1-08a, link-resolution.md "Rewriting links"), and the
 web's file tree always sends it. `writeFile`'s `modified` is accepted and not
 yet applied by `Vault::write_file`.
