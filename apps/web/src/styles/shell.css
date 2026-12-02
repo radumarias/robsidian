@@ -1180,3 +1180,15 @@ input {
 .ix-where {
   font-size: 0.85em;
 }
+/* Daily notes and templates settings */
+.settings-group {
+  margin: 0 0 12px;
+  padding: 8px 12px 0;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.settings-group legend {
+  padding: 0 4px;
+  font-size: 0.9em;
+  color: var(--text-muted, inherit);
+}
