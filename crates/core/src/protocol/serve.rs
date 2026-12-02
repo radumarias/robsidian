@@ -232,8 +232,10 @@ impl Vaults {
             R::SuggestLinks { from, query, limit } => Reply::LinkSuggestions {
                 value: vault.suggest_links(from, &query, limit).await?,
             },
-            // Document sessions (P1-05a), ranged reads and uploads (P1-15b), and anything
-            // a later row adds.
+            R::ReadFileRange { path, offset, len } => Reply::Bytes {
+                value: vault.read_file_range(path, offset, len).await?,
+            },
+            // The uploads (P1-15b import), and anything a later row adds.
             _ => return Err(Error::not_yet()),
         })
     }
