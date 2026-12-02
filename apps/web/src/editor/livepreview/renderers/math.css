@@ -1,0 +1,31 @@
+.cm-lp-math-inline {
+  display: inline-block;
+  vertical-align: baseline;
+  cursor: text;
+}
+.cm-lp-math-block {
+  display: block;
+  padding: 6px 0;
+  overflow-x: auto;
+  text-align: center;
+  cursor: text;
+}
+.cm-lp-math-block .katex-display {
+  margin: 0;
+}
+.cm-lp-math-pending {
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+}
+.cm-lp-math-error .katex-error {
+  color: #c0392b;
+  font-family: var(--font-mono);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .cm-lp-math-error .katex-error {
+    color: #ff7b72;
+  }
+}
+:root[data-theme="dark"] .cm-lp-math-error .katex-error {
+  color: #ff7b72;
+}

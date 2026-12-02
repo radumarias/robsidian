@@ -174,3 +174,36 @@ the same pull request, and registers renderers for its node names.
 - The end-to-end scripts reach the page's `EditorView` through `cmTile` on the content
   element, a CodeMirror internal (it is what `EditorView.findFromDOM` reads). A CodeMirror
   upgrade may need the scripts updated.
+
+## Math and diagrams (P1-06e)
+
+| What | Where |
+|---|---|
+| The `InlineMath` and `BlockMath` Lezer Markdown extension | `apps/web/src/editor/math/syntax.ts` |
+| KaTeX renderers (inline widget, block widget) | `apps/web/src/editor/livepreview/renderers/math.ts` |
+| Mermaid renderer (Pele) and the SVG sanitizer | `apps/web/src/editor/livepreview/renderers/mermaid.ts` |
+| Snapshot test, baselines | `apps/web/e2e/livepreview-math-mermaid.mjs`, `apps/web/e2e/snapshots/` |
+
+**Math syntax** follows Obsidian. `$x$` and `$$x$$` inside a paragraph are `InlineMath`; a line that
+starts with `$$` opens a `BlockMath` that ends at a line ending with `$$` (or is one line, `$$ x $$`).
+The opening `$` must not be followed by a space, the closing `$` must not be preceded by a space or
+followed by a digit, and single-dollar math holds no other unescaped `$`, so "$5 and $10" is text.
+`\$` is an escape, and code never reaches the parser. An unclosed `$$` ends at the next blank line
+and is shown as source. Inline math stays on one line. Block math and diagrams are rendered only at
+the top level of the note, not inside quotes or lists.
+
+**KaTeX** (`katex` 0.19.1) and its stylesheet are loaded with a dynamic import on the first formula
+(a 259 kB chunk, 78 kB gzip, plus fonts), and the rendered HTML is cached by source. Bad LaTeX shows
+KaTeX's red error text for that formula; nothing throws.
+
+**Mermaid** is drawn with Pele, the `pele` npm package (MIT, no dependencies, Mermaid 12.1 syntax,
+SVG with CSS variables for theming). It is a JavaScript package, so it runs in the web view, not in
+the Rust core. The `pele` crate on crates.io is something else (a re-export of an unrelated
+`mermaid-rust`), and is not used. `pele/lazy` loads one chunk per diagram type on demand (50 kB
+shared, 4 to 45 kB per type, gzip 8 to 16 kB). The SVG is rebuilt from an allow-list of elements and
+attributes before it enters the page (no scripts, handlers, links, `foreignObject`, `use`, images, or
+`url()` to anything but a local `#id`). A diagram that does not parse shows Pele's message above its
+source.
+
+Both renderers show the source when the cursor is on any line of the block (reveal rule `lines`) or
+inside the inline formula (`node`), and a click on the rendered widget puts the cursor there.

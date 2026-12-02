@@ -5,6 +5,7 @@ import { indentUnit } from "@codemirror/language";
 import { search, searchKeymap } from "@codemirror/search";
 import { EditorState, Prec, type Extension } from "@codemirror/state";
 import { crosshairCursor, drawSelection, dropCursor, EditorView, keymap, placeholder, rectangularSelection } from "@codemirror/view";
+import { mathSyntax } from "./math/syntax.ts";
 import { markdownKeymap } from "./keymap.ts";
 import { livePreviewExtensions } from "./livepreview/index.ts";
 import { pasteExtension } from "./paste.ts";
@@ -15,7 +16,7 @@ export function baseExtensions(): Extension[] {
   return [
     // GFM: tables, task lists, strikethrough, autolinks. The language's own keymap is off; ours
     // is in `markdownKeymap`.
-    markdown({ base: markdownLanguage, addKeymap: false }),
+    markdown({ base: markdownLanguage, addKeymap: false, extensions: [mathSyntax] }),
     EditorView.lineWrapping,
     EditorState.allowMultipleSelections.of(true),
     drawSelection(),
