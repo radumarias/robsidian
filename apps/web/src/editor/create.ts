@@ -6,6 +6,7 @@ import { search, searchKeymap } from "@codemirror/search";
 import { EditorState, Prec, type Extension } from "@codemirror/state";
 import { crosshairCursor, drawSelection, dropCursor, EditorView, keymap, placeholder, rectangularSelection } from "@codemirror/view";
 import { markdownKeymap } from "./keymap.ts";
+import { livePreviewExtensions } from "./livepreview/index.ts";
 import { pasteExtension } from "./paste.ts";
 import { editorThemeExtensions } from "./theme.ts";
 
@@ -33,6 +34,8 @@ export function baseExtensions(): Extension[] {
     Prec.high(keymap.of([...markdownKeymap, ...closeBracketsKeymap])),
     keymap.of([...searchKeymap, ...defaultKeymap]),
     editorThemeExtensions,
+    // Live Preview hides syntax away from the cursor; Mod-e switches to source mode.
+    livePreviewExtensions(),
   ];
 }
 

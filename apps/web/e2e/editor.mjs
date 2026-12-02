@@ -48,16 +48,22 @@ try {
   await openNote("Welcome.md", "Welcome");
 
   const editor = page.getByRole("textbox", { name: "Editing Welcome.md" });
-  // The document text, one `.cm-line` per line, without the placeholder widget.
+  // The document text. Not the rendered lines: Live Preview hides syntax away from the cursor.
+  // CodeMirror keeps its view on the content element (`cmTile` in @codemirror/view 6.44; this
+  // is what `EditorView.findFromDOM` reads, which the page does not export).
   const text = () =>
+    page.evaluate(() => {
+      const tile = document.querySelector(".cm-content").cmTile;
+      return tile.root.view.state.doc.toString();
+    });
+  // What the reader sees, one `.cm-line` per line, without the placeholder widget.
+  const rendered = () =>
     page.evaluate(() =>
-      [...document.querySelectorAll(".cm-line")]
-        .map((l) => {
-          const copy = l.cloneNode(true);
-          copy.querySelectorAll(".cm-placeholder").forEach((p) => p.remove());
-          return copy.textContent;
-        })
-        .join("\n"),
+      [...document.querySelectorAll(".cm-line")].map((l) => {
+        const copy = l.cloneNode(true);
+        copy.querySelectorAll(".cm-placeholder").forEach((p) => p.remove());
+        return copy.textContent;
+      }),
     );
   const type = (s) => page.keyboard.type(s);
   const press = (k) => page.keyboard.press(k);
@@ -191,6 +197,22 @@ try {
   await page.getByRole("textbox", { name: "Editing Welcome.md" }).waitFor();
   await expectText(finalText, "switching back keeps the text");
 
+  // Live Preview: syntax is hidden away from the cursor and shown on its line; Mod-e is source mode.
+  await page.getByRole("textbox", { name: "Editing Welcome.md" }).click();
+  await press("Control+End");
+  assert.equal((await rendered())[0], "Title", "the heading mark is hidden off the cursor line");
+  assert.equal((await rendered())[2], "Some bold and italic text.", "emphasis marks are hidden");
+  assert.ok(await page.locator(".cm-line.cm-lp-h1").count(), "the heading line has its class");
+  await press("Control+Home");
+  assert.equal((await rendered())[0], "# Title", "the cursor line shows its syntax");
+  await press("Control+End");
+  await press("Control+e");
+  await page.locator(".cm-editor.cm-source-mode").waitFor();
+  assert.deepEqual(await rendered(), finalText.split("\n"), "source mode shows every character");
+  await press("Control+e");
+  await page.locator(".cm-editor.cm-live-preview").waitFor();
+  await expectText(finalText, "switching modes leaves the text alone");
+
   // Long lines wrap instead of scrolling sideways.
   const wraps = await page.evaluate(() => {
     const s = document.querySelector(".cm-scroller");
@@ -207,7 +229,7 @@ try {
 
   if (shot) await page.screenshot({ path: shot });
   assert.deepEqual(problems, [], "no page errors");
-  console.log("PASS the editor types, formats, lists, pastes and searches Markdown");
+  console.log("PASS the editor types, formats, lists, pastes and searches Markdown, and Live Preview hides syntax off the cursor");
   console.log(JSON.stringify(finalText));
 } finally {
   await browser.close();
