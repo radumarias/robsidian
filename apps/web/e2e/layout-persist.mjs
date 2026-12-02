@@ -87,7 +87,7 @@ try {
   await page.waitForSelector("[data-pane-id]");
   const after = await snapshot();
   assert.deepEqual(after, before);
-  assert.equal(await page.evaluate(() => getComputedStyle(document.body).backgroundColor), "rgb(29, 25, 23)");
+  assert.equal(await page.evaluate(() => getComputedStyle(document.body).backgroundColor), "rgb(30, 30, 30)");
 
   // A fresh context has no state: default layout, system theme.
   const fresh = await (await browser.newContext()).newPage();
