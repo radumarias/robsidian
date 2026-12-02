@@ -11,11 +11,22 @@
     "lint": "eslint .",
     "preview": "vite preview",
     "test": "vitest run",
-    "e2e": "pnpm build && node e2e/layout-persist.mjs && node e2e/paste-note.mjs"
+    "e2e": "pnpm build && node e2e/layout-persist.mjs && node e2e/paste-note.mjs && node e2e/editor.mjs"
   },
   "dependencies": {
+    "@codemirror/autocomplete": "6.20.4",
+    "@codemirror/commands": "6.11.2",
+    "@codemirror/lang-markdown": "6.5.3",
+    "@codemirror/language": "6.13.1",
+    "@codemirror/search": "6.7.3",
+    "@codemirror/state": "6.7.6",
+    "@codemirror/view": "6.44.2",
+    "@lezer/common": "1.5.7",
+    "@lezer/highlight": "1.2.5",
+    "@lezer/markdown": "1.8.3",
     "react": "19.3.1",
     "react-dom": "19.3.1",
+    "turndown": "7.2.5",
     "zustand": "5.1.0"
   },
   "devDependencies": {
@@ -23,6 +34,7 @@
     "@types/node": "22.20.7",
     "@types/react": "19.3.3",
     "@types/react-dom": "19.3.0",
+    "@types/turndown": "5.0.6",
     "@vitejs/plugin-react": "6.3.0",
     "eslint": "10.16.0",
     "eslint-plugin-react-hooks": "7.1.1",
