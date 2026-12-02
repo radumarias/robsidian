@@ -11,6 +11,58 @@ planned.
 
 Try the web app: <https://robsidian-web.42dev.workers.dev>
 
+## Screenshots
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/radumarias/robsidian/media/live-preview-typing.gif" alt="Typing Markdown in Robsidian and watching Live Preview render it" width="800">
+</p>
+
+<table>
+  <tr>
+    <td width="50%">
+      <img src="https://raw.githubusercontent.com/radumarias/robsidian/media/editor-light.png" alt="Live Preview: headings, tasks, tables and callouts render as you write"><br>
+      <sub>Live Preview: headings, tasks, tables and callouts render as you write</sub>
+    </td>
+    <td width="50%">
+      <img src="https://raw.githubusercontent.com/radumarias/robsidian/media/editor-blocks-dark.png" alt="Code, math and Mermaid diagrams, here in the dark theme"><br>
+      <sub>Code, math and Mermaid diagrams, here in the dark theme</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%">
+      <img src="https://raw.githubusercontent.com/radumarias/robsidian/media/backlinks-light.png" alt="Backlinks show every note that links here, with context"><br>
+      <sub>Backlinks show every note that links here, with context</sub>
+    </td>
+    <td width="50%">
+      <img src="https://raw.githubusercontent.com/radumarias/robsidian/media/search-dark.png" alt="Full-text search over the whole vault"><br>
+      <sub>Full-text search over the whole vault</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%">
+      <img src="https://raw.githubusercontent.com/radumarias/robsidian/media/wikilinks-backlinks.gif" alt="Follow a wikilink, then see the backlinks and outline"><br>
+      <sub>Follow a wikilink, then see the backlinks and outline</sub>
+    </td>
+    <td width="50%">
+      <img src="https://raw.githubusercontent.com/radumarias/robsidian/media/palette-switcher.gif" alt="Command palette and quick switcher, all from the keyboard"><br>
+      <sub>Command palette and quick switcher, all from the keyboard</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%">
+      <img src="https://raw.githubusercontent.com/radumarias/robsidian/media/palette-dark.png" alt="Every command is in the palette, with its shortcut"><br>
+      <sub>Every command is in the palette, with its shortcut</sub>
+    </td>
+    <td width="50%">
+      <img src="https://raw.githubusercontent.com/radumarias/robsidian/media/lock-light.png" alt="A vault locked with a passkey or a recovery phrase"><br>
+      <sub>A vault locked with a passkey or a recovery phrase</sub>
+    </td>
+  </tr>
+</table>
+
+These pictures are regenerated automatically from `main` and published to the `media` branch,
+so they match the current app (see [apps/web/e2e/README.md](apps/web/e2e/README.md#readme-screenshots-and-gifs)).
+
 ## How it works
 
 ```mermaid
