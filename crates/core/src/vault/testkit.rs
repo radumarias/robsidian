@@ -414,6 +414,22 @@ impl Device {
         })
     }
 
+    /// Visible entries the mass-delete guard holds with no file here (`dm_file.path`
+    /// NULL, not in the trash), by their view path.
+    pub(crate) fn held(&self) -> BTreeMap<String, FileId> {
+        self.run(async {
+            let m = self.vault.inner().model.lock().await;
+            m.files
+                .iter()
+                .filter(|(_, r)| r.path.is_none() && r.trash_path.is_none())
+                .filter_map(|(id, _)| {
+                    let path = m.vault.view.files.get(id)?;
+                    Some((path.as_str().to_owned(), *id))
+                })
+                .collect()
+        })
+    }
+
     /// The vault document as plain Rust, and the view computed from it.
     pub(crate) fn snapshot(&self) -> (crate::model::vaultdoc::Snapshot, crate::model::view::View) {
         self.run(async {

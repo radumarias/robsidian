@@ -28,7 +28,8 @@
 //! had no reason to edit keeps its bytes (I4); no two visible siblings share a key (I5);
 //! every id the core returned is still in the vault document (I6); no `\r` in any document
 //! (I7); and each device's files are its visible entries, each note's file decoding to the
-//! note's text, with no op-log row left.
+//! note's text, with no op-log row left. An entry the mass-delete guard holds
+//! (`massDeleteHeld`) is live with no file on that device, as the guard intends.
 //!
 //! Markers are `U<n>l`: an upper-case letter, a unique number and a lower-case letter, so
 //! a text is a sequence of tokens and newlines. An outside change is a diff, and a diff
@@ -1079,7 +1080,11 @@ impl World {
                 }
                 // A file removed without a check is still the core's: the new one is a
                 // change to that note (as from an editor that saves by delete and create).
-                let prior = self.devs[d].disk_id(&path).map(|id| self.target(d, id));
+                // So is the file of an entry the mass-delete guard holds at the path.
+                let prior = self.devs[d]
+                    .disk_id(&path)
+                    .or_else(|| self.devs[d].held().get(&path).copied())
+                    .map(|id| self.target(d, id));
                 let mut marks = Vec::new();
                 let bytes = if attachment {
                     let mut b = format!("bin {}", self.next).into_bytes();
@@ -1877,6 +1882,13 @@ impl World {
             for (id, path) in &view.files {
                 let rec = &snapshot.files[id];
                 match (rec.kind, files.get(path.as_str())) {
+                    (FileKind::Note, None) if self.devs[d].held().contains_key(path.as_str()) => {
+                        // The mass-delete guard holds it (`massDeleteHeld`): live, with no
+                        // file here and nothing written here, until a scan lets it go.
+                        // Writing a dirty one back would make the listing look less
+                        // emptied, and the next scan trash the rest.
+                        self.stats.bump("mass delete held");
+                    }
                     (FileKind::Note, None) => {
                         return Err(format!("files: d{d} has no file for {}", path.as_str()));
                     }
