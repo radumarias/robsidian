@@ -60,6 +60,11 @@ export function setDocumentSourceFactory(next: DocumentSourceFactory): void {
   factory = next;
 }
 
+/** The factory now in use, so another source can fall back to it. */
+export function getDocumentSourceFactory(): DocumentSourceFactory {
+  return factory;
+}
+
 export function openDocumentSource(path: string): DocumentSource {
   return factory(path);
 }
