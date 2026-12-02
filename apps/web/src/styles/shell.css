@@ -723,13 +723,30 @@ input {
 }
 .tree-toolbar {
   display: flex;
-  gap: 2px;
-  padding: 2px 6px;
+  justify-content: center;
+  gap: 4px;
+  padding: 8px 6px 10px;
+}
+.tree-tool {
+  min-width: 32px;
+  height: 32px;
+  padding: 0;
+}
+.tree-tool:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.tree-tool:disabled:hover {
+  background: none;
+  color: var(--text-muted);
+}
+.tree-svg {
+  display: block;
 }
 .tree {
   flex: 1;
   min-height: 80px;
-  padding: 0 4px 8px;
+  padding: 0 2px 8px;
   outline: none;
 }
 .tree-drop {
@@ -739,34 +756,48 @@ input {
   display: flex;
   align-items: center;
   gap: 4px;
-  padding: 2px 6px;
-  border-radius: 5px;
+  min-height: 28px;
+  padding: 2px 8px;
+  margin-bottom: 1px;
+  border-radius: 6px;
+  color: var(--text-muted);
   cursor: pointer;
   user-select: none;
   outline: none;
 }
 .tree-row:hover {
-  background: var(--bg-hover);
+  background: color-mix(in srgb, var(--bg-hover) 60%, transparent);
+  color: var(--text);
 }
-.tree-row:focus-visible,
-.tree-row:focus {
+.tree-row:focus-visible {
   box-shadow: inset 0 0 0 1px var(--accent);
 }
-.tree-active {
+.tree-row.tree-active {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+.tree-row.tree-drop {
   background: var(--accent-soft);
-  font-weight: 600;
+  color: var(--text);
 }
 .tree-twisty {
   flex: none;
-  width: 12px;
-  text-align: center;
-  font-size: 0.8em;
-}
-.tree-icon {
-  flex: none;
-  width: 14px;
-  text-align: center;
+  display: inline-grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
   opacity: 0.7;
+}
+.tree-twisty svg {
+  transition: transform 0.12s ease;
+}
+.tree-twisty-open svg {
+  transform: rotate(90deg);
+}
+@media (prefers-reduced-motion: reduce) {
+  .tree-twisty svg {
+    transition: none;
+  }
 }
 .tree-name {
   flex: 1;
@@ -832,6 +863,10 @@ input {
   border: 1px solid var(--border);
   border-radius: 6px;
   box-shadow: 0 4px 16px rgb(0 0 0 / 25%);
+}
+.tree-menu-check {
+  display: inline-block;
+  width: 1.2em;
 }
 .tree-menu-item {
   text-align: left;

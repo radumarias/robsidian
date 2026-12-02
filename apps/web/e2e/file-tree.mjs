@@ -192,6 +192,27 @@ try {
   await page.keyboard.press("Enter"); // folders toggle
   assert.equal(await row(page, "Archive").getAttribute("aria-expanded"), "false");
 
+  // Collapse / expand all, and the sort order menu.
+  await row(page, "Archive").click(); // open it again
+  await left.getByRole("button", { name: "Collapse all folders" }).click();
+  assert.equal(await row(page, "Archive").getAttribute("aria-expanded"), "false", "collapse all closes every folder");
+  await left.getByRole("button", { name: "Expand all folders" }).click();
+  assert.equal(await row(page, "Archive").getAttribute("aria-expanded"), "true", "expand all opens every folder");
+  await left.getByRole("button", { name: "Collapse all folders" }).click();
+  await left.getByRole("button", { name: "Change sort order" }).click();
+  const sortMenu = page.getByRole("menu", { name: "Sort order" });
+  assert.deepEqual(await sortMenu.getByRole("menuitemradio").allTextContents(), [
+    "\u2713File name (A to Z)",
+    "File name (Z to A)",
+    "Modified time (new to old)",
+    "Modified time (old to new)",
+  ]);
+  await sortMenu.getByRole("menuitemradio", { name: "File name (Z to A)" }).click();
+  const topLevel = (await rowPaths(page)).filter((p) => !p.includes("/"));
+  assert.deepEqual(topLevel, [...topLevel].filter((p) => !p.endsWith(".md")).sort().reverse().concat([...topLevel].filter((p) => p.endsWith(".md")).sort().reverse()), "Z to A, folders still first");
+  await left.getByRole("button", { name: "Change sort order" }).click();
+  await sortMenu.getByRole("menuitemradio", { name: "File name (A to Z)" }).click();
+
   if (shot) await page.screenshot({ path: shot });
 
   // Open folders survive a reload (the in-memory vault itself starts over).

@@ -6,13 +6,28 @@ export type EntryType = "file" | "folder";
 export interface TreeEntry {
   path: string;
   type: EntryType;
+  /** Last modified, as the vault reports it; absent when the source does not know. */
+  modified?: number;
 }
+
+/** How the tree orders what is in a folder (folders always come before notes). */
+export type SortOrder = "name-asc" | "name-desc" | "modified-new" | "modified-old";
+export const SORT_ORDERS: ReadonlyArray<{ id: SortOrder; label: string }> = [
+  { id: "name-asc", label: "File name (A to Z)" },
+  { id: "name-desc", label: "File name (Z to A)" },
+  { id: "modified-new", label: "Modified time (new to old)" },
+  { id: "modified-old", label: "Modified time (old to new)" },
+];
+export const DEFAULT_SORT: SortOrder = "name-asc";
+export const parseSort = (v: unknown): SortOrder => (SORT_ORDERS.some((o) => o.id === v) ? (v as SortOrder) : DEFAULT_SORT);
 
 export interface TreeNode {
   path: string;
   name: string;
   type: EntryType;
   children: TreeNode[];
+  /** A file's last modified time; a folder's is that of the newest file inside it. 0 when unknown. */
+  modified: number;
 }
 
 /** What happened in the vault. Every source reports changes in these terms. */
@@ -46,14 +61,28 @@ export function compareNodes(a: { name: string; type: EntryType }, b: { name: st
   return compareNames(a.name, b.name);
 }
 
+const byOrder = (order: SortOrder) => (a: TreeNode, b: TreeNode): number => {
+  if (a.type !== b.type) return a.type === "folder" ? -1 : 1;
+  switch (order) {
+    case "name-asc":
+      return compareNames(a.name, b.name);
+    case "name-desc":
+      return compareNames(b.name, a.name);
+    case "modified-new":
+      return b.modified - a.modified || compareNames(a.name, b.name);
+    case "modified-old":
+      return a.modified - b.modified || compareNames(a.name, b.name);
+  }
+};
+
 /** Build the tree. Missing parent folders are made up, so a file at `a/b.md` always has its `a`. */
-export function buildTree(entries: readonly TreeEntry[]): TreeNode {
-  const root: TreeNode = { path: "", name: "", type: "folder", children: [] };
+export function buildTree(entries: readonly TreeEntry[], order: SortOrder = DEFAULT_SORT): TreeNode {
+  const root: TreeNode = { path: "", name: "", type: "folder", children: [], modified: 0 };
   const byPath = new Map<string, TreeNode>([["", root]]);
   const folder = (path: string): TreeNode => {
     const have = byPath.get(path);
     if (have) return have;
-    const node: TreeNode = { path, name: baseName(path), type: "folder", children: [] };
+    const node: TreeNode = { path, name: baseName(path), type: "folder", children: [], modified: 0 };
     byPath.set(path, node);
     folder(parentOf(path)).children.push(node);
     return node;
@@ -62,12 +91,19 @@ export function buildTree(entries: readonly TreeEntry[]): TreeNode {
     if (e.type === "folder") {
       folder(e.path);
     } else if (!byPath.has(e.path)) {
-      const node: TreeNode = { path: e.path, name: baseName(e.path), type: "file", children: [] };
+      const node: TreeNode = { path: e.path, name: baseName(e.path), type: "file", children: [], modified: e.modified ?? 0 };
       byPath.set(e.path, node);
       folder(parentOf(e.path)).children.push(node);
     }
   }
-  for (const node of byPath.values()) node.children.sort(compareNodes);
+  // A folder counts as modified when anything inside it is.
+  const newest = (n: TreeNode): number => {
+    for (const c of n.children) n.modified = Math.max(n.modified, newest(c));
+    return n.modified;
+  };
+  newest(root);
+  const cmp = byOrder(order);
+  for (const node of byPath.values()) node.children.sort(cmp);
   return root;
 }
 

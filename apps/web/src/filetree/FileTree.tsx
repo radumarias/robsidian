@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type ReactNode } from "react";
 import { exportOpenVault } from "../export/index.ts";
 import { useVaultSession } from "../vault/instance.ts";
 import { useShell } from "../state/index.ts";
@@ -6,21 +6,51 @@ import { useBookmarks, useProjectFilter } from "../state/vaultData.ts";
 import { isBookmarked } from "../bookmarks/model.ts";
 import { StarButton } from "../panels/StarButton.tsx";
 import { findPane, listPanes } from "../layout/model.ts";
-import { fileIconKind, buildTree, isNote, parentOf, visibleRows, type EntryType, type FileIconKind, type Row } from "./model.ts";
+import { fileIconKind, buildTree, isNote, parentOf, visibleRows, SORT_ORDERS, type EntryType, type Row } from "./model.ts";
 import type { TreeStore } from "./store.ts";
 import { canDropInto, checkName } from "./validate.ts";
 import { useRowWindow } from "./virtual.ts";
 
-const ICONS: Record<FileIconKind | "folder", string> = {
-  folder: "▤",
-  note: "≡",
-  image: "▣",
-  pdf: "P",
-  audio: "♪",
-  video: "▶",
-  canvas: "◫",
-  other: "·",
-};
+/** Line icons (24 box, 2px stroke, round caps), drawn here so the tree needs no icon package. */
+function Icon({ children }: { children: ReactNode }) {
+  return (
+    <svg className="tree-svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
+      {children}
+    </svg>
+  );
+}
+const NoteAddIcon = () => (
+  <Icon>
+    <path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
+    <path d="M17.4 3.6a1.9 1.9 0 0 1 2.7 2.7L11.5 15 8 16l1-3.5z" />
+  </Icon>
+);
+const FolderAddIcon = () => (
+  <Icon>
+    <path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.7-.9l-.8-1.2A2 2 0 0 0 7.9 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2z" />
+    <path d="M12 10v6M9 13h6" />
+  </Icon>
+);
+const SortIcon = () => (
+  <Icon>
+    <path d="m3 8 4-4 4 4M7 4v16M11 12h4M11 16h7M11 20h10" />
+  </Icon>
+);
+const CollapseIcon = () => (
+  <Icon>
+    <path d="m7 20 5-5 5 5M7 4l5 5 5-5" />
+  </Icon>
+);
+const ExpandIcon = () => (
+  <Icon>
+    <path d="m7 15 5 5 5-5M7 9l5-5 5 5" />
+  </Icon>
+);
+const ExportIcon = () => (
+  <Icon>
+    <path d="M12 15V3M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5" />
+  </Icon>
+);
 
 const DRAG_TYPE = "application/x-robsidian-path";
 
@@ -48,11 +78,15 @@ export function FileTree({ store }: { store: TreeStore }) {
   const vaultOpen = useVaultSession((s) => s.phase.phase === "open");
   const expandedList = useShell((s) => s.expandedFolders);
   const setExpanded = useShell((s) => s.setFolderExpanded);
+  const setAllExpanded = useShell((s) => s.setExpandedFolders);
+  const sort = useShell((s) => s.treeSort);
+  const setSort = useShell((s) => s.setTreeSort);
   const activePath = useActivePath();
   const { project, inScope } = useProjectFilter();
   const toggleFavourite = useBookmarks((s) => s.toggleFavourite);
   const bookmarks = useBookmarks((s) => s.doc);
   const [menu, setMenu] = useState<MenuState | null>(null);
+  const [sortMenu, setSortMenu] = useState<{ x: number; y: number } | null>(null);
   const [dropTarget, setDropTarget] = useState<string | null>(null);
   const dragging = useRef<{ path: string; type: EntryType } | null>(null);
   const treeRef = useRef<HTMLDivElement>(null);
@@ -60,8 +94,10 @@ export function FileTree({ store }: { store: TreeStore }) {
   const expanded = useMemo(() => new Set(expandedList), [expandedList]);
   // Built once per change of the entries or of what is expanded, not on every render (a
   // 5,000-note vault re-sorted its tree on each hover of a drop target).
-  const tree = useMemo(() => buildTree(entries), [entries]);
+  const tree = useMemo(() => buildTree(entries, sort), [entries, sort]);
   const rows = useMemo(() => visibleRows(tree, expanded, inScope), [tree, expanded, inScope]);
+  const folderPaths = useMemo(() => entries.filter((e) => e.type === "folder").map((e) => e.path), [entries]);
+  const anyOpen = folderPaths.some((p) => expanded.has(p));
   const rowAt = (path: string | null) => rows.findIndex((r) => r.node.path === path);
   // Roving tabindex: the focused row, else the active note, else the first row.
   const tabStop = rowAt(focusPath) >= 0 ? focusPath : rowAt(activePath) >= 0 ? activePath : (rows[0]?.node.path ?? null);
@@ -224,14 +260,40 @@ export function FileTree({ store }: { store: TreeStore }) {
   return (
     <div className="filetree">
       <div className="tree-toolbar" role="toolbar" aria-label="File tree actions">
-        <button type="button" className="icon-btn" title="New note" aria-label="New note" onClick={() => void store.createNote(dirForNew(focusPath))}>
-          +
+        <button type="button" className="icon-btn tree-tool" title="New note" aria-label="New note" onClick={() => void store.createNote(dirForNew(focusPath))}>
+          <NoteAddIcon />
         </button>
-        <button type="button" className="icon-btn" title="New folder" aria-label="New folder" onClick={() => void store.createFolder(dirForNew(focusPath))}>
-          {"▤"}
+        <button type="button" className="icon-btn tree-tool" title="New folder" aria-label="New folder" onClick={() => void store.createFolder(dirForNew(focusPath))}>
+          <FolderAddIcon />
         </button>
-        <button type="button" className="icon-btn" title="Export vault as zip" aria-label="Export vault as zip" disabled={!vaultOpen} onClick={() => void exportOpenVault()}>
-          {"⇩"}
+        <button
+          type="button"
+          className="icon-btn tree-tool"
+          title="Change sort order"
+          aria-label="Change sort order"
+          aria-haspopup="menu"
+          aria-expanded={sortMenu !== null}
+          onMouseDown={(e) => e.nativeEvent.stopPropagation()}
+          onClick={(e) => {
+            const r = e.currentTarget.getBoundingClientRect();
+            setMenu(null);
+            setSortMenu(sortMenu ? null : { x: r.left, y: r.bottom + 4 });
+          }}
+        >
+          <SortIcon />
+        </button>
+        <button
+          type="button"
+          className="icon-btn tree-tool"
+          title={anyOpen ? "Collapse all folders" : "Expand all folders"}
+          aria-label={anyOpen ? "Collapse all folders" : "Expand all folders"}
+          disabled={folderPaths.length === 0}
+          onClick={() => setAllExpanded(anyOpen ? [] : folderPaths)}
+        >
+          {anyOpen ? <CollapseIcon /> : <ExpandIcon />}
+        </button>
+        <button type="button" className="icon-btn tree-tool" title="Export vault as zip" aria-label="Export vault as zip" disabled={!vaultOpen} onClick={() => void exportOpenVault()}>
+          <ExportIcon />
         </button>
       </div>
       {project && (
@@ -280,7 +342,7 @@ export function FileTree({ store }: { store: TreeStore }) {
               tabIndex={node.path === tabStop ? 0 : -1}
               draggable={!isRenaming}
               className={`tree-row${isActive ? " tree-active" : ""}${dropTarget === node.path ? " tree-drop" : ""}${focusPath === node.path ? " tree-focus" : ""}`}
-              style={{ paddingLeft: 6 + depth * 14 }}
+              style={{ paddingLeft: 8 + depth * 16 }}
               onFocus={(e) => {
                 if (e.target === e.currentTarget) store.focus(node.path);
               }}
@@ -300,11 +362,12 @@ export function FileTree({ store }: { store: TreeStore }) {
               onDragOver={(e) => (isFolder ? over(e, node.path) : e.stopPropagation())}
               onDrop={(e) => (isFolder ? drop(e, node.path) : e.stopPropagation())}
             >
-              <span className="tree-twisty" aria-hidden="true">
-                {isFolder ? (open ? "▾" : "▸") : ""}
-              </span>
-              <span className="tree-icon" aria-hidden="true">
-                {ICONS[isFolder ? "folder" : fileIconKind(node.name)]}
+              <span className={`tree-twisty${isFolder && open ? " tree-twisty-open" : ""}`} aria-hidden="true">
+                {isFolder && (
+                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.25" strokeLinecap="round" strokeLinejoin="round" focusable="false">
+                    <path d="m9 18 6-6-6-6" />
+                  </svg>
+                )}
               </span>
               {isRenaming ? (
                 <RenameInput store={store} row={row} />
@@ -349,6 +412,21 @@ export function FileTree({ store }: { store: TreeStore }) {
                   { label: "Reveal in file tree", run: () => store.reveal(menu.path!) },
                 ]),
           ].map((it) => ({ ...it, run: () => runMenu(it.run) }))}
+        />
+      )}
+      {sortMenu && (
+        <ContextMenu
+          menu={{ ...sortMenu, path: null }}
+          label="Sort order"
+          onClose={() => setSortMenu(null)}
+          items={SORT_ORDERS.map((o) => ({
+            label: o.label,
+            checked: sort === o.id,
+            run: () => {
+              setSortMenu(null);
+              setSort(o.id);
+            },
+          }))}
         />
       )}
       {deleting && <DeleteDialog store={store} path={deleting.path} type={deleting.type} />}
@@ -432,7 +510,7 @@ function RenameInput({ store, row }: { store: TreeStore; row: Row }) {
   );
 }
 
-function ContextMenu({ menu, items, onClose }: { menu: MenuState; items: Array<{ label: string; run: () => void }>; onClose: () => void }) {
+function ContextMenu({ menu, items, onClose, label = "File actions" }: { menu: MenuState; items: Array<{ label: string; run: () => void; checked?: boolean }>; onClose: () => void; label?: string }) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     ref.current?.querySelector<HTMLElement>("button")?.focus();
@@ -456,7 +534,7 @@ function ContextMenu({ menu, items, onClose }: { menu: MenuState; items: Array<{
     <div
       ref={ref}
       role="menu"
-      aria-label="File actions"
+      aria-label={label}
       className="tree-menu"
       style={{ left: menu.x, top: menu.y }}
       onKeyDown={(e) => {
@@ -473,7 +551,15 @@ function ContextMenu({ menu, items, onClose }: { menu: MenuState; items: Array<{
       }}
     >
       {items.map((it) => (
-        <button key={it.label} type="button" role="menuitem" className="tree-menu-item" onClick={it.run}>
+        <button
+          key={it.label}
+          type="button"
+          role={it.checked === undefined ? "menuitem" : "menuitemradio"}
+          aria-checked={it.checked}
+          className="tree-menu-item"
+          onClick={it.run}
+        >
+          {it.checked !== undefined && <span className="tree-menu-check" aria-hidden="true">{it.checked ? "\u2713" : ""}</span>}
           {it.label}
         </button>
       ))}

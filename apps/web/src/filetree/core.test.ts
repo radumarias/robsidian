@@ -47,9 +47,9 @@ describe("CoreTreeSource", () => {
       { type: "list", dir: "Daily/Old" },
     ]);
     expect(entries).toEqual([
-      { path: "Welcome.md", type: "file" },
+      { path: "Welcome.md", type: "file", modified: 0 },
       { path: "Daily", type: "folder" },
-      { path: "Daily/2026.md", type: "file" },
+      { path: "Daily/2026.md", type: "file", modified: 0 },
       { path: "Daily/Old", type: "folder" },
     ]);
   });
@@ -83,7 +83,7 @@ describe("CoreTreeSource", () => {
       { type: "deleteFolder", path: "Journal", mode: "trash" },
     ]);
     expect(seen).toEqual([
-      { type: "created", entry: { path: "Untitled.md", type: "file" } },
+      { type: "created", entry: { path: "Untitled.md", type: "file", modified: 0 } },
       { type: "created", entry: { path: "New", type: "folder" } },
       { type: "renamed", from: "Welcome.md", to: "Home.md", entryType: "file" },
       { type: "renamed", from: "Daily", to: "Journal", entryType: "folder" },
@@ -106,7 +106,7 @@ describe("CoreTreeSource", () => {
     m.emit({ type: "folderDeleted", path: "G", origin });
     m.emit({ type: "scanProgress", done: 1, total: 2 });
     expect(seen).toEqual([
-      { type: "created", entry: { path: "a.md", type: "file" } },
+      { type: "created", entry: { path: "a.md", type: "file", modified: 0 } },
       { type: "renamed", from: "a.md", to: "b.md", entryType: "file" },
       { type: "deleted", path: "b.md", entryType: "file" },
       { type: "created", entry: { path: "F", type: "folder" } },

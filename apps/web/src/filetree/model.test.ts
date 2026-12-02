@@ -21,6 +21,22 @@ describe("sorting", () => {
     expect(tree.children[1]?.children.map((c) => c.name)).toEqual(["inner", "a.md", "b.md"]);
   });
 
+  it("orders by name descending, or by modified time with a folder as new as its newest note", () => {
+    const entries: TreeEntry[] = [
+      { path: "a.md", type: "file", modified: 5 },
+      { path: "b.md", type: "file", modified: 9 },
+      { path: "c.md", type: "file", modified: 1 },
+      d("old"),
+      { path: "old/x.md", type: "file", modified: 2 },
+      d("new"),
+      { path: "new/y.md", type: "file", modified: 8 },
+    ];
+    const names = (order: Parameters<typeof buildTree>[1]) => buildTree(entries, order).children.map((c) => c.name);
+    expect(names("name-desc")).toEqual(["old", "new", "c.md", "b.md", "a.md"]);
+    expect(names("modified-new")).toEqual(["new", "old", "b.md", "a.md", "c.md"]);
+    expect(names("modified-old")).toEqual(["old", "new", "c.md", "a.md", "b.md"]);
+  });
+
   it("makes up missing parent folders", () => {
     const tree = buildTree([f("x/y/z.md")]);
     expect(tree.children[0]?.children[0]?.children[0]?.path).toBe("x/y/z.md");
