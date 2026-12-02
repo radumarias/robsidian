@@ -1,0 +1,100 @@
+---
+source: crates/core/tests/markdown_fixture.rs
+input_file: fixtures/vaults/sample/Daily/2026-12-01.md
+---
+{
+  "frontmatter": {
+    "span": {"start": 0, "end": 65, "line": 1},
+    "properties": {
+      "date": "2026-12-01",
+      "tags": ["daily", "journal/2026"],
+      "mood": 4
+    },
+    "error": null
+  },
+  "title": null,
+  "aliases": [],
+  "frontmatter_tags": ["daily", "journal/2026"],
+  "tags": [
+    {
+      "name": "meeting",
+      "span": {"start": 186, "end": 194, "line": 14}
+    }
+  ],
+  "links": [
+    {
+      "kind": "wiki",
+      "target": {"path": "Markdown Syntax Tour", "heading": null, "block": null},
+      "alias": null,
+      "span": {"start": 214, "end": 238, "line": 18}
+    },
+    {
+      "kind": "wiki",
+      "target": {"path": "2026-11-30", "heading": null, "block": null},
+      "alias": null,
+      "span": {"start": 369, "end": 383, "line": 22}
+    },
+    {
+      "kind": "wiki",
+      "target": {"path": "2026-12-02", "heading": null, "block": null},
+      "alias": null,
+      "span": {"start": 386, "end": 400, "line": 22}
+    }
+  ],
+  "embeds": [
+    {
+      "kind": "wiki",
+      "target": {"path": "Code and Edge Cases", "heading": "Fenced blocks", "block": null},
+      "alias": null,
+      "span": {"start": 247, "end": 285, "line": 18}
+    }
+  ],
+  "property_links": [],
+  "headings": [
+    {
+      "level": 1,
+      "text": "2026-12-01",
+      "span": {"start": 66, "end": 78, "line": 8}
+    },
+    {
+      "level": 2,
+      "text": "Plan",
+      "span": {"start": 80, "end": 87, "line": 10}
+    },
+    {
+      "level": 2,
+      "text": "Log",
+      "span": {"start": 196, "end": 202, "line": 16}
+    }
+  ],
+  "block_ids": [
+    {
+      "id": "qotd",
+      "span": {"start": 359, "end": 364, "line": 20}
+    }
+  ],
+  "callouts": [],
+  "tasks": [
+    {
+      "status": " ",
+      "checked": false,
+      "text": "Write the fixture vault 📅 2026-12-02",
+      "depth": 0,
+      "span": {"start": 89, "end": 134, "line": 12}
+    },
+    {
+      "status": "/",
+      "checked": true,
+      "text": "Parser snapshot tests",
+      "depth": 0,
+      "span": {"start": 135, "end": 162, "line": 13}
+    },
+    {
+      "status": " ",
+      "checked": false,
+      "text": "Standup at 10:00 #meeting",
+      "depth": 0,
+      "span": {"start": 163, "end": 194, "line": 14}
+    }
+  ]
+}

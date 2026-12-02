@@ -1,0 +1,55 @@
+---
+source: crates/core/tests/markdown_fixture.rs
+input_file: fixtures/vaults/sample/Notes/Заметки.md
+---
+{
+  "frontmatter": {
+    "span": {"start": 0, "end": 86, "line": 1},
+    "properties": {
+      "aliases": ["Заметки"],
+      "tags": ["заметки", "идеи/проект"]
+    },
+    "error": null
+  },
+  "title": null,
+  "aliases": ["Заметки"],
+  "frontmatter_tags": ["заметки", "идеи/проект"],
+  "tags": [
+    {
+      "name": "идея",
+      "span": {"start": 135, "end": 144, "line": 10}
+    },
+    {
+      "name": "важно",
+      "span": {"start": 231, "end": 242, "line": 13}
+    }
+  ],
+  "links": [
+    {
+      "kind": "wiki",
+      "target": {"path": "Welcome", "heading": null, "block": null},
+      "alias": null,
+      "span": {"start": 166, "end": 177, "line": 10}
+    }
+  ],
+  "embeds": [],
+  "property_links": [],
+  "headings": [
+    {
+      "level": 1,
+      "text": "Заметки",
+      "span": {"start": 87, "end": 103, "line": 8}
+    }
+  ],
+  "block_ids": [],
+  "callouts": [
+    {
+      "kind": "важно",
+      "fold": null,
+      "title": "Заголовок",
+      "metadata": null,
+      "span": {"start": 180, "end": 243, "line": 12}
+    }
+  ],
+  "tasks": []
+}

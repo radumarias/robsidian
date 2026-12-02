@@ -1,0 +1,125 @@
+---
+source: crates/core/tests/markdown_fixture.rs
+input_file: fixtures/vaults/sample/Reference/Embeds.md
+---
+{
+  "frontmatter": {
+    "span": {"start": 0, "end": 33, "line": 1},
+    "properties": {
+      "tags": ["reference", "embeds"]
+    },
+    "error": null
+  },
+  "title": null,
+  "aliases": [],
+  "frontmatter_tags": ["reference", "embeds"],
+  "tags": [],
+  "links": [
+    {
+      "kind": "wiki",
+      "target": {"path": "escaped bang", "heading": null, "block": null},
+      "alias": null,
+      "span": {"start": 477, "end": 493, "line": 38}
+    }
+  ],
+  "embeds": [
+    {
+      "kind": "wiki",
+      "target": {"path": "pixel.png", "heading": null, "block": null},
+      "alias": null,
+      "span": {"start": 60, "end": 74, "line": 8}
+    },
+    {
+      "kind": "wiki",
+      "target": {"path": "pixel.png", "heading": null, "block": null},
+      "alias": "100",
+      "span": {"start": 76, "end": 94, "line": 10}
+    },
+    {
+      "kind": "wiki",
+      "target": {"path": "pixel.png", "heading": null, "block": null},
+      "alias": "100x50",
+      "span": {"start": 96, "end": 117, "line": 12}
+    },
+    {
+      "kind": "wiki",
+      "target": {"path": "pixel.png", "heading": null, "block": null},
+      "alias": "alt text",
+      "span": {"start": 119, "end": 142, "line": 14}
+    },
+    {
+      "kind": "wiki",
+      "target": {"path": "whitepaper.pdf", "heading": null, "block": null},
+      "alias": null,
+      "span": {"start": 144, "end": 163, "line": 16}
+    },
+    {
+      "kind": "wiki",
+      "target": {"path": "whitepaper.pdf", "heading": "page=2", "block": null},
+      "alias": null,
+      "span": {"start": 165, "end": 191, "line": 18}
+    },
+    {
+      "kind": "wiki",
+      "target": {"path": "Welcome", "heading": null, "block": null},
+      "alias": null,
+      "span": {"start": 193, "end": 205, "line": 20}
+    },
+    {
+      "kind": "wiki",
+      "target": {"path": "Welcome", "heading": "Where to go next", "block": null},
+      "alias": null,
+      "span": {"start": 207, "end": 236, "line": 22}
+    },
+    {
+      "kind": "wiki",
+      "target": {"path": "Block References", "heading": null, "block": "quote-1"},
+      "alias": null,
+      "span": {"start": 238, "end": 268, "line": 24}
+    },
+    {
+      "kind": "wiki",
+      "target": {"path": "Notes/日本語のノート", "heading": null, "block": null},
+      "alias": null,
+      "span": {"start": 270, "end": 302, "line": 26}
+    },
+    {
+      "kind": "markdown",
+      "target": {"path": "Attachments/pixel.png", "heading": null, "block": null},
+      "alias": "A pixel",
+      "span": {"start": 324, "end": 357, "line": 30}
+    },
+    {
+      "kind": "markdown",
+      "target": {"path": "Attachments/my picture.png", "heading": null, "block": null},
+      "alias": "Spaces",
+      "span": {"start": 359, "end": 398, "line": 32}
+    }
+  ],
+  "property_links": [],
+  "headings": [
+    {
+      "level": 1,
+      "text": "Embeds",
+      "span": {"start": 34, "end": 42, "line": 4}
+    },
+    {
+      "level": 2,
+      "text": "Wiki embeds",
+      "span": {"start": 44, "end": 58, "line": 6}
+    },
+    {
+      "level": 2,
+      "text": "Markdown embeds",
+      "span": {"start": 304, "end": 322, "line": 28}
+    },
+    {
+      "level": 2,
+      "text": "Not embeds",
+      "span": {"start": 441, "end": 454, "line": 36}
+    }
+  ],
+  "block_ids": [],
+  "callouts": [],
+  "tasks": []
+}

@@ -13,13 +13,14 @@
 //! | [`env`] | The host [`Env`](env::Env) trait, [`MaybeSend`](env::MaybeSend), [`BoxFuture`](env::BoxFuture) |
 //! | [`error`] | [`Error`], [`Result`] and the mapping to [`api::CoreError`] |
 //!
-//! The `markdown` module is added by row P0-04.
+//! [`markdown`] parses one note into [`markdown::NoteMetadata`] (row P0-04).
 
 #![deny(clippy::await_holding_lock, clippy::await_holding_refcell_ref)]
 
 pub mod api;
 pub mod env;
 pub mod error;
+pub mod markdown;
 pub mod storage;
 pub mod vault;
 
