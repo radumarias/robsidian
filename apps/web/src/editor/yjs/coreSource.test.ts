@@ -29,6 +29,8 @@ class MockCore {
   lineage = "lineage-1" as LineageId;
   sessions = new Map<SessionId, { open: boolean }>();
   applied: SessionId[] = [];
+  /** `applyUpdate` requests received, answered or not. */
+  sent = 0;
   closed: SessionId[] = [];
   /** Updates the next `applyUpdate`s fail with, as a failed commit would. */
   failNext: CoreError["kind"][] = [];
@@ -85,6 +87,7 @@ class MockCore {
   client: DocCore = {
     request: ((request: { type: string; [k: string]: unknown }) =>
       new Promise((resolve, reject) => {
+        if (request.type === "applyUpdate") this.sent++;
         setTimeout(() => {
           try {
             resolve(this.answer(request));
@@ -222,14 +225,20 @@ describe("a note bound to its document in the core", () => {
     t1.dispose();
   });
 
-  it("sends edits made while one is in flight as one update", async () => {
+  it("sends each task's edits at once, merged, without waiting for the reply before", async () => {
     const core = new MockCore("");
     const t1 = await openTab(core);
     type(t1, 0, "a");
-    await Promise.resolve(); // the first update leaves; the rest queue behind it
+    await Promise.resolve(); // the first update leaves in the task that made it
+    expect(core.sent).toBe(1);
     type(t1, 1, "b");
     type(t1, 2, "c");
     type(t1, 3, "d");
+    await Promise.resolve();
+    // Sent while the first is still unanswered: nothing waits in the page, where a killed tab
+    // would lose it. The three edits of one task go out as one update.
+    expect(core.sent).toBe(2);
+    expect(core.applied.length).toBe(0);
     await settle();
     expect(core.text).toBe("abcd");
     expect(core.applied.length).toBe(2);

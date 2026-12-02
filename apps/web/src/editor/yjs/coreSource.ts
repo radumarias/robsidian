@@ -3,8 +3,11 @@
 //
 // The editor keeps a `Y.Doc`; the core keeps the note's `yrs` document. Updates go both ways
 // as Yjs v1 updates:
-// - every local Yjs update is queued and sent with `applyUpdate`, one request at a time;
-//   what queues while one is in flight goes out merged;
+// - every local Yjs update is sent with `applyUpdate` in the task that made it (edits of one
+//   task go out merged), without waiting for the previous request's reply: the core applies
+//   one session's updates in the order sent, and an edit is durable once the worker has
+//   committed it, so nothing waits in the page where a killed tab would lose it
+//   (storage.md, "Crash safety in the browser");
 // - every update from the core (other tabs and panes, outside changes, sync) is applied with
 //   the `CORE` origin, which the undo manager never tracks, so undo only removes this
 //   editor's own edits;
@@ -56,7 +59,8 @@ export class NoteSession {
   private readonly path: string;
   private readonly resolveId: ResolveFileId;
   private outbox: Uint8Array[] = [];
-  private inflight: Promise<void> | null = null;
+  /** `applyUpdate` requests sent and not yet answered. */
+  private inflight = 0;
   private scheduled = false;
   private closed = false;
   /** `close` is done: a session opened after it is closed at once. */
@@ -85,7 +89,7 @@ export class NoteSession {
 
   /** Resolves when every local edit made so far has been answered by the core. */
   settled(): Promise<void> {
-    if (!this.inflight && (this.outbox.length === 0 || this.session === null)) return Promise.resolve();
+    if (this.inflight === 0 && (this.outbox.length === 0 || this.session === null)) return Promise.resolve();
     return new Promise((resolve) => this.idle.add(resolve));
   }
 
@@ -192,7 +196,7 @@ export class NoteSession {
   private schedule(): void {
     if (this.scheduled) return;
     this.scheduled = true;
-    // Edits made in one task go out as one update.
+    // Edits made in one task go out as one update, still in that task.
     queueMicrotask(() => {
       this.scheduled = false;
       this.flush();
@@ -200,24 +204,26 @@ export class NoteSession {
   }
 
   private flush(): void {
-    if (this.inflight) return;
     const session = this.session;
     const lineage = this.lineage;
     if (session === null || lineage === null || this.outbox.length === 0) {
-      if (session !== null && this.outbox.length === 0) this.emit("synced");
-      this.wakeIdle();
+      if (this.inflight === 0) {
+        if (session !== null && this.outbox.length === 0) this.emit("synced");
+        this.wakeIdle();
+      }
       return;
     }
     const update = Y.mergeUpdates(this.outbox);
     this.outbox = [];
-    this.inflight = this.core
+    this.inflight++;
+    void this.core
       .request({ type: "applyUpdate", session, lineage, update })
       .then(
         () => {},
         (error: unknown) => this.refused(error),
       )
       .finally(() => {
-        this.inflight = null;
+        this.inflight--;
         this.flush();
       });
   }
