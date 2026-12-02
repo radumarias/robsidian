@@ -691,6 +691,7 @@ pub(crate) async fn rename(
     m: &mut Model,
     id: FileId,
     to: VaultPath,
+    update_links: bool,
 ) -> Result<FileEntry> {
     cx.check_writable(m)?;
     let (id, rec) = visible_file(m, id)?;
@@ -702,17 +703,34 @@ pub(crate) async fn rename(
     let mut new = Vec::new();
     let parent = ensure_folders(m, to.parent().as_ref(), rev, true, &mut new)?;
     let name = to.file_name().to_owned();
+    let (mut rows, rw) = if update_links {
+        let from = m
+            .vault
+            .view
+            .files
+            .get(&id)
+            .cloned()
+            .ok_or_else(|| not_found(id))?;
+        super::relink::rewrite_links(cx, m, &[(id, from, to.clone())]).await?
+    } else {
+        (Vec::new(), None)
+    };
     let commit = m.change_vault(Source::Local, |vd, txn| {
         insert_folders(vd, txn, &new);
+        let mut rw = rw;
         if name != rec.name.value {
-            vd.set_file_name(txn, id, &Reg::user(name, rev, rec.name.rev));
+            let mut reg = Reg::user(name, rev, rec.name.rev);
+            reg.rw = rw.take();
+            vd.set_file_name(txn, id, &reg);
         }
         if parent != rec.parent.value {
-            vd.set_file_parent(txn, id, &Reg::user(parent, rev, rec.parent.rev));
+            let mut reg = Reg::user(parent, rev, rec.parent.rev);
+            reg.rw = rw.take();
+            vd.set_file_parent(txn, id, &reg);
         }
     });
-    m.commit(commit.into_iter().map(Row::Commit).collect())
-        .await?;
+    rows.extend(commit.map(Row::Commit));
+    m.commit(rows).await?;
     after::after_change(cx, m, Origin::Local).await?;
     entry(m, id)
 }
@@ -811,6 +829,7 @@ pub(crate) async fn rename_folder(
     m: &mut Model,
     from: VaultPath,
     to: VaultPath,
+    update_links: bool,
 ) -> Result<()> {
     cx.check_writable(m)?;
     let id = m
@@ -834,17 +853,28 @@ pub(crate) async fn rename_folder(
     let mut new = Vec::new();
     let parent = ensure_folders(m, to.parent().as_ref(), rev, true, &mut new)?;
     let name = to.file_name().to_owned();
+    let (mut rows, rw) = if update_links {
+        let moves = super::relink::folder_moves(m, &from, &to)?;
+        super::relink::rewrite_links(cx, m, &moves).await?
+    } else {
+        (Vec::new(), None)
+    };
     let commit = m.change_vault(Source::Local, |vd, txn| {
         insert_folders(vd, txn, &new);
+        let mut rw = rw;
         if name != rec.name.value {
-            vd.set_folder_name(txn, id, &Reg::user(name, rev, rec.name.rev));
+            let mut reg = Reg::user(name, rev, rec.name.rev);
+            reg.rw = rw.take();
+            vd.set_folder_name(txn, id, &reg);
         }
         if parent != rec.parent.value {
-            vd.set_folder_parent(txn, id, &Reg::user(parent, rev, rec.parent.rev));
+            let mut reg = Reg::user(parent, rev, rec.parent.rev);
+            reg.rw = rw.take();
+            vd.set_folder_parent(txn, id, &reg);
         }
     });
-    m.commit(commit.into_iter().map(Row::Commit).collect())
-        .await?;
+    rows.extend(commit.map(Row::Commit));
+    m.commit(rows).await?;
     after::after_change(cx, m, Origin::Local).await
 }
 

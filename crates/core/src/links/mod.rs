@@ -11,6 +11,8 @@
 //!   [`Vault::resolve_target`](crate::Vault::resolve_target) and
 //!   [`Vault::resolve_all_links`](crate::Vault::resolve_all_links) put the two together on an
 //!   open vault, with file ids.
+//! - [`Relinker`] (P1-08a) rewrites the links of a note when files move, so that each link
+//!   still names the file it named; `Vault::rename` with `update_links` applies it.
 //!
 //! Summary of the rules (every one has a test, and the fixture vault's `expected-links.json`
 //! pins them end to end):
@@ -38,13 +40,15 @@
 
 mod fragment;
 mod index;
+mod rewrite;
 mod vault;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 pub use fragment::check_fragment;
 pub use index::LinkIndex;
+pub use rewrite::{NoteRewrite, Relinker, TextEdit};
 
 use serde::{Deserialize, Serialize};
 
