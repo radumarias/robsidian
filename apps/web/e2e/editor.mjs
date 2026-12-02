@@ -40,7 +40,7 @@ try {
 
   // Open a note from the Files panel; its tab shows the editor.
   const openNote = async (file, tab) => {
-    await page.locator(".file-item", { hasText: file }).click();
+    await page.locator(`[role="treeitem"][data-path="${file}"]`).click();
     await page.getByRole("tab", { name: tab }).waitFor();
     await page.locator(".cm-content").waitFor();
   };

@@ -3,6 +3,7 @@
 import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
 import assert from "node:assert/strict";
+import { openFromTree } from "./tree-helpers.mjs";
 
 const { chromium } = createRequire(import.meta.url)("playwright");
 const PORT = 4173;
@@ -46,11 +47,11 @@ try {
       };
     });
 
-  // Open tabs from the file tree placeholder.
-  for (const name of ["Welcome.md", "Ideas.md", "Projects/Robsidian.md"]) await page.getByRole("button", { name, exact: true }).click();
+  // Open tabs from the file tree.
+  for (const name of ["Welcome.md", "Ideas.md", "Projects/Robsidian.md"]) await openFromTree(page, name);
   // Split right, open another note in the new pane.
   await page.getByRole("button", { name: "Split right" }).first().click();
-  await page.getByRole("button", { name: "Daily/2026-12-02.md", exact: true }).click();
+  await openFromTree(page, "Daily/2026-12-02.md");
   // Split the new pane down.
   await page.getByRole("button", { name: "Split down" }).last().click();
   await page.getByRole("tab", { name: "Welcome" }).click();

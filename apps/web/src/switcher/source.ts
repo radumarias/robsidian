@@ -1,6 +1,8 @@
-// Where the quick switcher gets its notes. Today the sample vault; later the core's index
+// Where the quick switcher gets its notes. Today the file tree's vault source; later the core's index
 // (P1-04b) plugs in through `setNoteSource` and brings aliases and headings with it.
-import { SAMPLE_FILES } from "../panels/registry.tsx";
+import { vaultSource } from "../filetree/instance.ts";
+import { ancestors, isNote } from "../filetree/model.ts";
+import type { VaultTreeSource } from "../filetree/source.ts";
 import { inProject } from "../projects/model.ts";
 import { selectActiveProject } from "../projects/store.ts";
 import { useProjects } from "../state/vaultData.ts";
@@ -38,28 +40,39 @@ export function notePathFor(name: string): string | null {
 
 export const titleFor = (path: string): string => (path.split("/").pop() ?? path).replace(/\.md$/i, "");
 
-/** The sample vault plus notes made this session, limited to the active project. */
-export function createSampleNoteSource(): NoteSource {
-  const created: NoteEntry[] = [];
+/**
+ * The notes of the file tree's vault source (the ones the Files panel shows), limited to the
+ * active project. `list` reads the vault each time, so it is always current; `create` makes a
+ * real note (and any missing folders) through the same source, so it appears in the tree.
+ */
+export function createVaultNoteSource(vault: VaultTreeSource = vaultSource): NoteSource {
+  const entryFor = (path: string): NoteEntry => ({ path, title: titleFor(path) });
   return {
-    list() {
+    async list() {
       const project = selectActiveProject(useProjects.getState());
-      const all = [...SAMPLE_FILES, ...created];
-      return all.filter((n) => !project || inProject(project, n.path));
+      const entries = await vault.load();
+      return entries
+        .filter((e) => e.type === "file" && isNote(e.path))
+        .filter((e) => !project || inProject(project, e.path))
+        .map((e) => entryFor(e.path));
     },
-    create(name) {
+    async create(name) {
       const path = notePathFor(name);
       if (!path) throw new Error("A note needs a name");
-      const existing = [...SAMPLE_FILES, ...created].find((n) => n.path.toLowerCase() === path.toLowerCase());
-      if (existing) return existing;
-      const entry = { path, title: titleFor(path) };
-      created.push(entry);
-      return entry;
+      const entries = await vault.load();
+      const lower = path.toLowerCase();
+      const existing = entries.find((e) => e.type === "file" && e.path.toLowerCase() === lower);
+      if (existing) return entryFor(existing.path);
+      for (const dir of ancestors(path)) {
+        if (!entries.some((e) => e.path.toLowerCase() === dir.toLowerCase())) await vault.createFolder(dir);
+      }
+      await vault.createNote(path);
+      return entryFor(path);
     },
   };
 }
 
-let source: NoteSource = createSampleNoteSource();
+let source: NoteSource = createVaultNoteSource();
 
 export function setNoteSource(next: NoteSource): void {
   source = next;

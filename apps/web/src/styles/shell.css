@@ -28,7 +28,6 @@ input {
 .muted {
   color: var(--text-muted);
 }
-
 .shell {
   display: flex;
   flex-direction: column;
@@ -62,7 +61,6 @@ input {
   min-width: 0;
   display: flex;
 }
-
 .icon-btn {
   display: inline-grid;
   place-items: center;
@@ -83,7 +81,6 @@ input {
   background: var(--accent-soft);
   color: var(--accent);
 }
-
 .ribbon {
   display: flex;
   flex-direction: column;
@@ -138,7 +135,6 @@ input {
 .file-item:hover {
   background: var(--bg-hover);
 }
-
 .resizer {
   flex: none;
   background: var(--border);
@@ -169,7 +165,6 @@ input {
   background: var(--accent);
   outline: none;
 }
-
 .split {
   display: flex;
   flex: 1;
@@ -187,7 +182,6 @@ input {
   min-width: 0;
   min-height: 0;
 }
-
 .pane {
   display: flex;
   flex-direction: column;
@@ -277,7 +271,6 @@ input {
   flex: 1;
   min-height: 0;
 }
-
 .settings {
   min-width: min(360px, calc(100vw - 32px));
   padding: 20px;
@@ -316,7 +309,6 @@ input {
   border-radius: 6px;
   cursor: pointer;
 }
-
 /* Paste a note */
 .btn {
   padding: 4px 10px;
@@ -498,7 +490,13 @@ input {
 .meta-error {
   color: #d1453b;
 }
-
+.tab-dirty {
+  color: var(--accent);
+}
+.drop-active .main {
+  outline: 2px dashed var(--accent);
+  outline-offset: -4px;
+}
 /* Bookmarks, favourites and projects */
 .file-row {
   display: flex;
@@ -653,12 +651,166 @@ input {
   margin: 0 0 4px;
   padding: 0 8px;
 }
-.tab-dirty {
-  color: var(--accent);
+/* File tree */
+.filetree {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-height: 100%;
 }
-.drop-active .main {
-  outline: 2px dashed var(--accent);
-  outline-offset: -4px;
+.tree-toolbar {
+  display: flex;
+  gap: 2px;
+  padding: 2px 6px;
+}
+.tree {
+  flex: 1;
+  min-height: 80px;
+  padding: 0 4px 8px;
+  outline: none;
+}
+.tree-drop {
+  background: var(--accent-soft);
+}
+.tree-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+  border-radius: 5px;
+  cursor: pointer;
+  user-select: none;
+  outline: none;
+}
+.tree-row:hover {
+  background: var(--bg-hover);
+}
+.tree-row:focus-visible,
+.tree-row:focus {
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+.tree-active {
+  background: var(--accent-soft);
+  font-weight: 600;
+}
+.tree-twisty {
+  flex: none;
+  width: 12px;
+  text-align: center;
+  font-size: 0.8em;
+}
+.tree-icon {
+  flex: none;
+  width: 14px;
+  text-align: center;
+  opacity: 0.7;
+}
+.tree-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tree-star {
+  opacity: 0;
+}
+.tree-row:hover .tree-star,
+.tree-row:focus-within .tree-star,
+.tree-star.star-on {
+  opacity: 1;
+}
+.tree-rename {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.tree-input {
+  width: 100%;
+  font: inherit;
+  padding: 0 3px;
+  border: 1px solid var(--accent);
+  border-radius: 3px;
+  background: var(--bg-primary);
+  color: inherit;
+}
+.tree-input[aria-invalid="true"] {
+  border-color: #d1453b;
+}
+.tree-hint {
+  font-size: 0.85em;
+  color: var(--text-muted);
+  white-space: normal;
+}
+.tree-hint-error,
+.tree-notice {
+  color: #d1453b;
+}
+.tree-notice {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 6px;
+  margin: 0 6px 6px;
+  font-size: 0.9em;
+}
+.tree-empty {
+  padding: 6px 8px;
+}
+.tree-menu {
+  position: fixed;
+  z-index: 50;
+  min-width: 170px;
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-primary);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  box-shadow: 0 4px 16px rgb(0 0 0 / 25%);
+}
+.tree-menu-item {
+  text-align: left;
+  padding: 4px 10px;
+  background: none;
+  border: 0;
+  border-radius: 4px;
+  cursor: pointer;
+  color: inherit;
+  font: inherit;
+}
+.tree-menu-item:hover,
+.tree-menu-item:focus {
+  background: var(--bg-hover);
+  outline: none;
+}
+.tree-dialog-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: grid;
+  place-items: center;
+  background: rgb(0 0 0 / 35%);
+}
+.tree-dialog {
+  max-width: 340px;
+  padding: 14px 16px;
+  background: var(--bg-primary);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.tree-dialog h2 {
+  margin: 0 0 8px;
+  font-size: 1.05em;
+}
+.tree-dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.btn-danger {
+  color: #d1453b;
 }
 
 /* Command palette and quick switcher */

@@ -3,6 +3,7 @@ import { registerAppCommands, installHotkeys, runCommand, useOverlay, formatHotk
 import { registerBuiltinPanels } from "../panels/builtin.tsx";
 import { useShell } from "../state/index.ts";
 import { anyDirty, installDropTarget, installSingleFileSource } from "../singlefile/index.ts";
+import { installFileTree } from "../filetree/index.ts";
 import { listPanes } from "../layout/model.ts";
 import { isSingleFilePath } from "../singlefile/files.ts";
 import { PaneTree } from "./PaneTree.tsx";
@@ -14,6 +15,7 @@ import { QuickSwitcher } from "./QuickSwitcher.tsx";
 registerBuiltinPanels();
 installSingleFileSource();
 registerAppCommands();
+installFileTree();
 
 function useApplySettings() {
   const { theme, fontSize } = useShell((s) => s.settings);
