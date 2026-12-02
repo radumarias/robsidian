@@ -77,8 +77,8 @@ describe("CoreTreeSource", () => {
     expect(m.sent).toEqual([
       { type: "createNote", path: "Untitled.md", text: "" },
       { type: "createFolder", path: "New" },
-      { type: "rename", id: "id-w", to: "Home.md", options: { updateLinks: false } },
-      { type: "renameFolder", from: "Daily", to: "Journal", options: { updateLinks: false } },
+      { type: "rename", id: "id-w", to: "Home.md", options: { updateLinks: true } },
+      { type: "renameFolder", from: "Daily", to: "Journal", options: { updateLinks: true } },
       { type: "delete", id: "id-d", mode: "trash" },
       { type: "deleteFolder", path: "Journal", mode: "trash" },
     ]);
