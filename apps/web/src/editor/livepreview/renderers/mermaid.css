@@ -1,0 +1,45 @@
+.cm-lp-mermaid {
+  --pele-bg: var(--bg-primary);
+  --pele-fg: var(--text);
+  --pele-muted: var(--text-muted);
+  --pele-line: var(--text-muted);
+  --pele-surface: var(--bg-secondary);
+  --pele-surface-alt: var(--bg-tertiary);
+  --pele-border: var(--border);
+  --pele-accent: var(--accent);
+  --pele-font: var(--font-ui);
+  --pele-font-mono: var(--font-mono);
+  display: block;
+  padding: 8px 0;
+  overflow-x: auto;
+  text-align: center;
+  cursor: text;
+}
+.cm-lp-mermaid svg {
+  max-width: 100%;
+  height: auto;
+}
+.cm-lp-mermaid-pending {
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  white-space: pre-wrap;
+  text-align: left;
+}
+.cm-lp-mermaid-error {
+  text-align: left;
+  border: 1px solid var(--border);
+  border-left: 3px solid #c0392b;
+  border-radius: 4px;
+  padding: 6px 10px;
+  background: var(--bg-secondary);
+}
+.cm-lp-mermaid-error strong {
+  color: #c0392b;
+}
+.cm-lp-mermaid-error pre {
+  margin: 4px 0 0;
+  font-family: var(--font-mono);
+  font-size: 0.9em;
+  white-space: pre-wrap;
+  color: var(--text-muted);
+}
