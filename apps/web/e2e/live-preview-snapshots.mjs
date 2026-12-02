@@ -191,6 +191,7 @@ try {
       failed++;
       mkdirSync(failures, { recursive: true });
       writeFileSync(path.join(failures, `${scene.name}.actual.png`), actual);
+      console.log(`TMPPNG ${scene.name} ${actual.toString("base64")} ENDPNG`);
       if (diffPixels !== Infinity) writeFileSync(path.join(failures, `${scene.name}.diff.png`), PNG.sync.write(diff));
       const why = diffPixels === Infinity ? `size ${got.width}x${got.height}, baseline ${want.width}x${want.height}` : `${diffPixels} pixels differ (${(ratio * 100).toFixed(2)}%)`;
       console.log(`FAIL ${scene.name}: ${why}; see e2e/snapshots/__failures__/`);
