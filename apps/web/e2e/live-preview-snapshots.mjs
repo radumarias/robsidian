@@ -20,6 +20,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 import assert from "node:assert/strict";
+import { baselineDir, launchOptions } from "./lib/snapshot-env.mjs";
 
 const require = createRequire(import.meta.url);
 const { chromium } = require("playwright");
@@ -37,7 +38,7 @@ const failures = path.join(snapshots, "__failures__");
 // Text is anti-aliased differently on the CI runner (same fonts, same layout, lighter glyph
 // edges: 0.3-0.5% of pixels differ from the local pictures even with hinting off), so CI compares
 // against its own baselines, taken from the runner's actual output.
-const baselines = process.env.CI ? path.join(here, "snapshots-ci") : snapshots;
+const baselines = baselineDir(here);
 
 /** `¦` marks the cursor. */
 const INLINE = [
@@ -115,7 +116,7 @@ if (!process.env.E2E_URL) {
 rmSync(failures, { recursive: true, force: true });
 mkdirSync(baselines, { recursive: true });
 
-const browser = await chromium.launch({ args: ["--font-render-hinting=none", "--disable-lcd-text"] });
+const browser = await chromium.launch(launchOptions);
 let failed = 0;
 try {
   const ctx = await browser.newContext({ viewport: { width: 1000, height: 900 }, deviceScaleFactor: 1, colorScheme: "light", reducedMotion: "reduce" });

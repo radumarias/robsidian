@@ -14,10 +14,11 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
+import { baselineDir, launchOptions } from "./lib/snapshot-env.mjs";
 
 const { chromium } = createRequire(import.meta.url)("playwright");
 const here = dirname(fileURLToPath(import.meta.url));
-const snapshots = join(here, "snapshots");
+const snapshots = baselineDir(here);
 const PORT = 4179;
 // The in-memory sample vault (`?vault=sample`): these tests need no saved vault.
 const url = new URL("?vault=sample", process.env.E2E_URL ?? `http://127.0.0.1:${PORT}/`).href;
@@ -91,6 +92,7 @@ async function matches(page, name, png) {
     mkdirSync(snapshots, { recursive: true });
     writeFileSync(file, png);
     console.log(`  wrote baseline ${name}`);
+    console.log(`TMPPNG ${name} ${png.toString("base64")} ENDPNG`);
     return;
   }
   const diff = await page.evaluate(
@@ -121,7 +123,7 @@ async function matches(page, name, png) {
   assert.ok(diff.ratio <= TOLERANCE, `${name}: ${(diff.ratio * 100).toFixed(2)}% of pixels differ (limit ${TOLERANCE * 100}%); run with E2E_UPDATE_SNAPSHOTS=1 if the change is intended`);
 }
 
-const browser = await chromium.launch();
+const browser = await chromium.launch(launchOptions);
 try {
   const ctx = await browser.newContext({ viewport: { width: 1000, height: 760 }, colorScheme: "light", deviceScaleFactor: 1 });
   const page = await ctx.newPage();

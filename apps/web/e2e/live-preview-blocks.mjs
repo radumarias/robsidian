@@ -11,12 +11,14 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
+import { baselineDir, launchOptions } from "./lib/snapshot-env.mjs";
 
 const { chromium } = createRequire(import.meta.url)("playwright");
 const PORT = 4178;
 // The in-memory sample vault (`?vault=sample`): these tests need no saved vault.
 const url = new URL("?vault=sample", process.env.E2E_URL ?? `http://127.0.0.1:${PORT}/`).href;
-const dir = join(dirname(fileURLToPath(import.meta.url)), "snapshots");
+const snapshots = join(dirname(fileURLToPath(import.meta.url)), "snapshots");
+const dir = baselineDir(dirname(fileURLToPath(import.meta.url)));
 const update = process.env.UPDATE_SNAPSHOTS === "1";
 const MAX_FRACTION = 0.005;
 const CHANNEL_TOLERANCE = 24;
@@ -77,7 +79,7 @@ if (!process.env.E2E_URL) {
   assert.ok(up, "vite preview did not start; run `pnpm --filter web build` first");
 }
 
-const browser = await chromium.launch();
+const browser = await chromium.launch(launchOptions);
 const failures = [];
 try {
   mkdirSync(dir, { recursive: true });
@@ -112,6 +114,7 @@ try {
       if (update || !existsSync(file)) {
         writeFileSync(file, png);
         console.log(`wrote ${file}`);
+        console.log(`TMPPNG ${file.split("/").pop()} ${png.toString("base64")} ENDPNG`);
         return;
       }
       const base = readFileSync(file);
@@ -139,7 +142,8 @@ try {
         [png.toString("base64"), base.toString("base64"), CHANNEL_TOLERANCE],
       );
       if (res.fraction > MAX_FRACTION) {
-        writeFileSync(join(dir, `live-preview-blocks-${name}-${scheme}.actual.png`), png);
+        mkdirSync(join(snapshots, "__failures__"), { recursive: true });
+        writeFileSync(join(snapshots, "__failures__", `live-preview-blocks-${name}-${scheme}.actual.png`), png);
         failures.push(`${name} (${scheme}): ${(res.fraction * 100).toFixed(2)}% of pixels differ${res.size ? ` (size ${res.size})` : ""}`);
       } else console.log(`ok ${name} (${scheme}) ${(res.fraction * 100).toFixed(3)}%`);
     };
