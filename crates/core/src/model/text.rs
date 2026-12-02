@@ -282,7 +282,8 @@ pub(crate) fn apply_hunks(
     done
 }
 
-/// `onto` with the hunks applied, as a string.
+/// `onto` with the hunks applied, as a string (the tests' oracle for `apply_hunks`).
+#[cfg(test)]
 pub(crate) fn merged_string(onto: &str, hunks: &[Hunk]) -> String {
     let mut out = String::new();
     let mut at = 0;
@@ -298,9 +299,9 @@ pub(crate) fn merged_string(onto: &str, hunks: &[Hunk]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::env::ManualEnv;
     use crate::model::TEXT_ROOT;
     use crate::model::client::{load, text_of};
-    use crate::env::ManualEnv;
     use yrs::Transact;
 
     fn ops_of(old: &str, new: &str) -> Vec<Applied> {

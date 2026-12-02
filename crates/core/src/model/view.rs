@@ -91,7 +91,8 @@ pub(crate) fn free_name(name: &str, folder: bool, taken: &BTreeSet<String>) -> S
         Some(dot) if !folder && dot > 0 => (&name[..dot], &name[dot..]),
         _ => (name, ""),
     };
-    (1u64..)
+    // `taken` is finite, so one of its length + 1 candidates is free.
+    (1..=taken.len() + 1)
         .map(|n| format!("{stem} {n}{ext}"))
         .find(|candidate| !taken.contains(&name_key(candidate)))
         .unwrap_or_default()
@@ -232,7 +233,7 @@ struct Visible {
 
 fn visible(s: &Snapshot) -> Visible {
     let mut folders: BTreeMap<FolderId, Option<FolderId>> = BTreeMap::new();
-    let mut mark = |chain: &[FolderId], folders: &mut BTreeMap<FolderId, Option<FolderId>>| {
+    let mark = |chain: &[FolderId], folders: &mut BTreeMap<FolderId, Option<FolderId>>| {
         for (i, f) in chain.iter().enumerate() {
             folders.insert(*f, chain.get(i + 1).copied());
         }
@@ -295,7 +296,9 @@ fn merge_kind(keeper: &FileRec, loser: &FileRec) -> Option<FileKind> {
             == loser.blob.as_ref().map(|b| b.hash)
             && keeper.blob.is_some())
         .then_some(FileKind::Attachment),
-        _ => (keeper.genesis.is_some() && keeper.genesis == loser.genesis).then_some(FileKind::Note),
+        _ => {
+            (keeper.genesis.is_some() && keeper.genesis == loser.genesis).then_some(FileKind::Note)
+        }
     }
 }
 
@@ -319,7 +322,8 @@ fn resolve_clashes(s: &mut Snapshot, case: CaseMode, rev: u64, repairs: &mut Vec
         for n in members {
             groups.entry(group_key(*n)).or_default().push(*n);
         }
-        let mut taken: BTreeSet<String> = members.iter().map(|n| name_key(name_of(s, *n))).collect();
+        let mut taken: BTreeSet<String> =
+            members.iter().map(|n| name_key(name_of(s, *n))).collect();
         for group in groups.values().filter(|g| g.len() > 1) {
             let mut sorted = group.clone();
             sorted.sort_by_key(|n| order(s, *n));
@@ -328,15 +332,20 @@ fn resolve_clashes(s: &mut Snapshot, case: CaseMode, rev: u64, repairs: &mut Vec
             losers.sort_by_key(|n| (rev_of(s, *n), order(s, *n).2));
             for loser in losers {
                 let merge = match (keeper, loser) {
-                    (Node::Folder(k), Node::Folder(l)) => {
-                        Some(Repair::FolderMerge { loser: l, keeper: k })
-                    }
+                    (Node::Folder(k), Node::Folder(l)) => Some(Repair::FolderMerge {
+                        loser: l,
+                        keeper: k,
+                    }),
                     (Node::File(k), Node::File(l)) => {
                         match merge_kind(&s.files[&k], &s.files[&l]) {
-                            Some(FileKind::Attachment) => {
-                                Some(Repair::AttachmentMerge { loser: l, keeper: k })
-                            }
-                            Some(_) => Some(Repair::NoteMerge { loser: l, keeper: k }),
+                            Some(FileKind::Attachment) => Some(Repair::AttachmentMerge {
+                                loser: l,
+                                keeper: k,
+                            }),
+                            Some(_) => Some(Repair::NoteMerge {
+                                loser: l,
+                                keeper: k,
+                            }),
                             None => None,
                         }
                     }
@@ -350,10 +359,9 @@ fn resolve_clashes(s: &mut Snapshot, case: CaseMode, rev: u64, repairs: &mut Vec
                 let new = free_name(name_of(s, loser), folder, &taken);
                 taken.insert(name_key(&new));
                 changes.push(match loser {
-                    Node::Folder(id) => Repair::FolderName(
-                        id,
-                        Reg::repair(new, rev, s.folders[&id].name.rev),
-                    ),
+                    Node::Folder(id) => {
+                        Repair::FolderName(id, Reg::repair(new, rev, s.folders[&id].name.rev))
+                    }
                     Node::File(id) => {
                         Repair::FileName(id, Reg::repair(new, rev, s.files[&id].name.rev))
                     }
@@ -364,9 +372,9 @@ fn resolve_clashes(s: &mut Snapshot, case: CaseMode, rev: u64, repairs: &mut Vec
     for change in &changes {
         apply(s, change);
     }
-    let changed = !changes.is_empty();
+    let any = !changes.is_empty();
     repairs.extend(changes);
-    changed
+    any
 }
 
 /// Applies a repair to a snapshot, as writing it would.
@@ -375,11 +383,6 @@ pub(crate) fn apply(s: &mut Snapshot, repair: &Repair) {
         Repair::FileName(id, reg) => {
             if let Some(rec) = s.files.get_mut(id) {
                 rec.name = reg.clone();
-            }
-        }
-        Repair::FileParent(id, reg) => {
-            if let Some(rec) = s.files.get_mut(id) {
-                rec.parent = reg.clone();
             }
         }
         Repair::FolderName(id, reg) => {
@@ -474,8 +477,8 @@ pub(crate) fn compute(snapshot: &Snapshot, facts: &LocalFacts) -> (View, Vec<Rep
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::vaultdoc::{Blob, FolderRec};
     use crate::model::Hash;
+    use crate::model::vaultdoc::{Blob, FolderRec};
 
     fn fid(n: u8) -> FileId {
         FileId::parse(&format!("00000000-0000-4000-8000-0000000000{n:02x}")).unwrap()
@@ -487,7 +490,7 @@ mod tests {
 
     fn file(name: &str, parent: Parent, rev: u64, base: u64) -> FileRec {
         FileRec {
-            kind: if name.ends_with(".md") {
+            kind: if name.to_ascii_lowercase().ends_with(".md") {
                 FileKind::Note
             } else {
                 FileKind::Attachment
@@ -530,9 +533,11 @@ mod tests {
     fn e04_clash_renames_the_later_entry() {
         let mut s = Snapshot::default();
         // f:a renamed onto Roadmap.md at rev 9 (base 3); f:r created there at rev 7.
-        s.files.insert(fid(0xa), file("Roadmap.md", Parent::Root, 9, 3));
+        s.files
+            .insert(fid(0xa), file("Roadmap.md", Parent::Root, 9, 3));
         s.files.get_mut(&fid(0xa)).unwrap().parent = Reg::user(Parent::Root, 3, 0);
-        s.files.insert(fid(0xf), file("Roadmap.md", Parent::Root, 7, 0));
+        s.files
+            .insert(fid(0xf), file("Roadmap.md", Parent::Root, 7, 0));
         let (view, repairs) = compute(&s, &facts(CaseMode::Exact));
         assert_eq!(
             repairs,
@@ -546,7 +551,10 @@ mod tests {
         // Written back, the view needs nothing more.
         let mut written = s.clone();
         apply(&mut written, &repairs[0]);
-        assert_eq!(compute(&written, &facts(CaseMode::Exact)), (view, Vec::new()));
+        assert_eq!(
+            compute(&written, &facts(CaseMode::Exact)),
+            (view, Vec::new())
+        );
     }
 
     #[test]
@@ -594,11 +602,22 @@ mod tests {
         let (pa, pb) = (did(0xa), did(0xb));
         s.folders.insert(pa, folder("Projects", Parent::Root, 5));
         s.folders.insert(pb, folder("Projects", Parent::Root, 6));
-        s.files.insert(fid(0xa), file("a.md", Parent::Folder(pa), 5, 0));
-        s.files.insert(fid(0xb), file("b.md", Parent::Folder(pb), 6, 0));
+        s.files
+            .insert(fid(0xa), file("a.md", Parent::Folder(pa), 5, 0));
+        s.files
+            .insert(fid(0xb), file("b.md", Parent::Folder(pb), 6, 0));
         let (view, repairs) = compute(&s, &facts(CaseMode::Exact));
-        assert_eq!(repairs, vec![Repair::FolderMerge { loser: pb, keeper: pa }]);
-        assert_eq!(paths(&view), vec!["Projects", "Projects/a.md", "Projects/b.md"]);
+        assert_eq!(
+            repairs,
+            vec![Repair::FolderMerge {
+                loser: pb,
+                keeper: pa
+            }]
+        );
+        assert_eq!(
+            paths(&view),
+            vec!["Projects", "Projects/a.md", "Projects/b.md"]
+        );
         assert_eq!(view.folder_into[&pb], pa);
     }
 
@@ -611,9 +630,10 @@ mod tests {
         let mut a = file("a.md", Parent::Folder(w), 1, 0);
         a.state = FileState::Trashed(vec![0]);
         s.files.insert(fid(1), a);
-        s.files.insert(fid(2), file("new.md", Parent::Folder(w), 2, 0));
+        s.files
+            .insert(fid(2), file("new.md", Parent::Folder(w), 2, 0));
         let (view, repairs) = compute(&s, &facts(CaseMode::Exact));
-        assert!(repairs.is_empty());
+        assert_eq!(repairs, []);
         assert_eq!(paths(&view), vec!["Work", "Work/new.md"]);
     }
 
@@ -624,12 +644,15 @@ mod tests {
         s.files.insert(fid(2), file("foo.md", Parent::Root, 1, 0));
         s.files.get_mut(&fid(2)).unwrap().genesis = Some(5);
         let (view, repairs) = compute(&s, &facts(CaseMode::Exact));
-        assert!(repairs.is_empty());
+        assert_eq!(repairs, []);
         assert_eq!(view.files.len(), 2);
         let (view, repairs) = compute(&s, &facts(CaseMode::Key));
         assert_eq!(
             repairs,
-            vec![Repair::FileName(fid(2), Reg::repair("foo 1.md".into(), 2, 1))]
+            vec![Repair::FileName(
+                fid(2),
+                Reg::repair("foo 1.md".into(), 2, 1)
+            )]
         );
         assert_eq!(paths(&view), vec!["Foo.md", "foo 1.md"]);
     }

@@ -50,9 +50,9 @@ pub enum ErrorKind {
 /// | `notFound` | `file`, `folder`, `session`, `subscription`, `vault`, `upload` |
 /// | `alreadyExists` | `file`, `folder`, `vault` |
 /// | `invalid` | `pathEmpty`, `pathSegment`, `pathNotUtf8`, `idMalformed`, `notANote`, `updateMalformed`, `badMessage`, `vaultMismatch`, `notADirectory`, `isADirectory`, `notEmpty`, `pathRejected`, `nameTooLong`, `nameCollision` |
-/// | `conflict` | `changedInStorage`, `lineageChanged` |
+/// | `conflict` | `changedInStorage`, `lineageChanged`, `conflictCopy`, `collisionRenamed`, `resurrected`, `massDeleteHeld` |
 /// | `unsupported` | `unknownRequest`, `capability`, `protocolVersion` |
-/// | `denied` | `readOnlyVault`, `permissionLost`, `permissionDenied` |
+/// | `denied` | `readOnlyVault`, `permissionLost`, `permissionDenied`, `notEditable` |
 /// | `closed` | `vaultClosed` |
 /// | `busy` | `vaultInUse` |
 /// | `interrupted` | `leaderChanged` |
@@ -60,6 +60,9 @@ pub enum ErrorKind {
 /// | `storage` | `io`, `quotaExceeded`, `noSpace`, `locked` |
 /// | `corrupt` | `yjsUpdate`, `pathMap`, `stateStore` |
 /// | `internal` | `bug`, `panic`, `other` |
+///
+/// `conflictCopy`, `collisionRenamed`, `resurrected` and `massDeleteHeld` only ride on a
+/// `Warning` event: no request fails with them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
@@ -92,6 +95,14 @@ pub enum ErrorCode {
     // conflict
     ChangedInStorage,
     LineageChanged,
+    /// A file's text could not be merged and was kept as a conflict copy (a warning).
+    ConflictCopy,
+    /// Two entries clashed and one was renamed (a warning).
+    CollisionRenamed,
+    /// An edit past a delete brought a note back (a warning).
+    Resurrected,
+    /// The scan held back trashing many vanished files (a warning).
+    MassDeleteHeld,
     // unsupported
     UnknownRequest,
     /// Also what P0-03b's skeleton returns for logic a later row adds.
@@ -101,6 +112,8 @@ pub enum ErrorCode {
     ReadOnlyVault,
     PermissionLost,
     PermissionDenied,
+    /// A note held as bytes, or whose file is not UTF-8 any more.
+    NotEditable,
     // closed, busy, interrupted, cancelled
     VaultClosed,
     VaultInUse,
@@ -150,12 +163,17 @@ impl ErrorCode {
             Self::NameCollision => "nameCollision",
             Self::ChangedInStorage => "changedInStorage",
             Self::LineageChanged => "lineageChanged",
+            Self::ConflictCopy => "conflictCopy",
+            Self::CollisionRenamed => "collisionRenamed",
+            Self::Resurrected => "resurrected",
+            Self::MassDeleteHeld => "massDeleteHeld",
             Self::UnknownRequest => "unknownRequest",
             Self::Capability => "capability",
             Self::ProtocolVersion => "protocolVersion",
             Self::ReadOnlyVault => "readOnlyVault",
             Self::PermissionLost => "permissionLost",
             Self::PermissionDenied => "permissionDenied",
+            Self::NotEditable => "notEditable",
             Self::VaultClosed => "vaultClosed",
             Self::VaultInUse => "vaultInUse",
             Self::LeaderChanged => "leaderChanged",

@@ -250,7 +250,10 @@ mod tests {
     #[test]
     fn e21_line_endings() {
         // (a)
-        assert_eq!(rewrite(b"a\r\nb\r\n", |t| format!("{t}c\n")), b"a\r\nb\r\nc\r\n");
+        assert_eq!(
+            rewrite(b"a\r\nb\r\n", |t| format!("{t}c\n")),
+            b"a\r\nb\r\nc\r\n"
+        );
         // (b)
         let Decoded::Text { envelope, .. } = decode(b"a\r\nb\nc\r\n") else {
             panic!()

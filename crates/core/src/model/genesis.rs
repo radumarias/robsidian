@@ -60,8 +60,8 @@ pub(crate) fn at_genesis(doc: &Doc) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::client::{apply, fresh_client, load};
     use crate::env::ManualEnv;
+    use crate::model::client::{apply, fresh_client, load};
     use yrs::StateVector;
 
     /// The golden vector (document-model.md, "Genesis"), shared with the `yjs` test.
@@ -84,8 +84,11 @@ mod tests {
         assert_eq!(id, 1_921_648_015_257_371);
         let hex: String = genesis_update(&text)
             .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
+            .fold(String::new(), |mut s, b| {
+                use core::fmt::Write as _;
+                let _ = write!(s, "{b:02x}");
+                s
+            });
         assert_eq!(hex, fixture_field("update"));
         assert_eq!(hex.len(), 74);
     }

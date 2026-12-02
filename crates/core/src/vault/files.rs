@@ -1,0 +1,570 @@
+//! This device's files following the view (the plan's "Files following the view").
+//!
+//! Desired paths come from the view, current paths from the disk records and the folder
+//! records. Every file I/O goes by the recorded path, never by the view's path; every
+//! move goes through the op log with `overwrite: false`. A step that fails stays a
+//! difference the next pass retries, with a `Warning`. A target held by a file the core
+//! does not track is imported, and the caller computes the view again.
+
+use std::sync::Arc;
+
+use super::VaultInner;
+use super::flush::{self, Written};
+use super::model::{DiskRecord, Model};
+use super::outside::{self, Outcome, has_doc};
+use super::persist::{FileOp, Row, Source};
+use crate::api::{FileId, FileKind, VaultPath};
+use crate::error::Result;
+use crate::model::FolderId;
+use crate::model::vaultdoc::FileState;
+use crate::model::view::{CaseMode, free_name, name_key};
+use crate::storage::StorageErrorKind;
+
+/// The prefix of a temporary name a file takes to break a cycle of moves. Outside the
+/// backends' `.rbs-` namespace; backends never touch it.
+pub(crate) const MOVE_PREFIX: &str = ".robsidian-move-";
+
+/// Where this device puts trashed files.
+pub(crate) const TRASH: &str = ".trash";
+
+fn depth(path: &VaultPath) -> usize {
+    path.as_str().matches('/').count()
+}
+
+/// Whether `a` and `b` name one file on this device's storage.
+pub(crate) fn same_path(case: CaseMode, a: &VaultPath, b: &VaultPath) -> bool {
+    match case {
+        CaseMode::Exact => a == b,
+        CaseMode::Key => a.key() == b.key(),
+    }
+}
+
+fn moved(path: &VaultPath, from: &VaultPath, to: &VaultPath) -> Option<VaultPath> {
+    let rest = path.as_str().strip_prefix(from.as_str())?;
+    if !rest.is_empty() && !rest.starts_with('/') {
+        return None;
+    }
+    VaultPath::new(format!("{}{rest}", to.as_str())).ok()
+}
+
+/// Whether `path` is in this device's trash.
+pub(crate) fn in_trash(path: &VaultPath) -> bool {
+    path.as_str().split('/').next() == Some(TRASH)
+}
+
+/// Runs every step once. Returns whether an untracked file was imported or an outside
+/// change merged, so the view must be computed again.
+pub(crate) async fn follow(cx: &Arc<VaultInner>, m: &mut Model) -> Result<bool> {
+    if cx.config.options.read_only || m.read_only {
+        return Ok(false);
+    }
+    folders(cx, m).await?;
+    let mut again = left_view(cx, m).await?;
+    again |= restores(cx, m).await?;
+    again |= moves(cx, m).await?;
+    again |= writes(cx, m).await?;
+    remove_folders(cx, m).await?;
+    Ok(again)
+}
+
+/// Step 1: folders in target order, shallowest first. A folder with a local path moves
+/// there with `RenameDir`; one without is created.
+async fn folders(cx: &Arc<VaultInner>, m: &mut Model) -> Result<()> {
+    let mut want: Vec<(FolderId, VaultPath)> = m
+        .vault
+        .view
+        .folders
+        .iter()
+        .map(|(id, p)| (*id, p.clone()))
+        .collect();
+    want.sort_by_key(|(_, p)| depth(p));
+    for (id, path) in want {
+        if m.folders.get(&id) == Some(&path) {
+            continue;
+        }
+        if let Err(error) = folder_to(cx, m, id, &path).await {
+            cx.warn(&error);
+        }
+    }
+    Ok(())
+}
+
+async fn folder_to(
+    cx: &Arc<VaultInner>,
+    m: &mut Model,
+    id: FolderId,
+    path: &VaultPath,
+) -> Result<()> {
+    // A visible folder still at the path moves away first (next pass).
+    let holders: Vec<FolderId> = m
+        .folders
+        .iter()
+        .filter(|(f, p)| **f != id && *p == path)
+        .map(|(f, _)| *f)
+        .collect();
+    if holders
+        .iter()
+        .any(|f| m.vault.view.folders.get(f).is_some_and(|p| p != path))
+    {
+        return Ok(());
+    }
+    let current = m.folders.get(&id).cloned();
+    let target_free = cx.files().stat(path).await?.is_none();
+    if let Some(from) = current.filter(|_| target_free) {
+        if let Some(parent) = path.parent() {
+            cx.files().create_dir_all(&parent).await?;
+        }
+        let done = m
+            .commit(vec![Row::OpBegin(FileOp::RenameDir {
+                folder_id: id,
+                from: from.clone(),
+                to: path.clone(),
+            })])
+            .await?;
+        let seq = done.ops[0];
+        match cx.files().rename(&from, path, false).await {
+            Ok(()) => {
+                let mut rows = moved_rows(m, &from, path);
+                rows.push(Row::OpEnd(seq));
+                m.commit(rows).await?;
+                return Ok(());
+            }
+            Err(e) if e.kind == StorageErrorKind::NotFound => {
+                m.commit(vec![Row::OpEnd(seq)]).await?;
+            }
+            Err(e) => {
+                m.commit(vec![Row::OpEnd(seq)]).await?;
+                return Err(e.into());
+            }
+        }
+    }
+    cx.files().create_dir_all(path).await?;
+    let mut rows: Vec<Row> = holders.into_iter().map(Row::DeleteFolder).collect();
+    rows.push(Row::PutFolder(id, path.clone()));
+    m.commit(rows).await?;
+    Ok(())
+}
+
+/// The records of everything under `from` (the folder itself included) moved to `to`.
+pub(crate) fn moved_rows(m: &Model, from: &VaultPath, to: &VaultPath) -> Vec<Row> {
+    let mut rows = Vec::new();
+    for (id, path) in &m.folders {
+        if let Some(new) = moved(path, from, to) {
+            rows.push(Row::PutFolder(*id, new));
+        }
+    }
+    for (id, record) in &m.files {
+        if let Some(new) = record.path.as_ref().and_then(|p| moved(p, from, to)) {
+            rows.push(Row::PutFile(
+                *id,
+                DiskRecord {
+                    path: Some(new),
+                    ..record.clone()
+                },
+            ));
+        }
+    }
+    rows
+}
+
+/// Confirms the file at a record's path still has the recorded bytes. A changed file is
+/// merged first (`Ok(false)`: the caller waits for the next pass); a vanished one has its
+/// record dropped.
+async fn confirm(cx: &Arc<VaultInner>, m: &mut Model, id: FileId) -> Result<bool> {
+    let Some(record) = m.files.get(&id).cloned() else {
+        return Ok(false);
+    };
+    let Some(path) = record.path.clone() else {
+        return Ok(false);
+    };
+    let Some(stat) = cx.files().stat(&path).await? else {
+        m.commit(vec![Row::DeleteFile(id)]).await?;
+        return Ok(false);
+    };
+    if record.stat.unchanged(&stat) {
+        return Ok(true);
+    }
+    match outside::merge_file(cx, m, id, Source::Disk, false).await? {
+        Outcome::StatOnly | Outcome::Unchanged => Ok(true),
+        _ => Ok(false),
+    }
+}
+
+/// Step 2: entries that left the view. A trashed one's file goes to `.trash/`, a deleted
+/// one's is removed, a merge loser's goes to its keeper or is removed once the keeper
+/// holds its text; a loser waiting for the keeper's document keeps its file (E5).
+async fn left_view(cx: &Arc<VaultInner>, m: &mut Model) -> Result<bool> {
+    let ids: Vec<FileId> = m
+        .files
+        .iter()
+        .filter(|(id, r)| r.path.is_some() && !m.vault.view.files.contains_key(*id))
+        .map(|(id, _)| *id)
+        .collect();
+    let mut again = false;
+    for id in ids {
+        match leave(cx, m, id).await {
+            Ok(a) => again |= a,
+            Err(error) => cx.warn(&error),
+        }
+    }
+    Ok(again)
+}
+
+async fn leave(cx: &Arc<VaultInner>, m: &mut Model, id: FileId) -> Result<bool> {
+    let Some(rec) = m.vault.snapshot.files.get(&id).cloned() else {
+        return Ok(false);
+    };
+    let keeper = m.vault.view.resolve(id);
+    if keeper != id {
+        if rec.kind == FileKind::Note && !(m.stored.contains(&keeper) && m.stored.contains(&id)) {
+            return Ok(false);
+        }
+        if !confirm(cx, m, id).await? {
+            return Ok(true);
+        }
+        let record = m.files.get(&id).cloned();
+        if let Some(record) = record
+            && !m.files.contains_key(&keeper)
+            && record.path.as_ref() == m.vault.view.files.get(&keeper)
+        {
+            m.commit(vec![Row::DeleteFile(id), Row::PutFile(keeper, record)])
+                .await?;
+            return Ok(false);
+        }
+        return remove(cx, m, id).await.map(|()| false);
+    }
+    match rec.state {
+        FileState::Trashed(_) => {
+            if has_doc(m, id) && m.dirty.contains(&id) {
+                if flush::flush_note(cx, m, id).await? {
+                    return Ok(true);
+                }
+            } else if !confirm(cx, m, id).await? {
+                return Ok(true);
+            }
+            to_trash(cx, m, id).await?;
+            Ok(false)
+        }
+        FileState::Deleted(_) => {
+            if !confirm(cx, m, id).await? {
+                return Ok(true);
+            }
+            remove(cx, m, id).await?;
+            Ok(false)
+        }
+        // Live but not visible (its folder has not arrived), or merged into itself.
+        FileState::Live | FileState::Merged(_) => Ok(false),
+    }
+}
+
+async fn remove(cx: &Arc<VaultInner>, m: &mut Model, id: FileId) -> Result<()> {
+    let Some(record) = m.files.get(&id).cloned() else {
+        return Ok(());
+    };
+    let Some(path) = record.path else {
+        return Ok(());
+    };
+    super::ops::remove_file(cx, m, id, &path, record.hash).await
+}
+
+/// A free name in `.trash/` for `name`.
+async fn trash_name(cx: &VaultInner, name: &str) -> Result<VaultPath> {
+    let dir = VaultPath::new(TRASH)?;
+    cx.files().create_dir_all(&dir).await?;
+    let first = dir.join(name)?;
+    if cx.files().stat(&first).await?.is_none() {
+        return Ok(first);
+    }
+    let taken = cx
+        .files()
+        .list(Some(&dir), false)
+        .await?
+        .iter()
+        .map(|e| name_key(e.path.file_name()))
+        .collect();
+    dir.join(&free_name(name, false, &taken))
+}
+
+async fn to_trash(cx: &Arc<VaultInner>, m: &mut Model, id: FileId) -> Result<()> {
+    let Some(record) = m.files.get(&id).cloned() else {
+        return Ok(());
+    };
+    let Some(from) = record.path.clone() else {
+        return Ok(());
+    };
+    let to = trash_name(cx, from.file_name()).await?;
+    move_file(cx, m, id, &from, &to).await.map(|_| ())
+}
+
+/// One file move through the op log. `Ok(true)`: the target was held by an untracked
+/// file, which is imported now.
+async fn move_file(
+    cx: &Arc<VaultInner>,
+    m: &mut Model,
+    id: FileId,
+    from: &VaultPath,
+    to: &VaultPath,
+) -> Result<bool> {
+    let Some(record) = m.files.get(&id).cloned() else {
+        return Ok(false);
+    };
+    let case_only = same_path(m.case, from, to);
+    if !case_only && cx.files().stat(to).await?.is_some() {
+        return taken(cx, m, to).await;
+    }
+    if let Some(parent) = to.parent() {
+        cx.files().create_dir_all(&parent).await?;
+    }
+    let done = m
+        .commit(vec![Row::OpBegin(FileOp::Rename {
+            file_id: id,
+            from: from.clone(),
+            to: to.clone(),
+            hash: record.hash,
+        })])
+        .await?;
+    let seq = done.ops[0];
+    match cx.files().rename(from, to, false).await {
+        Ok(()) => {
+            let stat = cx.files().stat(to).await?.unwrap_or(record.stat.clone());
+            m.commit(vec![
+                Row::PutFile(id, moved_record(record, to.clone(), stat)),
+                Row::OpEnd(seq),
+            ])
+            .await?;
+            Ok(false)
+        }
+        Err(e) if e.kind == StorageErrorKind::AlreadyExists => {
+            m.commit(vec![Row::OpEnd(seq)]).await?;
+            taken(cx, m, to).await
+        }
+        Err(e) if e.kind == StorageErrorKind::NotFound => {
+            // The file went meanwhile: the scan sees to it.
+            m.commit(vec![Row::OpEnd(seq)]).await?;
+            Ok(false)
+        }
+        Err(e) => {
+            m.commit(vec![Row::OpEnd(seq)]).await?;
+            Err(e.into())
+        }
+    }
+}
+
+/// The record of a file now at `to`: in `.trash/` it has no vault path.
+pub(crate) fn moved_record(
+    record: DiskRecord,
+    to: VaultPath,
+    stat: crate::storage::FileStat,
+) -> DiskRecord {
+    if in_trash(&to) {
+        DiskRecord {
+            path: None,
+            trash_path: Some(to),
+            stat,
+            ..record
+        }
+    } else {
+        DiskRecord {
+            path: Some(to),
+            trash_path: None,
+            stat,
+            ..record
+        }
+    }
+}
+
+/// A target held by a file the core does not track: imported, with a `Warning`.
+async fn taken(cx: &Arc<VaultInner>, m: &mut Model, to: &VaultPath) -> Result<bool> {
+    if to.is_hidden() || m.files.values().any(|r| r.path.as_ref() == Some(to)) {
+        return Ok(false);
+    }
+    cx.warn(&crate::error::Error::AlreadyExists {
+        code: crate::api::ErrorCode::File,
+        target: crate::error::Target::Path(to.clone()),
+    });
+    super::scan::import_paths(cx, m, vec![to.clone()]).await?;
+    Ok(true)
+}
+
+/// Step 3: an entry back in the view whose file this device put in `.trash/` gets it
+/// back when it still has the recorded bytes (envelope kept); otherwise the record goes
+/// and the file is written from the document.
+async fn restores(cx: &Arc<VaultInner>, m: &mut Model) -> Result<bool> {
+    let back: Vec<(FileId, VaultPath, VaultPath)> = m
+        .files
+        .iter()
+        .filter(|(_, r)| r.path.is_none())
+        .filter_map(|(id, r)| {
+            Some((
+                *id,
+                r.trash_path.clone()?,
+                m.vault.view.files.get(id)?.clone(),
+            ))
+        })
+        .collect();
+    let mut again = false;
+    for (id, trash, want) in back {
+        match restore_one(cx, m, id, &trash, &want).await {
+            Ok(a) => again |= a,
+            Err(error) => cx.warn(&error),
+        }
+    }
+    Ok(again)
+}
+
+async fn restore_one(
+    cx: &Arc<VaultInner>,
+    m: &mut Model,
+    id: FileId,
+    trash: &VaultPath,
+    want: &VaultPath,
+) -> Result<bool> {
+    let hash = m.files.get(&id).map(|r| r.hash);
+    let same = match cx.files().read(trash).await {
+        Ok(bytes) => Some(crate::model::Hash::of(&bytes)) == hash,
+        Err(e) if e.kind == StorageErrorKind::NotFound => false,
+        Err(e) => return Err(e.into()),
+    };
+    if !same {
+        m.commit(vec![Row::DeleteFile(id)]).await?;
+        return Ok(false);
+    }
+    move_file(cx, m, id, trash, want).await
+}
+
+/// Step 4: visible files whose local path differs. A move waits while another tracked
+/// file that moves too holds its target; a cycle is broken by moving one file to a
+/// hidden temporary name in its folder first.
+async fn moves(cx: &Arc<VaultInner>, m: &mut Model) -> Result<bool> {
+    let mut todo: Vec<(FileId, VaultPath)> = m
+        .vault
+        .view
+        .files
+        .iter()
+        .filter_map(|(id, want)| {
+            let current = m.files.get(id)?.path.as_ref()?;
+            (current != want).then(|| (*id, want.clone()))
+        })
+        .collect();
+    let mut again = false;
+    let mut rounds = todo.len() * 3 + 4;
+    while !todo.is_empty() && rounds > 0 {
+        rounds -= 1;
+        let holder = |m: &Model, id: FileId, want: &VaultPath| {
+            m.files
+                .iter()
+                .find(|(other, r)| {
+                    **other != id && r.path.as_ref().is_some_and(|p| same_path(m.case, p, want))
+                })
+                .map(|(other, _)| *other)
+        };
+        // Moves blocked by a file that is not moving are left for later.
+        let moving: std::collections::BTreeSet<FileId> = todo.iter().map(|(id, _)| *id).collect();
+        todo.retain(|(id, want)| holder(m, *id, want).is_none_or(|h| moving.contains(&h)));
+        let ready = todo
+            .iter()
+            .position(|(id, want)| holder(m, *id, want).is_none());
+        let (id, to) = if let Some(i) = ready {
+            todo.remove(i)
+        } else {
+            let Some((id, _)) = todo.first().cloned() else {
+                break;
+            };
+            let Some(from) = m.files.get(&id).and_then(|r| r.path.clone()) else {
+                todo.remove(0);
+                continue;
+            };
+            let mut hex = [0u8; 8];
+            cx.env().fill_random(&mut hex);
+            let name: String = core::iter::once(MOVE_PREFIX.to_owned())
+                .chain(hex.iter().map(|b| format!("{b:02x}")))
+                .collect();
+            let temp = match from.parent() {
+                Some(p) => p.join(&name)?,
+                None => VaultPath::new(name)?,
+            };
+            (id, temp)
+        };
+        let Some(from) = m.files.get(&id).and_then(|r| r.path.clone()) else {
+            continue;
+        };
+        match move_file(cx, m, id, &from, &to).await {
+            Ok(a) => again |= a,
+            Err(error) => {
+                cx.warn(&error);
+                todo.retain(|(t, _)| *t != id);
+            }
+        }
+    }
+    Ok(again)
+}
+
+/// Step 5: visible notes with a document here and no file record are written.
+async fn writes(cx: &Arc<VaultInner>, m: &mut Model) -> Result<bool> {
+    let ids: Vec<FileId> = m
+        .vault
+        .view
+        .files
+        .keys()
+        .filter(|id| !m.files.contains_key(id) && has_doc(m, **id))
+        .copied()
+        .collect();
+    let mut again = false;
+    for id in ids {
+        match flush::write_note(cx, m, id).await {
+            Ok(Written::Exists) => {
+                if let Some(path) = m.vault.view.files.get(&id).cloned() {
+                    match taken(cx, m, &path).await {
+                        Ok(a) => again |= a,
+                        Err(error) => cx.warn(&error),
+                    }
+                }
+            }
+            Ok(_) => {}
+            Err(error) => cx.warn(&error),
+        }
+    }
+    Ok(again)
+}
+
+/// Step 6: folders that left the view are removed when empty, deepest first; a record
+/// another visible folder now has the path of gives way.
+async fn remove_folders(cx: &Arc<VaultInner>, m: &mut Model) -> Result<()> {
+    let mut gone: Vec<(FolderId, VaultPath)> = m
+        .folders
+        .iter()
+        .filter(|(id, _)| !m.vault.view.folders.contains_key(*id))
+        .map(|(id, p)| (*id, p.clone()))
+        .collect();
+    gone.sort_by_key(|(_, p)| core::cmp::Reverse(depth(p)));
+    for (id, path) in gone {
+        if let Err(error) = remove_folder(cx, m, id, &path).await {
+            cx.warn(&error);
+        }
+    }
+    Ok(())
+}
+
+async fn remove_folder(
+    cx: &Arc<VaultInner>,
+    m: &mut Model,
+    id: FolderId,
+    path: &VaultPath,
+) -> Result<()> {
+    if let Some(other) = m.vault.view.folder_at(path) {
+        let mut rows = vec![Row::DeleteFolder(id)];
+        if !m.folders.contains_key(&other) {
+            rows.push(Row::PutFolder(other, path.clone()));
+        }
+        m.commit(rows).await?;
+        return Ok(());
+    }
+    match cx.files().remove_dir(path, false).await {
+        Ok(()) => {}
+        Err(e) if e.kind == StorageErrorKind::NotFound => {}
+        Err(e) if e.kind == StorageErrorKind::NotEmpty => return Ok(()),
+        Err(e) => return Err(e.into()),
+    }
+    m.commit(vec![Row::DeleteFolder(id)]).await?;
+    Ok(())
+}

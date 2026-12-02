@@ -1,0 +1,865 @@
+//! Local operations (the note's "Operations" table) and reads.
+//!
+//! Each change is one vault-document transaction with one new `rev`, committed with the
+//! note document it creates; then the after-change step moves the files and sends the
+//! events. A create, a rename or a restore onto a sibling's name is refused on every
+//! backend: an equal name is `alreadyExists`, an equal key `invalid`/`nameCollision`.
+
+use std::sync::Arc;
+
+use yrs::updates::encoder::Encode;
+
+use super::model::{DiskRecord, Model};
+use super::outside::{has_doc, not_editable};
+use super::persist::{Commit, DocKey, FileOp, Row, Source};
+use super::{VaultInner, after, flush};
+use crate::api::{
+    DeleteMode, DirListing, ErrorCode, Event, FileEntry, FileId, FileKind, LineageId, Origin,
+    Timestamp, VaultPath,
+};
+use crate::error::{Error, Result, Target};
+use crate::model::client::text_of;
+use crate::model::envelope::{self, Decoded, Envelope};
+use crate::model::genesis::{genesis_id, genesis_update};
+use crate::model::vaultdoc::{
+    Blob, FileRec, FileState, FolderRec, FolderState, Parent, Reg, VaultDoc,
+};
+use crate::model::view::name_key;
+use crate::model::{FolderId, Hash};
+use crate::storage::{StorageErrorKind, WriteCondition};
+
+fn not_found(id: FileId) -> Error {
+    Error::NotFound {
+        code: ErrorCode::File,
+        target: Target::File(id),
+    }
+}
+
+fn folder_not_found(path: &VaultPath) -> Error {
+    Error::NotFound {
+        code: ErrorCode::Folder,
+        target: Target::Path(path.clone()),
+    }
+}
+
+fn invalid(code: ErrorCode, path: &VaultPath) -> Error {
+    Error::Invalid {
+        code,
+        target: Target::Path(path.clone()),
+    }
+}
+
+/// A visible sibling the collision check skips: the entry being renamed or restored.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Except {
+    None,
+    File(FileId),
+    Folder(FolderId),
+}
+
+/// Refuses `name` in `parent` when a visible sibling has it (`alreadyExists`) or its key
+/// (`invalid`/`nameCollision`), on every backend.
+pub(crate) fn check_free(
+    m: &Model,
+    parent: Option<&VaultPath>,
+    name: &str,
+    except: Except,
+) -> Result<()> {
+    let path = match parent {
+        Some(p) => p.join(name)?,
+        None => VaultPath::new(name)?,
+    };
+    let key = name_key(name);
+    let view = &m.vault.view;
+    let files = view
+        .files
+        .iter()
+        .filter(|(id, _)| except != Except::File(**id))
+        .map(|(_, p)| (p, ErrorCode::File));
+    let folders = view
+        .folders
+        .iter()
+        .filter(|(id, _)| except != Except::Folder(**id))
+        .map(|(_, p)| (p, ErrorCode::Folder));
+    for (sibling, code) in files.chain(folders) {
+        if sibling.parent().as_ref() != parent {
+            continue;
+        }
+        if sibling.file_name() == name {
+            return Err(Error::AlreadyExists {
+                code,
+                target: Target::Path(path),
+            });
+        }
+        if name_key(sibling.file_name()) == key {
+            return Err(invalid(ErrorCode::NameCollision, &path));
+        }
+    }
+    Ok(())
+}
+
+/// The folder chain of `dir`, creating entries for the folders the view does not hold.
+/// `strict` (a local operation) refuses a segment whose key a sibling holds; an import
+/// keeps names as storage reports them.
+pub(crate) fn ensure_folders(
+    m: &Model,
+    dir: Option<&VaultPath>,
+    rev: u64,
+    strict: bool,
+    new: &mut Vec<(FolderId, FolderRec, VaultPath)>,
+) -> Result<Parent> {
+    let Some(dir) = dir else {
+        return Ok(Parent::Root);
+    };
+    let mut parent = Parent::Root;
+    let mut at: Option<VaultPath> = None;
+    for segment in dir.as_str().split('/') {
+        let path = match &at {
+            Some(p) => p.join(segment)?,
+            None => VaultPath::new(segment)?,
+        };
+        let known = m.vault.view.folder_at(&path).or_else(|| {
+            new.iter()
+                .find(|(_, _, p)| *p == path)
+                .map(|(id, _, _)| *id)
+        });
+        parent = if let Some(id) = known {
+            Parent::Folder(id)
+        } else {
+            if m.vault.view.file_at(&path, m.case).is_some() {
+                return Err(invalid(ErrorCode::NotADirectory, &path));
+            }
+            if strict {
+                check_free(m, at.as_ref(), segment, Except::None)?;
+            }
+            let id = FolderId::generate(&*m.env);
+            new.push((
+                id,
+                FolderRec {
+                    name: Reg::user(segment.to_owned(), rev, 0),
+                    parent: Reg::user(parent, rev, 0),
+                    state: FolderState::Live,
+                },
+                path.clone(),
+            ));
+            Parent::Folder(id)
+        };
+        at = Some(path);
+    }
+    Ok(parent)
+}
+
+fn insert_folders(
+    vd: &VaultDoc,
+    txn: &mut yrs::TransactionMut<'_>,
+    new: &[(FolderId, FolderRec, VaultPath)],
+) {
+    for (id, rec, _) in new {
+        vd.insert_folder(txn, *id, rec);
+    }
+}
+
+/// The rows that create a note entry with its genesis at `path`, whose parent folder the
+/// view holds. The caller commits them.
+pub(crate) fn new_note_rows(
+    _cx: &Arc<VaultInner>,
+    m: &mut Model,
+    path: &VaultPath,
+    text: &str,
+    source: Source,
+) -> Result<(FileId, Vec<Row>)> {
+    let rev = m.vault.snapshot.max_rev() + 1;
+    let mut new = Vec::new();
+    let parent = ensure_folders(m, path.parent().as_ref(), rev, false, &mut new)?;
+    let rec = FileRec {
+        kind: FileKind::Note,
+        name: Reg::user(path.file_name().to_owned(), rev, 0),
+        parent: Reg::user(parent, rev, 0),
+        state: FileState::Live,
+        genesis: genesis_id(text),
+        blob: None,
+    };
+    let id = FileId::generate(&*m.env);
+    let commit = m.change_vault(source, |vd, txn| {
+        insert_folders(vd, txn, &new);
+        vd.insert_file(txn, id, &rec);
+    });
+    let mut rows: Vec<Row> = commit.into_iter().map(Row::Commit).collect();
+    rows.push(Row::EnsureDoc {
+        doc: DocKey::Note(id),
+        lineage: Some(LineageId::generate(&*m.env)),
+        base: genesis_update(text),
+    });
+    Ok((id, rows))
+}
+
+/// The rows that create a note with `text` at `old`'s name and parent, with `also` in the
+/// same vault transaction (E22 b).
+pub(crate) fn new_note_at(
+    m: &mut Model,
+    old: &FileRec,
+    text: &str,
+    source: Source,
+    also: impl FnOnce(&VaultDoc, &mut yrs::TransactionMut<'_>),
+) -> (FileId, Vec<Row>) {
+    let rev = m.vault.snapshot.max_rev() + 1;
+    let rec = FileRec {
+        kind: FileKind::Note,
+        name: Reg::user(old.name.value.clone(), rev, 0),
+        parent: Reg::user(old.parent.value, rev, 0),
+        state: FileState::Live,
+        genesis: genesis_id(text),
+        blob: None,
+    };
+    let id = FileId::generate(&*m.env);
+    let commit = m.change_vault(source, |vd, txn| {
+        also(vd, txn);
+        vd.insert_file(txn, id, &rec);
+    });
+    let mut rows: Vec<Row> = commit.into_iter().map(Row::Commit).collect();
+    rows.push(Row::EnsureDoc {
+        doc: DocKey::Note(id),
+        lineage: Some(LineageId::generate(&*m.env)),
+        base: genesis_update(text),
+    });
+    (id, rows)
+}
+
+/// One visible file as the API shows it.
+pub(crate) fn entry(m: &Model, id: FileId) -> Result<FileEntry> {
+    let path = m.vault.view.files.get(&id).ok_or_else(|| not_found(id))?;
+    let kind = m
+        .vault
+        .snapshot
+        .files
+        .get(&id)
+        .map_or(FileKind::Note, |r| r.kind);
+    let record = m
+        .files
+        .get(&id)
+        .or_else(|| m.files.get(&resolve_for_doc(m, id)));
+    Ok(FileEntry {
+        id,
+        path: path.clone(),
+        kind,
+        size: record.map_or(0, |r| r.stat.size),
+        modified: record.map_or(Timestamp::from_millis(0), |r| r.stat.modified),
+    })
+}
+
+pub(crate) fn list(m: &Model, dir: Option<&VaultPath>) -> Result<DirListing> {
+    if let Some(dir) = dir
+        && m.vault.view.folder_at(dir).is_none()
+    {
+        return Err(folder_not_found(dir));
+    }
+    let mut listing = DirListing::default();
+    for path in m.vault.view.folders.values() {
+        if path.parent().as_ref() == dir {
+            listing.folders.push(path.clone());
+        }
+    }
+    for (id, path) in &m.vault.view.files {
+        if path.parent().as_ref() == dir {
+            listing.files.push(entry(m, *id)?);
+        }
+    }
+    listing.folders.sort();
+    listing.files.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(listing)
+}
+
+/// The id reads and edits go to: a merged id answers for its keeper once the keeper's
+/// document is here; until then the loser held here answers for both (E5 while it
+/// waits).
+pub(crate) fn resolve_for_doc(m: &Model, id: FileId) -> FileId {
+    let view = &m.vault.view;
+    let keeper = view.resolve(id);
+    if m.stored.contains(&keeper) {
+        return keeper;
+    }
+    if m.stored.contains(&id) {
+        return id;
+    }
+    // A keeper whose document has not arrived answers from a loser held here (E5).
+    view.merged_into
+        .keys()
+        .find(|l| view.resolve(**l) == keeper && m.stored.contains(*l))
+        .copied()
+        .unwrap_or(keeper)
+}
+
+fn readable(m: &Model, id: FileId) -> Result<()> {
+    let Some(rec) = m.vault.snapshot.files.get(&id) else {
+        return Err(not_found(id));
+    };
+    let waiting = m.vault.view.merged_into.contains_key(&id);
+    if !m.vault.view.files.contains_key(&id) && !waiting {
+        return Err(not_found(id));
+    }
+    if rec.kind == FileKind::Attachment {
+        return Err(Error::Invalid {
+            code: ErrorCode::NotANote,
+            target: Target::File(id),
+        });
+    }
+    if !m.stored.contains(&id) {
+        return Err(if rec.genesis.is_none() && rec.blob.is_some() {
+            not_editable(id)
+        } else {
+            not_found(id)
+        });
+    }
+    Ok(())
+}
+
+pub(crate) async fn read_text(cx: &Arc<VaultInner>, id: FileId) -> Result<String> {
+    let target = {
+        let m = cx.model.lock().await;
+        let target = resolve_for_doc(&m, id);
+        readable(&m, target)?;
+        target
+    };
+    if cx.caps.external_writers {
+        super::scan::merge_with_fetch(cx, target, Source::Disk).await?;
+    }
+    let mut m = cx.model.lock().await;
+    Ok(text_of(&m.note(target).await?.doc))
+}
+
+pub(crate) async fn read_bytes(cx: &Arc<VaultInner>, m: &mut Model, id: FileId) -> Result<Vec<u8>> {
+    let id = resolve_for_doc(m, id);
+    let record = m.files.get(&id).cloned();
+    if has_doc(m, id) && (m.dirty.contains(&id) || record.as_ref().is_none_or(|r| r.path.is_none()))
+    {
+        let text = text_of(&m.note(id).await?.doc);
+        let (env, old) = match (m.hints.get(&id), &record) {
+            (Some(hint), _) => hint.clone(),
+            (None, Some(r)) => (
+                r.envelope.clone().unwrap_or_default(),
+                m.base_text(id).await?,
+            ),
+            (None, None) => (Envelope::default(), text.clone()),
+        };
+        return Ok(envelope::encode(&text, &old, &env));
+    }
+    let path = record.and_then(|r| r.path).ok_or_else(|| not_found(id))?;
+    Ok(cx.files().read(&path).await?)
+}
+
+pub(crate) async fn create_note(
+    cx: &Arc<VaultInner>,
+    m: &mut Model,
+    path: VaultPath,
+    text: String,
+) -> Result<FileEntry> {
+    cx.check_writable(m)?;
+    if !path.is_note() {
+        return Err(invalid(ErrorCode::NotANote, &path));
+    }
+    let Decoded::Text { text, envelope } = envelope::decode(text.as_bytes()) else {
+        return Err(invalid(ErrorCode::NotANote, &path));
+    };
+    check_free(m, path.parent().as_ref(), path.file_name(), Except::None)?;
+    let rev = m.vault.snapshot.max_rev() + 1;
+    let mut new = Vec::new();
+    ensure_folders(m, path.parent().as_ref(), rev, true, &mut new)?;
+    let (id, rows) = new_note_rows(cx, m, &path, &text, Source::Local)?;
+    m.hints.insert(id, (envelope, text));
+    m.commit(rows).await?;
+    after::after_change(cx, m, Origin::Local).await?;
+    entry(m, id)
+}
+
+/// Writes bytes for an attachment or a note held as bytes, through the op log.
+async fn write_bytes(
+    cx: &Arc<VaultInner>,
+    m: &mut Model,
+    id: FileId,
+    path: &VaultPath,
+    bytes: Vec<u8>,
+) -> Result<()> {
+    let record = m.files.get(&id).cloned();
+    let hash = Hash::of(&bytes);
+    let when = record.as_ref().map_or(WriteCondition::CreateNew, |r| {
+        WriteCondition::Unchanged(r.stat.clone())
+    });
+    let done = m
+        .commit(vec![Row::OpBegin(FileOp::Write {
+            file_id: id,
+            path: path.clone(),
+            old_hash: record.as_ref().map(|r| r.hash),
+            new_hash: hash,
+        })])
+        .await?;
+    let seq = done.ops[0];
+    match cx.files().write(path, bytes, when).await {
+        Ok(stat) => {
+            m.commit(vec![
+                Row::PutFile(
+                    id,
+                    DiskRecord {
+                        path: Some(path.clone()),
+                        stat,
+                        hash,
+                        envelope: None,
+                        trash_path: None,
+                        suspended: false,
+                    },
+                ),
+                Row::OpEnd(seq),
+            ])
+            .await?;
+            Ok(())
+        }
+        Err(e) => {
+            m.commit(vec![Row::OpEnd(seq)]).await?;
+            Err(e.into())
+        }
+    }
+}
+
+pub(crate) async fn write_file(
+    cx: &Arc<VaultInner>,
+    m: &mut Model,
+    path: VaultPath,
+    bytes: Vec<u8>,
+    overwrite: bool,
+    _modified: Option<Timestamp>,
+) -> Result<FileEntry> {
+    cx.check_writable(m)?;
+    if let Some(id) = m.vault.view.file_at(&path, m.case) {
+        if !overwrite {
+            return Err(Error::AlreadyExists {
+                code: ErrorCode::File,
+                target: Target::Path(path),
+            });
+        }
+        return overwrite_entry(cx, m, id, &path, bytes).await;
+    }
+    check_free(m, path.parent().as_ref(), path.file_name(), Except::None)?;
+    let decoded = path.is_note().then(|| envelope::decode(&bytes));
+    if let Some(Decoded::Text { text, envelope }) = decoded {
+        let rev = m.vault.snapshot.max_rev() + 1;
+        ensure_folders(m, path.parent().as_ref(), rev, true, &mut Vec::new())?;
+        let (id, rows) = new_note_rows(cx, m, &path, &text, Source::Local)?;
+        m.hints.insert(id, (envelope, text));
+        m.commit(rows).await?;
+        after::after_change(cx, m, Origin::Local).await?;
+        return entry(m, id);
+    }
+    new_bytes_entry(cx, m, &path, bytes).await
+}
+
+/// `write_file` onto an entry that is there: a note's text is merged in as an outside
+/// change would be; bytes replace an attachment's (or a note held as bytes) content, and a
+/// note held as bytes that is text now becomes a new note (E22 b).
+async fn overwrite_entry(
+    cx: &Arc<VaultInner>,
+    m: &mut Model,
+    id: FileId,
+    path: &VaultPath,
+    bytes: Vec<u8>,
+) -> Result<FileEntry> {
+    if has_doc(m, id) {
+        super::outside::write_onto_note(cx, m, id, &bytes, Source::Local).await?;
+        flush::flush_note(cx, m, id).await?;
+        after::after_change(cx, m, Origin::Local).await?;
+        return entry(m, m.vault.view.resolve(id));
+    }
+    let rec = m
+        .vault
+        .snapshot
+        .files
+        .get(&id)
+        .cloned()
+        .ok_or_else(|| not_found(id))?;
+    let size = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+    let hash = Hash::of(&bytes);
+    let at = m
+        .files
+        .get(&id)
+        .and_then(|r| r.path.clone())
+        .unwrap_or_else(|| path.clone());
+    let note_text = match envelope::decode(&bytes) {
+        Decoded::Text { text, envelope } if rec.kind == FileKind::Note => Some((text, envelope)),
+        _ => None,
+    };
+    write_bytes(cx, m, id, &at, bytes).await?;
+    if let Some((text, envelope)) = note_text {
+        // E22 (b) by the API: the bytes-held note is trashed, a new note made.
+        let gone = rec.blob.as_ref().map_or(hash, |b| b.hash).0.to_vec();
+        let (new_id, mut rows) = new_note_at(m, &rec, &text, Source::Local, |vd, txn| {
+            vd.set_file_state(txn, id, &FileState::Trashed(gone));
+        });
+        let mut record = m.files.get(&id).cloned().ok_or_else(|| not_found(id))?;
+        record.envelope = Some(envelope);
+        rows.push(Row::DeleteFile(id));
+        rows.push(Row::PutFile(new_id, record));
+        m.commit(rows).await?;
+        after::after_change(cx, m, Origin::Local).await?;
+        return entry(m, new_id);
+    }
+    let blob = Blob::after(rec.blob.as_ref(), hash, size);
+    let commit = m.change_vault(Source::Local, |vd, txn| vd.set_blob(txn, id, &blob));
+    m.commit(commit.into_iter().map(Row::Commit).collect())
+        .await?;
+    cx.emit(&Event::FileChanged {
+        id,
+        origin: Origin::Local,
+    });
+    after::after_change(cx, m, Origin::Local).await?;
+    entry(m, m.vault.view.resolve(id))
+}
+
+/// A new entry held as bytes: an attachment, or a note that is not UTF-8.
+async fn new_bytes_entry(
+    cx: &Arc<VaultInner>,
+    m: &mut Model,
+    path: &VaultPath,
+    bytes: Vec<u8>,
+) -> Result<FileEntry> {
+    let rev = m.vault.snapshot.max_rev() + 1;
+    let mut new = Vec::new();
+    let parent = ensure_folders(m, path.parent().as_ref(), rev, true, &mut new)?;
+    let hash = Hash::of(&bytes);
+    let rec = FileRec {
+        kind: if path.is_note() {
+            FileKind::Note
+        } else {
+            FileKind::Attachment
+        },
+        name: Reg::user(path.file_name().to_owned(), rev, 0),
+        parent: Reg::user(parent, rev, 0),
+        state: FileState::Live,
+        genesis: None,
+        blob: Some(Blob::after(
+            None,
+            hash,
+            u64::try_from(bytes.len()).unwrap_or(u64::MAX),
+        )),
+    };
+    let id = FileId::generate(&*m.env);
+    let commit = m.change_vault(Source::Local, |vd, txn| {
+        insert_folders(vd, txn, &new);
+        vd.insert_file(txn, id, &rec);
+    });
+    let mut rows: Vec<Row> = commit.into_iter().map(Row::Commit).collect();
+    for (fid, _, dir) in &new {
+        cx.files().create_dir_all(dir).await?;
+        rows.push(Row::PutFolder(*fid, dir.clone()));
+    }
+    m.commit(rows).await?;
+    write_bytes(cx, m, id, path, bytes).await?;
+    after::after_change(cx, m, Origin::Local).await?;
+    entry(m, id)
+}
+
+fn visible_file(m: &Model, id: FileId) -> Result<(FileId, FileRec)> {
+    let id = m.vault.view.resolve(id);
+    if !m.vault.view.files.contains_key(&id) {
+        return Err(not_found(id));
+    }
+    let rec = m
+        .vault
+        .snapshot
+        .files
+        .get(&id)
+        .cloned()
+        .ok_or_else(|| not_found(id))?;
+    Ok((id, rec))
+}
+
+pub(crate) async fn rename(
+    cx: &Arc<VaultInner>,
+    m: &mut Model,
+    id: FileId,
+    to: VaultPath,
+) -> Result<FileEntry> {
+    cx.check_writable(m)?;
+    let (id, rec) = visible_file(m, id)?;
+    if to.is_note() != (rec.kind == FileKind::Note) {
+        return Err(invalid(ErrorCode::NotANote, &to));
+    }
+    check_free(m, to.parent().as_ref(), to.file_name(), Except::File(id))?;
+    let rev = m.vault.snapshot.max_rev() + 1;
+    let mut new = Vec::new();
+    let parent = ensure_folders(m, to.parent().as_ref(), rev, true, &mut new)?;
+    let name = to.file_name().to_owned();
+    let commit = m.change_vault(Source::Local, |vd, txn| {
+        insert_folders(vd, txn, &new);
+        if name != rec.name.value {
+            vd.set_file_name(txn, id, &Reg::user(name, rev, rec.name.rev));
+        }
+        if parent != rec.parent.value {
+            vd.set_file_parent(txn, id, &Reg::user(parent, rev, rec.parent.rev));
+        }
+    });
+    m.commit(commit.into_iter().map(Row::Commit).collect())
+        .await?;
+    after::after_change(cx, m, Origin::Local).await?;
+    entry(m, id)
+}
+
+/// `gone` for a delete: the note document's state vector, or the hash of an attachment
+/// or a note held as bytes. A note whose document has not arrived cannot be deleted yet.
+async fn gone_of(m: &mut Model, id: FileId, rec: &FileRec) -> Result<Vec<u8>> {
+    if rec.kind == FileKind::Note && m.stored.contains(&id) {
+        return Ok(m.note_sv(id).await?.encode_v1());
+    }
+    if let Some(blob) = &rec.blob {
+        return Ok(blob.hash.0.to_vec());
+    }
+    if let Some(record) = m.files.get(&id) {
+        return Ok(record.hash.0.to_vec());
+    }
+    // Retryable: the document arrives with sync (P4-12 gives it its own code).
+    Err(Error::Busy)
+}
+
+pub(crate) async fn delete(
+    cx: &Arc<VaultInner>,
+    m: &mut Model,
+    id: FileId,
+    mode: DeleteMode,
+) -> Result<()> {
+    cx.check_writable(m)?;
+    let (id, rec) = visible_file(m, id)?;
+    if mode == DeleteMode::Trash && m.dirty.contains(&id) {
+        flush::flush_note(cx, m, id).await?;
+    }
+    let gone = gone_of(m, id, &rec).await?;
+    let state = match mode {
+        DeleteMode::Permanent => FileState::Deleted(gone),
+        _ => FileState::Trashed(gone),
+    };
+    let commit = m.change_vault(Source::Local, |vd, txn| vd.set_file_state(txn, id, &state));
+    m.commit(commit.into_iter().map(Row::Commit).collect())
+        .await?;
+    after::after_change(cx, m, Origin::Local).await
+}
+
+/// Brings a trashed or deleted entry back at its last name. The file comes back from
+/// `.trash/` when it still has its hash, else it is written from the document.
+pub(crate) async fn restore(cx: &Arc<VaultInner>, m: &mut Model, id: FileId) -> Result<FileEntry> {
+    cx.check_writable(m)?;
+    let rec = m
+        .vault
+        .snapshot
+        .files
+        .get(&id)
+        .cloned()
+        .ok_or_else(|| not_found(id))?;
+    if !matches!(rec.state, FileState::Trashed(_) | FileState::Deleted(_)) {
+        return Err(not_found(id));
+    }
+    let parent = match rec.parent.value {
+        Parent::Root => None,
+        Parent::Folder(f) => Some(
+            m.vault
+                .view
+                .folders
+                .get(&m.vault.view.folder_into.get(&f).copied().unwrap_or(f))
+                .cloned()
+                .ok_or_else(|| not_found(id))?,
+        ),
+    };
+    check_free(m, parent.as_ref(), &rec.name.value, Except::File(id))?;
+    let commit = m.change_vault(Source::Local, |vd, txn| {
+        vd.set_file_state(txn, id, &FileState::Live);
+    });
+    m.commit(commit.into_iter().map(Row::Commit).collect())
+        .await?;
+    after::after_change(cx, m, Origin::Local).await?;
+    entry(m, id)
+}
+
+pub(crate) async fn create_folder(
+    cx: &Arc<VaultInner>,
+    m: &mut Model,
+    path: VaultPath,
+) -> Result<()> {
+    cx.check_writable(m)?;
+    check_free(m, path.parent().as_ref(), path.file_name(), Except::None)?;
+    let rev = m.vault.snapshot.max_rev() + 1;
+    let mut new = Vec::new();
+    ensure_folders(m, Some(&path), rev, true, &mut new)?;
+    let commit = m.change_vault(Source::Local, |vd, txn| insert_folders(vd, txn, &new));
+    m.commit(commit.into_iter().map(Row::Commit).collect())
+        .await?;
+    after::after_change(cx, m, Origin::Local).await
+}
+
+pub(crate) async fn rename_folder(
+    cx: &Arc<VaultInner>,
+    m: &mut Model,
+    from: VaultPath,
+    to: VaultPath,
+) -> Result<()> {
+    cx.check_writable(m)?;
+    let id = m
+        .vault
+        .view
+        .folder_at(&from)
+        .ok_or_else(|| folder_not_found(&from))?;
+    let inside = to == from || to.as_str().starts_with(&format!("{}/", from.as_str()));
+    if inside {
+        return Err(invalid(ErrorCode::PathRejected, &to));
+    }
+    check_free(m, to.parent().as_ref(), to.file_name(), Except::Folder(id))?;
+    let rec = m
+        .vault
+        .snapshot
+        .folders
+        .get(&id)
+        .cloned()
+        .ok_or_else(|| folder_not_found(&from))?;
+    let rev = m.vault.snapshot.max_rev() + 1;
+    let mut new = Vec::new();
+    let parent = ensure_folders(m, to.parent().as_ref(), rev, true, &mut new)?;
+    let name = to.file_name().to_owned();
+    let commit = m.change_vault(Source::Local, |vd, txn| {
+        insert_folders(vd, txn, &new);
+        if name != rec.name.value {
+            vd.set_folder_name(txn, id, &Reg::user(name, rev, rec.name.rev));
+        }
+        if parent != rec.parent.value {
+            vd.set_folder_parent(txn, id, &Reg::user(parent, rev, rec.parent.rev));
+        }
+    });
+    m.commit(commit.into_iter().map(Row::Commit).collect())
+        .await?;
+    after::after_change(cx, m, Origin::Local).await
+}
+
+pub(crate) async fn delete_folder(
+    cx: &Arc<VaultInner>,
+    m: &mut Model,
+    path: VaultPath,
+    mode: DeleteMode,
+) -> Result<()> {
+    cx.check_writable(m)?;
+    let id = m
+        .vault
+        .view
+        .folder_at(&path)
+        .ok_or_else(|| folder_not_found(&path))?;
+    let prefix = format!("{}/", path.as_str());
+    let under = |p: &VaultPath| p.as_str().starts_with(&prefix);
+    let folders: Vec<FolderId> = m
+        .vault
+        .view
+        .folders
+        .iter()
+        .filter(|(_, p)| under(p))
+        .map(|(f, _)| *f)
+        .collect();
+    let files: Vec<FileId> = m
+        .vault
+        .view
+        .files
+        .iter()
+        .filter(|(_, p)| under(p))
+        .map(|(f, _)| *f)
+        .collect();
+    let mut states = Vec::new();
+    for file in files {
+        if mode == DeleteMode::Trash && m.dirty.contains(&file) {
+            flush::flush_note(cx, m, file).await?;
+        }
+        let rec = m
+            .vault
+            .snapshot
+            .files
+            .get(&file)
+            .cloned()
+            .ok_or_else(|| not_found(file))?;
+        let gone = gone_of(m, file, &rec).await?;
+        states.push((
+            file,
+            match mode {
+                DeleteMode::Permanent => FileState::Deleted(gone),
+                _ => FileState::Trashed(gone),
+            },
+        ));
+    }
+    let commit = m.change_vault(Source::Local, |vd, txn| {
+        vd.set_folder_state(txn, id, FolderState::Deleted);
+        for f in &folders {
+            vd.set_folder_state(txn, *f, FolderState::Deleted);
+        }
+        for (file, state) in &states {
+            vd.set_file_state(txn, *file, state);
+        }
+    });
+    m.commit(commit.into_iter().map(Row::Commit).collect())
+        .await?;
+    after::after_change(cx, m, Origin::Local).await
+}
+
+/// An editor's update to a note (the seam of P1-05a's `DocSession::apply_update`).
+pub(crate) async fn apply_local_update(
+    cx: &Arc<VaultInner>,
+    m: &mut Model,
+    id: FileId,
+    update: &[u8],
+) -> Result<()> {
+    cx.check_writable(m)?;
+    let id = resolve_for_doc(m, id);
+    if !has_doc(m, id) {
+        return Err(not_found(id));
+    }
+    if m.files.get(&id).is_some_and(|r| r.suspended) {
+        return Err(not_editable(id));
+    }
+    let commit: Option<Commit> = m
+        .apply_note_update(id, update, Source::Local)
+        .await
+        .map_err(|_| Error::Invalid {
+            code: ErrorCode::UpdateMalformed,
+            target: Target::File(id),
+        })?;
+    let Some(commit) = commit else {
+        return Ok(());
+    };
+    m.commit(vec![Row::Commit(commit)]).await?;
+    let gone = m
+        .vault
+        .snapshot
+        .files
+        .get(&id)
+        .is_some_and(|r| matches!(r.state, FileState::Trashed(_) | FileState::Deleted(_)));
+    if gone || m.vault.view.merged_into.contains_key(&id) {
+        after::after_change(cx, m, Origin::Local).await?;
+    }
+    cx.arm_flush();
+    Ok(())
+}
+
+/// Removes a file through the op log (a permanent delete).
+pub(crate) async fn remove_file(
+    cx: &Arc<VaultInner>,
+    m: &mut Model,
+    id: FileId,
+    path: &VaultPath,
+    hash: Hash,
+) -> Result<()> {
+    let done = m
+        .commit(vec![Row::OpBegin(FileOp::Remove {
+            file_id: id,
+            path: path.clone(),
+            old_hash: hash,
+        })])
+        .await?;
+    let seq = done.ops[0];
+    match cx.files().remove_file(path).await {
+        Ok(()) => {}
+        Err(e) if e.kind == StorageErrorKind::NotFound => {}
+        Err(e) => {
+            m.commit(vec![Row::OpEnd(seq)]).await?;
+            return Err(e.into());
+        }
+    }
+    m.commit(vec![Row::DeleteFile(id), Row::OpEnd(seq)]).await?;
+    Ok(())
+}

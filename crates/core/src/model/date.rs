@@ -39,7 +39,10 @@ mod tests {
             utc_date(Timestamp::from_millis(1_796_255_999_000)),
             (2026, 12, 2)
         );
-        assert_eq!(utc_date(Timestamp::from_millis(951_782_400_000)), (2000, 2, 29));
+        assert_eq!(
+            utc_date(Timestamp::from_millis(951_782_400_000)),
+            (2000, 2, 29)
+        );
         assert_eq!(utc_date(Timestamp::from_millis(-1)), (1969, 12, 31));
         assert_eq!(
             conflict_suffix(Timestamp::from_millis(1_796_255_999_000)),

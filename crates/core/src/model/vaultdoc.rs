@@ -9,8 +9,8 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use yrs::{Any, Doc, Map, MapPrelim, MapRef, Out, ReadTxn, TransactionMut};
 use yrs::any::Number;
+use yrs::{Any, Doc, Map, MapPrelim, MapRef, Out, ReadTxn, TransactionMut};
 
 use super::{FolderId, Hash};
 use crate::api::{FileId, FileKind};
@@ -167,15 +167,23 @@ impl Snapshot {
 #[derive(Clone, PartialEq, Debug)]
 pub(crate) enum Repair {
     FileName(FileId, Reg<String>),
-    FileParent(FileId, Reg<Parent>),
     FolderName(FolderId, Reg<String>),
     FolderParent(FolderId, Reg<Parent>),
     /// Two folders, or two attachments with one hash.
-    FolderMerge { loser: FolderId, keeper: FolderId },
-    AttachmentMerge { loser: FileId, keeper: FileId },
+    FolderMerge {
+        loser: FolderId,
+        keeper: FolderId,
+    },
+    AttachmentMerge {
+        loser: FileId,
+        keeper: FileId,
+    },
     /// Two notes with one genesis, created at one path. Written only by a device holding
     /// both documents, after the loser's state was applied to the keeper.
-    NoteMerge { loser: FileId, keeper: FileId },
+    NoteMerge {
+        loser: FileId,
+        keeper: FileId,
+    },
     /// An edit past `gone` brought a deleted note back.
     Resurrect(FileId),
 }
@@ -495,7 +503,12 @@ impl VaultDoc {
         map.is_some_and(|map| map.try_update(txn, Arc::<str>::from(key), value))
     }
 
-    pub(crate) fn set_file_name(&self, txn: &mut TransactionMut<'_>, id: FileId, reg: &Reg<String>) {
+    pub(crate) fn set_file_name(
+        &self,
+        txn: &mut TransactionMut<'_>,
+        id: FileId,
+        reg: &Reg<String>,
+    ) {
         Self::set(self.file_map(txn, id), txn, "name", name_any(reg));
     }
 
@@ -508,7 +521,12 @@ impl VaultDoc {
         Self::set(self.file_map(txn, id), txn, "parent", parent_any(reg));
     }
 
-    pub(crate) fn set_file_state(&self, txn: &mut TransactionMut<'_>, id: FileId, state: &FileState) {
+    pub(crate) fn set_file_state(
+        &self,
+        txn: &mut TransactionMut<'_>,
+        id: FileId,
+        state: &FileState,
+    ) {
         Self::set(self.file_map(txn, id), txn, "state", file_state_any(state));
     }
 
@@ -540,7 +558,12 @@ impl VaultDoc {
         id: FolderId,
         state: FolderState,
     ) {
-        Self::set(self.folder_map(txn, id), txn, "state", folder_state_any(state));
+        Self::set(
+            self.folder_map(txn, id),
+            txn,
+            "state",
+            folder_state_any(state),
+        );
     }
 
     /// Writes a repair with `try_update`. Returns whether anything was written.
@@ -548,9 +571,6 @@ impl VaultDoc {
         match repair {
             Repair::FileName(id, reg) => {
                 Self::try_set(self.file_map(txn, *id), txn, "name", name_any(reg))
-            }
-            Repair::FileParent(id, reg) => {
-                Self::try_set(self.file_map(txn, *id), txn, "parent", parent_any(reg))
             }
             Repair::FolderName(id, reg) => {
                 Self::try_set(self.folder_map(txn, *id), txn, "name", name_any(reg))
@@ -634,7 +654,10 @@ mod tests {
         let before = full_state(&doc);
         let other = load(&env, "v", [before.as_slice()]).unwrap();
         let ovd = VaultDoc::new(&other);
-        assert!(!ovd.repair(&mut other.transact_mut(), &fix), "an equal value writes nothing");
+        assert!(
+            !ovd.repair(&mut other.transact_mut(), &fix),
+            "an equal value writes nothing"
+        );
         apply(&other, &before, "sync").unwrap();
         assert_eq!(
             ovd.snapshot(&other.transact()).files[&id].name,
