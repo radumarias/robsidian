@@ -904,9 +904,16 @@ Measured with `apps/web/e2e/vault-kill.mjs` in Chromium on a profile directory, 
 | Whole browser killed (SIGKILL of its process tree), 0 to 25 ms a key | not measured | 58 ms at most in 8 kills |
 | Killed inside a commit (the worker held between two OPFS writes of one transaction) | the vault opens, the text is a prefix of what was typed | the same |
 
-The check asserts 100 ms: a key the page acknowledged more than 100 ms before the kill is
-never lost. "The last keystrokes" of the row are those of the last 100 ms, one or two keys
-for a fast typist.
+On an idle disk every lost key was younger than 62 ms. The window is the commit in
+progress plus the edit's own commit, so it follows the device's storage latency: on a
+disk shared with other builds, one run of the check lost a key acknowledged 237 ms
+before the kill, while one commit's OPFS writes stalled.
+
+The check asserts 500 ms, the `write_debounce_ms` bound this note promised before P1-15a
+measured it: a key the page acknowledged more than 500 ms before the kill is never lost.
+"The last keystrokes" of the row are, measured, those of the last 60 ms on an idle disk,
+one or two keys for a fast typist, and at most those of the last 500 ms when storage
+stalls. `E2E_LOSS_WINDOW_MS` tightens the check on a quiet machine.
 
 ### Export and import
 
@@ -1136,7 +1143,8 @@ the web write budget is provisional until P1-16b measures it.
 "Durable" in every row means the change survives a kill of the process. On the web an
 edit is durable once its group commit is done, not after `write_debounce_ms`: the
 debounce delays only the `.md` file, which a note left dirty by a kill gets after the
-next open. Killing the tab loses at most what was typed in the last 100 ms, P1-15a's check (see
+next open. Killing the tab loses what was typed in the last 60 ms on an idle disk, and
+P1-15a's check holds it to 500 ms when storage stalls (see
 [Crash safety in the browser](#crash-safety-in-the-browser)).
 
 ## Proposed shape for E-07a
@@ -1375,7 +1383,7 @@ error), `navigator.storage.estimate()` in settings, and the background `quick_ch
 |---|---|---|---|
 | 1 | Browser pragmas without a locking mode | `locking_mode = EXCLUSIVE` on the browser connection | Each statement outside a transaction cost about 1 ms on sahpool: the scan of an unchanged 5,000-note vault took 8.25 s here (4.8 to 9.6 s in P1-04a). Now 0.58 to 0.65 s; the first open of that vault went from 29.8 s to 15 to 17 s. `index_browser` asserts 2 s for the scan |
 | 2 | Without sync access handles, "the UI offers a memory vault with a warning" | The picker says vaults cannot be stored in this browser; the sample vault is an explicit, labelled choice; no automatic fallback | A memory vault the user did not choose loses notes at the next reload without warning |
-| 3 | "Killing the tab loses at most what was typed in `write_debounce_ms` plus the write budget" | At most what was typed in the last 100 ms, measured | The document state commits at once; only the `.md` file is debounced. See [Crash safety in the browser](#crash-safety-in-the-browser) |
+| 3 | "Killing the tab loses at most what was typed in `write_debounce_ms` plus the write budget" | Measured: what was typed in the last 60 ms on an idle disk; the check asserts 500 ms, for storage stalls | The document state commits at once; only the `.md` file is debounced. See [Crash safety in the browser](#crash-safety-in-the-browser) |
 | 4 | Cancellation: a dropped write leaves the old state or the new | Also: on `SqliteStorage`, the outcome is decided when the drop returns: a write whose commit had not started rolls back, and a drop during the commit waits for it | Natively the transaction ran on a thread that outlived the future, so it could commit after the drop: a `read` then saw the old bytes and a `stat` the new size (the flaky conformance case `dropped_write_future`) |
 | 5 | The web `Env` yields with `setTimeout(0)` | A message on a `MessageChannel` in the worker | Browsers clamp nested timers to 4 ms; with requests overlapping, every yield of the core paid it |
 

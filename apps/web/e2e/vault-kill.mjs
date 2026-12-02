@@ -23,7 +23,8 @@
 // Usage: pnpm --filter web build && node e2e/vault-kill.mjs
 // Environment: E2E_URL (else `vite preview` starts here), E2E_SEED (the random seed, printed),
 // E2E_KILLS (renderer kills, default 12), E2E_BIG_KILLS (default 3), E2E_BROWSER_KILLS
-// (default 2), E2E_LOSS_WINDOW_MS (the bound asserted, default 100).
+// (default 2), E2E_LOSS_WINDOW_MS (the bound asserted, default 500), E2E_DEBUG (log slow OPFS
+// flushes and `applyUpdate`s in the worker).
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -39,7 +40,10 @@ const url = process.env.E2E_URL ?? `http://127.0.0.1:${PORT}/`;
 const KILLS = Number(process.env.E2E_KILLS ?? 12);
 const BIG_KILLS = Number(process.env.E2E_BIG_KILLS ?? 3);
 const BROWSER_KILLS = Number(process.env.E2E_BROWSER_KILLS ?? 2);
-const LOSS_WINDOW_MS = Number(process.env.E2E_LOSS_WINDOW_MS ?? 100);
+// The bound storage.md promised before P1-15a measured it: `write_debounce_ms`. Typing loses far
+// less (see storage.md, "Crash safety in the browser"), but an edit is durable only when its
+// commit is, and on a busy disk one commit's OPFS writes have stalled for over 200 ms.
+const LOSS_WINDOW_MS = Number(process.env.E2E_LOSS_WINDOW_MS ?? 500);
 const seed = Number(process.env.E2E_SEED ?? Date.now() % 1_000_000);
 
 // SplitMix32-like generator, so a failing run replays with its seed.
@@ -79,6 +83,38 @@ async function editable(page, path) {
   await page.waitForFunction(() => document.querySelector(".cm-content")?.getAttribute("aria-readonly") !== "true");
 }
 
+/**
+ * With E2E_DEBUG set: logs every OPFS flush (`fsync`) and `applyUpdate` in the worker that
+ * takes longer than 30 ms, with its end time, to tell storage stalls from the core's own.
+ */
+async function watchStalls(page) {
+  if (!process.env.E2E_DEBUG) return;
+  const worker = page.workers().find((w) => w.url().includes("worker"));
+  worker?.on("console", (m) => m.text().startsWith("stall") && console.log(`    ${m.text()}`));
+  await worker?.evaluate(() => {
+    const now = () => performance.timeOrigin + performance.now();
+    const proto = globalThis.FileSystemSyncAccessHandle.prototype;
+    const flush = proto.flush;
+    proto.flush = function (...args) {
+      const start = now();
+      const out = flush.apply(this, args);
+      if (now() - start > 30) console.log(`stall: OPFS flush ${(now() - start).toFixed(0)} ms, ended at ${now().toFixed(0)}`);
+      return out;
+    };
+    const started = new Map();
+    self.addEventListener("message", (e) => e.data?.request?.type === "applyUpdate" && started.set(e.data.id, now()));
+    const post = self.postMessage;
+    self.postMessage = function (message, transfer) {
+      const start = started.get(message?.id);
+      if (message?.type === "reply" && start !== undefined) {
+        started.delete(message.id);
+        if (now() - start > 30) console.log(`stall: applyUpdate ${(now() - start).toFixed(0)} ms, ended at ${now().toFixed(0)}`);
+      }
+      return post.call(self, message, transfer);
+    };
+  });
+}
+
 /** Opens the vault in a new tab of `ctx` and the note `path` in it. */
 async function reopen(ctx, path) {
   const page = await ctx.newPage();
@@ -105,6 +141,7 @@ async function reopen(ctx, path) {
   }
   if ((await page.getByRole("textbox", { name: `Editing ${path}` }).count()) === 0) await openFromTree(page, path);
   await editable(page, path);
+  await watchStalls(page);
   return page;
 }
 
@@ -255,6 +292,7 @@ try {
     // A round that held the worker inside a write counts for consistency, not for the window:
     // its lost keys waited behind the hold.
     results.push({ what, ...verdict, held, sent: run.sent, acked: run.acked.length });
+    if (process.env.E2E_DEBUG) console.log(`    killed at ${(performance.timeOrigin + run.killedAt).toFixed(0)}`);
     console.log(
       `  ${what}: killed after ${run.acked.length} acknowledged keys (${run.sent} sent); ${verdict.lost} lost` +
         (verdict.lost ? `, the oldest acknowledged ${verdict.age.toFixed(1)} ms before the kill` : ""),
