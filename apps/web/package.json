@@ -11,7 +11,7 @@
     "lint": "eslint .",
     "preview": "vite preview",
     "test": "vitest run",
-    "e2e": "pnpm build && node e2e/layout-persist.mjs && node e2e/paste-note.mjs && node e2e/editor.mjs && node e2e/live-preview-snapshots.mjs && node e2e/live-preview-blocks.mjs && node e2e/livepreview-math-mermaid.mjs && node e2e/live-preview-tables.mjs && node e2e/bookmarks-projects.mjs && node e2e/single-file.mjs && node e2e/command-palette.mjs && node e2e/file-tree.mjs && node e2e/vault.mjs && node e2e/editor-sessions.mjs && node e2e/search-panel.mjs"
+    "e2e": "pnpm build && node e2e/layout-persist.mjs && node e2e/paste-note.mjs && node e2e/editor.mjs && node e2e/live-preview-snapshots.mjs && node e2e/live-preview-blocks.mjs && node e2e/livepreview-math-mermaid.mjs && node e2e/live-preview-tables.mjs && node e2e/bookmarks-projects.mjs && node e2e/single-file.mjs && node e2e/command-palette.mjs && node e2e/file-tree.mjs && node e2e/vault.mjs && node e2e/editor-sessions.mjs && node e2e/search-panel.mjs && node e2e/index-panels.mjs"
   },
   "dependencies": {
     "@codemirror/autocomplete": "6.20.4",
