@@ -9,7 +9,7 @@
 //! |---|---|
 //! | [`api`] | Every type that crosses a boundary: ids, paths, records, events, [`api::CoreError`] |
 //! | [`vault`] | [`Vault`], [`VaultConfig`], [`DocSession`](vault::DocSession), [`Subscription`](vault::Subscription) |
-//! | [`storage`] | The [`Storage`](storage::Storage) trait (sketch) and the opaque [`StateStore`](storage::StateStore) |
+//! | [`storage`] | The [`Storage`](storage::Storage) trait, the memory and SQLite backends, the opaque [`StateStore`](storage::StateStore) |
 //! | [`env`] | The host [`Env`](env::Env) trait, [`MaybeSend`](env::MaybeSend), [`BoxFuture`](env::BoxFuture) |
 //! | [`error`] | [`Error`], [`Result`] and the mapping to [`api::CoreError`] |
 //!

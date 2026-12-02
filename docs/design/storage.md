@@ -1,7 +1,9 @@
 # Storage: the file trait, the state store and the backends
 
 Row: P1-01a ([#18](https://github.com/radumarias/robsidian/issues/18)). Status: revised
-after the advisor's review (see [Advisor review](#advisor-review)).
+after the advisor's review (see [Advisor review](#advisor-review)), then built by P1-01b
+([#19](https://github.com/radumarias/robsidian/issues/19)), which changed what
+[Changes made by P1-01b](#changes-made-by-p1-01b) lists.
 
 This note fixes how `robsidian-core` reads and writes a vault's files and its private
 state, on every platform. It owns the `Storage` trait that `docs/design/core-api.md`
@@ -148,13 +150,33 @@ impl StateStore {
         &self,
         f: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<R, E> + MaybeSend + 'static,
     ) -> Result<R, E>
-    where R: MaybeSend + 'static, E: From<rusqlite::Error> + MaybeSend + 'static;
+    where R: MaybeSend + 'static, E: From<StorageError> + MaybeSend + 'static;
     /// A read on the reader connection (natively) or the one connection (Wasm).
     pub(crate) async fn read<R, E>(
         &self,
         f: impl FnOnce(&rusqlite::Connection) -> Result<R, E> + MaybeSend + 'static,
     ) -> Result<R, E>
-    where R: MaybeSend + 'static, E: From<rusqlite::Error> + MaybeSend + 'static;
+    where R: MaybeSend + 'static, E: From<StorageError> + MaybeSend + 'static;
+}
+// `E: From<StorageError>`, because a closed store and a failed commit are storage
+// errors. `StorageError` and the core's `Error` both convert from `rusqlite::Error`
+// (by the SQLite row of the mapping table), so `?` works inside the closure.
+
+// Also public, added by P1-01b:
+impl StateStore {
+    /// Closes the connections and the lock; on Wasm pauses the pool so another tab can
+    /// open the vault. Idempotent.
+    pub fn close(&self) -> Result<()>;
+}
+impl SqliteVault {
+    /// Natively, files and state in `<dir>/vault.sqlite3` with `vault.lock`: tests the
+    /// browser schema on a real file.
+    #[cfg(not(target_family = "wasm"))]
+    pub async fn open_file(dir: PathBuf, env: Arc<dyn Env>) -> Result<SqliteVault>;
+    /// Removes `robsidian/<VaultId>/` from OPFS. The caller holds the vault lock.
+    #[cfg(target_family = "wasm")]
+    pub async fn delete_browser(vault_id: VaultId) -> Result<()>;
+    pub fn close(&self) -> Result<()>;
 }
 ```
 
@@ -263,9 +285,8 @@ No op-log entry is needed, because nothing can happen between the steps. The rec
 code still exists and is tested natively on `SqliteVault::memory` with the colocated
 path switched off.
 
-`SqliteStorage` updates its path-to-id cache only after the transaction commits: changes
-made inside `write_in` are queued on the transaction and applied by a post-commit hook,
-and dropped on rollback.
+`SqliteStorage` keeps no state outside the database (no path cache; see
+[Schema](#schema)), so a rolled-back `write_in` leaves nothing to undo.
 
 ## The `Storage` trait
 
@@ -322,13 +343,15 @@ pub trait Storage: MaybeSend + MaybeSync + 'static {
 
     /// A staged write for large files: chunks go out of sight and `commit` publishes them
     /// atomically. Dropping the writer discards it. Default: buffers in memory and calls
-    /// `write` on commit.
+    /// `write` on commit (so it cannot set `modified`). The box is `+ 'a` so that the
+    /// default writer can borrow the storage; a backend's own writer borrows nothing.
     fn create_writer<'a>(&'a self, path: &'a VaultPath, when: WriteCondition,
                          modified: Option<Timestamp>)
-        -> BoxFuture<'a, Result<Box<dyn FileWriter>, StorageError>> { /* ... */ }
+        -> BoxFuture<'a, Result<Box<dyn FileWriter + 'a>, StorageError>> { /* ... */ }
 
     /// Applies `ops` in order. All or nothing when `caps().atomic_batch`; otherwise it
-    /// stops at the first failure. Default: one call per op.
+    /// stops at the first failure. Default: one call per op, not atomic, and
+    /// `BatchOp::Write`'s `modified` is not applied.
     fn batch<'a>(&'a self, ops: Vec<BatchOp>)
         -> BoxFuture<'a, Result<Vec<BatchResult>, BatchError>> { /* ... */ }
 
@@ -406,8 +429,10 @@ pub struct BatchError { pub index: usize, pub applied: bool, pub error: StorageE
 
 pub trait FileWriter: MaybeSend {
     fn write<'a>(&'a mut self, chunk: &'a [u8]) -> BoxFuture<'a, Result<(), StorageError>>;
-    /// Checks the condition and publishes the file atomically.
-    fn commit(self: Box<Self>) -> BoxFuture<'static, Result<FileStat, StorageError>>;
+    /// Checks the condition and publishes the file atomically. `'static` for a writer
+    /// that borrows nothing.
+    fn commit<'s>(self: Box<Self>) -> BoxFuture<'s, Result<FileStat, StorageError>>
+    where Self: 's;
 }
 
 pub struct OpenMode { pub write: bool, pub create: bool, pub truncate: bool }
@@ -449,10 +474,10 @@ The conformance suite checks each line.
 | any | Paths are compared exactly, or by `VaultPath::key` where `caps()` says the backend is insensitive |
 | `stat` | `None` if nothing is there, including when a parent is a file. A symlink is `Other` and is never followed |
 | `read` | `NotFound` if missing, `IsADirectory` on a folder. Bytes exactly as written |
-| `write` | Atomic replace. `NotFound` if the parent is missing, `NotADirectory` if a parent is a file, `IsADirectory` if the path is a folder. Never creates parents. The returned `version` differs from every earlier one for this path |
+| `write` | Atomic replace. `NotFound` if the parent is missing, `NotADirectory` if a parent is a file, `IsADirectory` if the path is a folder (`AlreadyExists` for `CreateNew`). Never creates parents. The returned `version` differs from every earlier one for this path. `NameTooLong` past `max_name_bytes` or `max_path_bytes` |
 | `write` to a case variant | On an insensitive backend, writing `A.md` over `a.md` with `Any` leaves one entry with the new bytes; which spelling it keeps is not specified. The core writes with the stored spelling, so this only arises from outside |
 | `create_writer` | The condition is checked at `commit`. Nothing is visible at the path or in `list` before `commit`. A dropped writer leaves nothing behind once the backend next opens |
-| `rename` | `NotFound` if `from` or `to`'s parent is missing. `from == to` is a no-op. A case-only rename works on every backend. File onto file: replaced when `overwrite`, else `AlreadyExists`. Anything onto a folder: `AlreadyExists`; folders are never merged. A folder into its own subtree: `InvalidPath`. Atomic when `atomic_rename` |
+| `rename` | `NotFound` if `from` or `to`'s parent is missing, `NotADirectory` if a file is in `to`'s parent path. `from == to` is a no-op. A case-only rename works on every backend. File onto file: replaced when `overwrite`, else `AlreadyExists`. Anything onto a folder, and a folder onto a file: `AlreadyExists`, whatever `overwrite`; folders are never merged. A folder into its own subtree: `InvalidPath`. Keeps `identity` and `version`. Atomic when `atomic_rename` |
 | `remove_file` | `NotFound`, `IsADirectory` |
 | `remove_dir` | `NotFound`, `NotADirectory`, `NotEmpty` when not recursive. Recursive removal is atomic with `atomic_batch` and may stop half way elsewhere |
 | `create_dir_all` | Succeeds when the folder exists. `NotADirectory` if a file is in the way |
@@ -628,7 +653,8 @@ Each backend maps its own errors in one place:
 |---|---|
 | `std::io::ErrorKind` | `NotFound`, `AlreadyExists`, `NotADirectory`, `IsADirectory`, `DirectoryNotEmpty` (to `NotEmpty`), `InvalidFilename` (to `InvalidPath`), `PermissionDenied`, `ReadOnlyFilesystem` (to `ReadOnly`), `StorageFull` (to `NoSpace`), `QuotaExceeded`, `FileTooLarge` (to `NoSpace`); Windows `ERROR_SHARING_VIOLATION` and `ERROR_LOCK_VIOLATION` to `Locked`; the rest to `Io` |
 | SQLite | `SQLITE_FULL` to `QuotaExceeded` on the web and `NoSpace` natively; `SQLITE_BUSY`, `SQLITE_LOCKED` to `Busy`; `SQLITE_CORRUPT`, `SQLITE_NOTADB` to `Corrupt`; `SQLITE_READONLY` to `ReadOnly`; the rest to `Io` |
-| OPFS (`DOMException`) | `NoModificationAllowedError` (handle held elsewhere) to `Busy`; `QuotaExceededError` to `QuotaExceeded`; `NotAllowedError` to `PermissionDenied`; a missing `createSyncAccessHandle` or `getDirectory` to `Unsupported`; the rest to `Io`, with the message as a string source |
+| OPFS (`DOMException`) | `NoModificationAllowedError` (handle held elsewhere) and `InvalidStateError` to `Busy`; `QuotaExceededError` to `QuotaExceeded`; `NotAllowedError` and `SecurityError` to `PermissionDenied`; `NotFoundError` to `NotFound`; a missing `createSyncAccessHandle` or `getDirectory` to `Unsupported`; the rest to `Io`, with the message as a string source |
+| sahpool (`OpfsSAHError`) | `NotSupported` to `Unsupported`; `Busy`, `FileInUse`, `FilesInUse`, `DirectoryInUse` to `Busy`; `InvalidHeader`, `DuplicateFilename`, `NeedsRecovery` to `Corrupt`; `Opfs` by its `DOMException` as above; the rest to `Io`. Opening a database whose `vault_id` is another vault's is `Corrupt`; a newer `user_version` is `Unsupported` |
 | SAF, File System Access | A revoked or expired grant to `PermissionLost` |
 
 ## The memory backend
@@ -652,11 +678,11 @@ With the `test-util` feature it also has:
 
 | Tool | For |
 |---|---|
-| `outside()` | A second handle whose writes count as outside changes and emit `watch` events. Tests of the P1-02a diff-in rule |
-| `fail_next(op, kind)`, `fail_after(n, kind)` | Error paths: quota, busy, I/O in the middle of a scan |
-| `crash_after(n)` | Every operation after the `n`th is dropped, then `reopen()`. Drives the op-log recovery tables at every step |
+| `outside()` | A second handle whose calls count as outside changes: logged with `outside: true` and, with `watch`, seen by every watcher (a watcher sees every handle's changes, as events are hints). Tests of the P1-02a diff-in rule |
+| `fail_next(op, kind)`, `fail_after(n, kind)` | Error paths: quota, busy, I/O in the middle of a scan. Each fires once; `fail_after` counts calls of any kind |
+| `crash_after(n)` | After `n` more changing calls the process "dies": that call and every later call on any handle fails with `Io` and changes nothing, until `reopen()`. Drives the op-log recovery tables at every step |
 | `latency(op, duration)` | Slow storage, through `Env::sleep` |
-| `ops()` | The log of calls, to assert that an edit wrote one file and nothing else |
+| `ops()`, `clear_ops()` | The log of calls (`OpKind`, path, outside or not), to assert that an edit wrote one file and nothing else |
 
 ## The browser backend
 
@@ -752,9 +778,12 @@ CREATE TABLE fs_meta (key TEXT PRIMARY KEY, value) WITHOUT ROWID;
 - **A recursive folder delete** is an explicit recursive CTE that collects the subtree,
   then deletes chunks and rows, in one transaction. It does not lean on cascades through
   the tree.
-- **Lookups** walk the segments by `(parent, name)` through a path-to-id cache, updated
-  only after commit (see [The colocated path](#the-colocated-path-on-the-web)). A
-  recursive `list` is one recursive CTE.
+- **Lookups** walk the segments by `(parent, name)` with cached prepared statements on the
+  `UNIQUE (parent, name)` index. P1-01b built no path-to-id cache, so nothing has to be
+  undone on rollback; P1-16b adds one, updated after commit, only if the budgets need it.
+  A recursive `list` is one recursive CTE.
+- **`fs_meta`** holds `next_version`, `name_key_unicode` (the normalization and
+  case-folding table versions) and `vault_id`. `PRAGMA user_version` is 1.
 
 `SqliteStorage` builds on every target. Natively it runs on an in-memory or temporary
 database, which tests the schema and the colocated transaction without a browser.
@@ -773,7 +802,12 @@ note fixes:
 3. The leader installs a sahpool VFS named `rbs-<VaultId>` on the OPFS directory
    `robsidian/<VaultId>/` with an initial capacity of 6 (the database and its journal
    need two slots; the rest is headroom), and opens `vault.sqlite3`. One pool per vault
-   lets two tabs lead two vaults.
+   lets two tabs lead two vaults. Steps 2 to 4 are `SqliteVault::open_browser`; steps 1
+   and 5 are the worker's, so `open_browser` assumes its caller holds the lock. A pool
+   paused by `close` is resumed by the next `open_browser` in the same worker. A worker
+   that deleted a vault's directory keeps that vault's paused pool registered (removing
+   it is `unsafe` in `sqlite-wasm-vfs`), so it cannot reopen that `VaultId`; ids are never
+   reused.
 4. It applies the pragmas, checks `PRAGMA user_version` (refusing a newer one), migrates
    if needed, recomputes `name_key` if the Unicode version changed, deletes staging rows,
    and returns the `SqliteVault`.
@@ -920,31 +954,45 @@ Android keeps the same file in its app data, with the SAF tree URI in place of `
 
 ```rust
 // robsidian_core::storage::conformance, feature `test-util`.
-pub trait Fixture {
+pub trait Fixture: MaybeSend + MaybeSync {
     fn storage(&self) -> Arc<dyn Storage>;
-    /// A fresh handle on the same data after close(), or None if not persistent.
+    /// Closes the handle and opens a fresh one on the same data, which becomes
+    /// storage(); None if the backend cannot be reopened.
     fn reopen(&self) -> BoxFuture<'_, Option<Arc<dyn Storage>>>;
     /// A second writer the storage counts as outside, or None.
     fn outside(&self) -> Option<Arc<dyn Storage>>;
+    /// Waits for watch events of changes already made. Default: nothing.
+    fn settle(&self) -> BoxFuture<'_, ()> { /* ... */ }
+    /// Releases a temporary folder or OPFS directory. Default: nothing.
+    fn cleanup(&self) -> BoxFuture<'_, ()> { /* ... */ }
 }
 
 pub type Case = for<'a> fn(&'a dyn Fixture) -> BoxFuture<'a, Outcome>;
 pub enum Outcome { Pass, Skip(&'static str) /* a capability is off */, Fail(String) }
-pub const CASES: &[(&str, Case)] = &[ /* ... */ ];
+pub const CASES: &[(&str, Case)] = &[ /* 44 cases */ ];
 
-// One #[test] natively, one #[wasm_bindgen_test] in Wasm, per case:
-storage_conformance!(memory_like_browser, || MemoryFixture::like(BROWSER_CAPS));
+// One #[test] natively, one #[wasm_bindgen_test] in Wasm, per case; the second argument
+// is a future of a fixture, evaluated once per case:
+storage_conformance!(memory_like_browser, async { MemoryFixture::like(env(), caps) });
+storage_conformance!(opfs, BrowserFixture::new(env()));   // Wasm
 ```
 
 - Each case is a plain async function using only the trait and the fixture. It returns
   `Skip` only for a capability that is off; required behaviour never skips. The cases
   use no other Robsidian type, so E-07b can copy the file into rencfs.
 - The macro makes one test per case, so a failure names the case.
-- Natively on `futures-executor` (0.3.34), with a test `Env` whose `spawn_blocking` uses
-  a plain thread. No tokio.
+- Natively on `futures-executor` (0.3.34, re-exported as `conformance::block_on` under
+  `test-util`), with a test `Env` whose `spawn_blocking` uses a plain thread. No tokio.
+  `cargo test -p robsidian-core` runs it (`tests/storage_conformance.rs`).
 - In Wasm, `wasm-bindgen-test` (0.3.80) with `run_in_dedicated_worker`, because sahpool
   needs a dedicated worker. Each test opens a vault with a random `VaultId` and removes
-  its OPFS directory at the end.
+  its OPFS directory at the end (`tests/storage_browser.rs`).
+- The browser is driven by `scripts/test-wasm-browser.sh`: `wasm-bindgen-test-runner`
+  (0.2.130) serves the test page in its no-headless mode and
+  `scripts/wasm-test-runner.mjs` opens it in Playwright's headless Chromium, waits for
+  the summary and exits with the result. Plain WebDriver works too where a chromedriver
+  matching the installed Chrome exists; the harness avoids needing one, and
+  `BROWSER=firefox` or `webkit` picks another Playwright browser.
 
 ### What it covers
 
@@ -963,11 +1011,14 @@ storage_conformance!(memory_like_browser, || MemoryFixture::like(BROWSER_CAPS));
 | Errors | Each kind on its trigger; `Display` of every error holds no part of a path (the paths carry a marker string the test looks for) |
 | Close | Calls after `close` fail with `Closed`; `close` twice is fine |
 
-Plus a **differential test**: seeded random sequences of operations against the backend
-and against `MemoryStorage::like(backend.caps())`; after each step `stat`, `list` and
-`read` must agree, apart from the values of `version` and `identity`. Natively 500 seeds
-per backend in CI with `proptest` (1.12.0) shrinking; in the browser 50 seeds. A failing
-seed is printed and replays.
+Plus a **differential test** (`conformance::differential`): seeded random sequences of
+operations (single calls, batches, `stat`, `read`, one-level `list`) against the backend
+and against `MemoryStorage::like(backend.caps())`; every result must agree, and after
+each step so must `list` and `read` of everything, apart from `version`, `identity` and
+`modified`. The seed drives a SplitMix64 generator in the suite, not `proptest`, so the
+same code runs in the browser; a failing seed is printed with its step and replays, but
+is not shrunk. Natively 500 seeds of 40 steps on `SqliteStorage` in memory and on
+`MemoryStorage` like macOS, 50 on a SQLite file; in the browser 50 on OPFS.
 
 The op-log recovery tables are tested in the core, not in this suite: `crash_after(n)`
 on `MemoryStorage` for every `n` across each operation, with and without `identity`.
@@ -978,7 +1029,7 @@ on `MemoryStorage` for every `n` across each operation, with and without `identi
 |---|---|---|---|
 | `MemoryStorage` (each flavour) | yes | yes | P1-01b |
 | `SqliteStorage` on an in-memory or temp database | yes | | P1-01b |
-| `SqliteStorage` on sahpool | | Chromium in CI; Firefox and WebKit before P1-01b is done (the P0-S1 gap) | P1-01b |
+| `SqliteStorage` on sahpool | | Chromium (passing); Firefox and WebKit still to run, the P0-S1 gap (only Chromium is installed where P1-01b ran) | P1-01b |
 | `FsStorage` on a temp folder | Linux, macOS, Windows in CI | | P2-04 |
 | SAF | Android instrumented tests | | A-05 |
 | `EncryptedStorage` over memory and over `SqliteStorage` | yes | yes | L-01 |
@@ -1175,6 +1226,29 @@ The lock, channel and pool names are the core API's, unchanged.
 Answered by the review: export of untracked and large files (path-addressed requests and
 chunked writes); sync crypto in rencfs (block functions); macOS `F_FULLFSYNC` (an
 optional setting); the shared crate (yes, after L-01, published by the owner).
+
+## Changes made by P1-01b
+
+Building the trait and the backends changed the note where it did not work as written,
+or was silent. Each change is applied above.
+
+| # | Was | Now | Why |
+|---|---|---|---|
+| 1 | `create_writer` returns `Box<dyn FileWriter>`; `commit` returns a `'static` future | `Box<dyn FileWriter + 'a>`; `commit<'s>(self: Box<Self>) -> BoxFuture<'s, _> where Self: 's` | A default that "calls `write` on commit" must borrow the storage. A backend's own writer still borrows nothing |
+| 2 | Default `batch` and `create_writer` silent on `modified` | They cannot apply it (`write` takes no time); a backend that keeps file times overrides both, as memory and SQLite do, and the suite requires it | The trait's `write` has no `modified` |
+| 3 | `SqliteStorage` keeps a path-to-id cache, updated by a post-commit hook | No cache: lookups walk `(parent, name)` with prepared statements | Correct without rollback bookkeeping and within budget at this size; P1-16b adds a cache only if a measured budget needs it |
+| 4 | `StateStore::write`/`read`: `E: From<rusqlite::Error>` | `E: From<StorageError>`; `StorageError` and the core `Error` both convert from `rusqlite::Error` | A closed store and a failed commit are not SQLite errors |
+| 5 | Semantics silent on `CreateNew` onto a folder, a folder onto a file, `NotADirectory` in `rename`'s target, and `version` across a rename | `AlreadyExists`, `AlreadyExists` whatever `overwrite`, `NotADirectory`, kept | Two backends must answer alike, and the differential test compares every error kind |
+| 6 | Differential test on `proptest` with shrinking | A seeded SplitMix64 generator in the suite, the same natively and in the browser; replays, no shrinking | `proptest` would make the two runs different code |
+| 7 | `Fixture` has `storage`, `reopen`, `outside` | Adds defaulted `settle` and `cleanup`; `reopen` closes the old handle; the macro takes a future of a fixture | Watch events arrive later on real backends; OPFS directories and temp folders must be removed; the browser fixture opens asynchronously |
+| 8 | `open_browser` does the whole opening sequence | It does steps 2 to 4; the worker takes the Web Lock and runs the channels | The lock and channels belong to the worker protocol (P0-05b); the storage crate needs no Web Locks binding |
+| 9 | No way to close or delete a browser vault | `StateStore::close`, `SqliteVault::close` (pause the pool) and `SqliteVault::delete_browser`; `SqliteVault::open_file` natively | Reopen tests, other tabs taking over, `DeleteVault` |
+| 10 | The browser run needs WebDriver | A Playwright harness drives `wasm-bindgen-test-runner`'s served page | No chromedriver matching the installed Chromium; the harness also runs Firefox and WebKit where Playwright has them |
+| 11 | OPFS mapping | Adds `InvalidStateError`, `SecurityError`, `NotFoundError` and sahpool's own errors | The VFS reports its own kinds |
+
+Not done in P1-01b, and still open: Firefox and WebKit runs (open question 4), the list of
+browsers without sync access handles in private windows (open question 5), the web
+registry in IndexedDB, and the Web Lock and channels of the opening sequence (worker side).
 
 ## Advisor review
 
