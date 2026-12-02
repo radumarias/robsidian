@@ -1,0 +1,133 @@
+---
+source: crates/core/tests/markdown_fixture.rs
+input_file: fixtures/vaults/sample/Reference/Tags Showcase.md
+---
+{
+  "frontmatter": {
+    "span": {"start": 0, "end": 122, "line": 1},
+    "properties": {
+      "tags": ["#reference", "showcase", 2024, "nested/deeply/tagged", "has space"],
+      "tag": "ignored-because-tags-wins"
+    },
+    "error": null
+  },
+  "title": null,
+  "aliases": [],
+  "frontmatter_tags": ["reference", "showcase", "nested/deeply/tagged"],
+  "tags": [
+    {
+      "name": "simple",
+      "span": {"start": 153, "end": 160, "line": 12}
+    },
+    {
+      "name": "nested/tag",
+      "span": {"start": 161, "end": 172, "line": 12}
+    },
+    {
+      "name": "deeply/nested/tag/here",
+      "span": {"start": 173, "end": 196, "line": 12}
+    },
+    {
+      "name": "with-dash",
+      "span": {"start": 197, "end": 207, "line": 12}
+    },
+    {
+      "name": "with_underscore",
+      "span": {"start": 208, "end": 224, "line": 12}
+    },
+    {
+      "name": "start-of-line",
+      "span": {"start": 242, "end": 256, "line": 15}
+    },
+    {
+      "name": "end",
+      "span": {"start": 282, "end": 286, "line": 15}
+    },
+    {
+      "name": "list-tag",
+      "span": {"start": 306, "end": 315, "line": 18}
+    },
+    {
+      "name": "task-tag",
+      "span": {"start": 332, "end": 341, "line": 19}
+    },
+    {
+      "name": "another/task-tag",
+      "span": {"start": 346, "end": 363, "line": 19}
+    },
+    {
+      "name": "table/one",
+      "span": {"start": 417, "end": 427, "line": 25}
+    },
+    {
+      "name": "heading-tag",
+      "span": {"start": 444, "end": 456, "line": 27}
+    },
+    {
+      "name": "tag-only-heading",
+      "span": {"start": 460, "end": 477, "line": 29}
+    },
+    {
+      "name": "Project",
+      "span": {"start": 490, "end": 498, "line": 31}
+    },
+    {
+      "name": "project",
+      "span": {"start": 503, "end": 511, "line": 31}
+    },
+    {
+      "name": "naïve",
+      "span": {"start": 557, "end": 564, "line": 32}
+    },
+    {
+      "name": "日本語",
+      "span": {"start": 565, "end": 575, "line": 32}
+    },
+    {
+      "name": "идея",
+      "span": {"start": 576, "end": 585, "line": 32}
+    },
+    {
+      "name": "🚀",
+      "span": {"start": 586, "end": 591, "line": 32}
+    },
+    {
+      "name": "123abc",
+      "span": {"start": 612, "end": 619, "line": 33}
+    },
+    {
+      "name": "abc123",
+      "span": {"start": 626, "end": 633, "line": 33}
+    },
+    {
+      "name": "1/a",
+      "span": {"start": 650, "end": 654, "line": 33}
+    }
+  ],
+  "links": [],
+  "embeds": [],
+  "property_links": [],
+  "headings": [
+    {
+      "level": 1,
+      "text": "Tags Showcase",
+      "span": {"start": 123, "end": 138, "line": 10}
+    },
+    {
+      "level": 1,
+      "text": "#tag-only-heading",
+      "span": {"start": 458, "end": 477, "line": 29}
+    }
+  ],
+  "block_ids": [],
+  "callouts": [],
+  "tasks": [
+    {
+      "status": " ",
+      "checked": false,
+      "text": "task with #task-tag and #another/task-tag",
+      "depth": 0,
+      "span": {"start": 316, "end": 363, "line": 19}
+    }
+  ]
+}

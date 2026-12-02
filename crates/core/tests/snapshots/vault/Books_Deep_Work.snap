@@ -1,0 +1,88 @@
+---
+source: crates/core/tests/markdown_fixture.rs
+input_file: fixtures/vaults/sample/Books/Deep Work.md
+---
+{
+  "frontmatter": {
+    "span": {"start": 0, "end": 182, "line": 1},
+    "properties": {
+      "title": "Deep Work",
+      "author": "Cal Newport",
+      "year": 2016,
+      "rating": 4.5,
+      "read": true,
+      "finished": "2026-10-12",
+      "tags": ["book", "reading/nonfiction"],
+      "cover": "![[pixel.png]]",
+      "related": "[[Inbox]]"
+    },
+    "error": null
+  },
+  "title": "Deep Work",
+  "aliases": [],
+  "frontmatter_tags": ["book", "reading/nonfiction"],
+  "tags": [
+    {
+      "name": "habit",
+      "span": {"start": 414, "end": 420, "line": 24}
+    }
+  ],
+  "links": [
+    {
+      "kind": "wiki",
+      "target": {"path": "Inbox", "heading": null, "block": null},
+      "alias": null,
+      "span": {"start": 477, "end": 486, "line": 29}
+    }
+  ],
+  "embeds": [],
+  "property_links": [
+    {
+      "key": "cover",
+      "target": {"path": "pixel.png", "heading": null, "block": null},
+      "alias": null
+    },
+    {
+      "key": "related",
+      "target": {"path": "Inbox", "heading": null, "block": null},
+      "alias": null
+    }
+  ],
+  "headings": [
+    {
+      "level": 1,
+      "text": "Deep Work",
+      "span": {"start": 183, "end": 194, "line": 14}
+    },
+    {
+      "level": 2,
+      "text": "Highlights",
+      "span": {"start": 246, "end": 259, "line": 18}
+    },
+    {
+      "level": 2,
+      "text": "Review",
+      "span": {"start": 442, "end": 451, "line": 27}
+    }
+  ],
+  "block_ids": [
+    {
+      "id": "clarity",
+      "span": {"start": 347, "end": 355, "line": 21}
+    },
+    {
+      "id": "hypothesis",
+      "span": {"start": 384, "end": 395, "line": 23}
+    }
+  ],
+  "callouts": [
+    {
+      "kind": "quote",
+      "fold": null,
+      "title": "Newport",
+      "metadata": null,
+      "span": {"start": 261, "end": 355, "line": 20}
+    }
+  ],
+  "tasks": []
+}

@@ -1,0 +1,119 @@
+---
+source: crates/core/tests/markdown_fixture.rs
+input_file: fixtures/vaults/sample/Meetings/2026-11-28 Team Sync.md
+---
+{
+  "frontmatter": {
+    "span": {"start": 0, "end": 158, "line": 1},
+    "properties": {
+      "title": "Team Sync, 28 November",
+      "date": "2026-11-28",
+      "attendees": ["[[Ada Lovelace]]", "[[Grace Hopper]]", "Linus"],
+      "tags": ["meeting", "meeting/weekly"]
+    },
+    "error": null
+  },
+  "title": "Team Sync, 28 November",
+  "aliases": [],
+  "frontmatter_tags": ["meeting", "meeting/weekly"],
+  "tags": [
+    {
+      "name": "v1",
+      "span": {"start": 237, "end": 240, "line": 18}
+    }
+  ],
+  "links": [
+    {
+      "kind": "wiki",
+      "target": {"path": "Ada Lovelace", "heading": null, "block": null},
+      "alias": null,
+      "span": {"start": 360, "end": 376, "line": 27}
+    },
+    {
+      "kind": "wiki",
+      "target": {"path": "Grace Hopper", "heading": null, "block": null},
+      "alias": null,
+      "span": {"start": 424, "end": 440, "line": 28}
+    },
+    {
+      "kind": "wiki",
+      "target": {"path": "Deep Work", "heading": null, "block": null},
+      "alias": null,
+      "span": {"start": 495, "end": 508, "line": 29}
+    },
+    {
+      "kind": "wiki",
+      "target": {"path": "Daily/2026-11-30", "heading": null, "block": null},
+      "alias": null,
+      "span": {"start": 523, "end": 543, "line": 31}
+    }
+  ],
+  "embeds": [],
+  "property_links": [
+    {
+      "key": "attendees",
+      "target": {"path": "Ada Lovelace", "heading": null, "block": null},
+      "alias": null
+    },
+    {
+      "key": "attendees",
+      "target": {"path": "Grace Hopper", "heading": null, "block": null},
+      "alias": null
+    }
+  ],
+  "headings": [
+    {
+      "level": 1,
+      "text": "Team Sync",
+      "span": {"start": 159, "end": 170, "line": 12}
+    },
+    {
+      "level": 2,
+      "text": "Agenda",
+      "span": {"start": 172, "end": 181, "line": 14}
+    },
+    {
+      "level": 2,
+      "text": "Decisions",
+      "span": {"start": 242, "end": 254, "line": 20}
+    },
+    {
+      "level": 2,
+      "text": "Action items",
+      "span": {"start": 337, "end": 352, "line": 25}
+    }
+  ],
+  "block_ids": [],
+  "callouts": [
+    {
+      "kind": "success",
+      "fold": null,
+      "title": "Decided",
+      "metadata": null,
+      "span": {"start": 256, "end": 335, "line": 22}
+    }
+  ],
+  "tasks": [
+    {
+      "status": " ",
+      "checked": false,
+      "text": "[[Ada Lovelace]] drafts the fixture vault 📅 2026-12-01",
+      "depth": 0,
+      "span": {"start": 354, "end": 417, "line": 27}
+    },
+    {
+      "status": "x",
+      "checked": true,
+      "text": "[[Grace Hopper]] reviews the spike ✅ 2026-11-29",
+      "depth": 0,
+      "span": {"start": 418, "end": 473, "line": 28}
+    },
+    {
+      "status": " ",
+      "checked": false,
+      "text": "Everyone reads [[Deep Work]]",
+      "depth": 0,
+      "span": {"start": 474, "end": 508, "line": 29}
+    }
+  ]
+}

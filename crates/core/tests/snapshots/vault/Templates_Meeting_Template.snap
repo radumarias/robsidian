@@ -1,0 +1,56 @@
+---
+source: crates/core/tests/markdown_fixture.rs
+input_file: fixtures/vaults/sample/Templates/Meeting Template.md
+---
+{
+  "frontmatter": {
+    "span": {"start": 0, "end": 75, "line": 1},
+    "properties": {
+      "title": "{{title}}",
+      "date": "{{date}}",
+      "attendees": [],
+      "tags": ["meeting"]
+    },
+    "error": null
+  },
+  "title": "{{title}}",
+  "aliases": [],
+  "frontmatter_tags": ["meeting"],
+  "tags": [],
+  "links": [],
+  "embeds": [],
+  "property_links": [],
+  "headings": [
+    {
+      "level": 1,
+      "text": "{{title}}",
+      "span": {"start": 76, "end": 87, "line": 8}
+    },
+    {
+      "level": 2,
+      "text": "Agenda",
+      "span": {"start": 89, "end": 98, "line": 10}
+    },
+    {
+      "level": 2,
+      "text": "Notes",
+      "span": {"start": 100, "end": 108, "line": 12}
+    },
+    {
+      "level": 2,
+      "text": "Action items",
+      "span": {"start": 110, "end": 125, "line": 14}
+    }
+  ],
+  "block_ids": [],
+  "callouts": [],
+  "tasks": [
+    {
+      "status": " ",
+      "checked": false,
+      "text": "",
+      "depth": 0,
+      "span": {"start": 127, "end": 132, "line": 16}
+    }
+  ]
+}

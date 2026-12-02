@@ -1,0 +1,62 @@
+---
+source: crates/core/tests/markdown_fixture.rs
+input_file: fixtures/vaults/sample/People/Ada Lovelace.md
+---
+{
+  "frontmatter": {
+    "span": {"start": 0, "end": 101, "line": 1},
+    "properties": {
+      "aliases": ["Ada", "Countess of Lovelace"],
+      "tags": ["person"],
+      "born": "1815-12-10",
+      "role": "mathematician"
+    },
+    "error": null
+  },
+  "title": null,
+  "aliases": ["Ada", "Countess of Lovelace"],
+  "frontmatter_tags": ["person"],
+  "tags": [
+    {
+      "name": "birthday",
+      "span": {"start": 270, "end": 279, "line": 15}
+    }
+  ],
+  "links": [
+    {
+      "kind": "wiki",
+      "target": {"path": "Robsidian Roadmap", "heading": null, "block": null},
+      "alias": null,
+      "span": {"start": 152, "end": 173, "line": 11}
+    },
+    {
+      "kind": "wiki",
+      "target": {"path": "Website Redesign", "heading": null, "block": null},
+      "alias": null,
+      "span": {"start": 178, "end": 198, "line": 11}
+    },
+    {
+      "kind": "wiki",
+      "target": {"path": "Ada", "heading": null, "block": null},
+      "alias": null,
+      "span": {"start": 225, "end": 232, "line": 15}
+    }
+  ],
+  "embeds": [],
+  "property_links": [],
+  "headings": [
+    {
+      "level": 1,
+      "text": "Ada Lovelace",
+      "span": {"start": 102, "end": 116, "line": 9}
+    },
+    {
+      "level": 2,
+      "text": "Notes",
+      "span": {"start": 201, "end": 209, "line": 13}
+    }
+  ],
+  "block_ids": [],
+  "callouts": [],
+  "tasks": []
+}

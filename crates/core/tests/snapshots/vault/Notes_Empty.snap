@@ -1,0 +1,18 @@
+---
+source: crates/core/tests/markdown_fixture.rs
+input_file: fixtures/vaults/sample/Notes/Empty.md
+---
+{
+  "frontmatter": null,
+  "title": null,
+  "aliases": [],
+  "frontmatter_tags": [],
+  "tags": [],
+  "links": [],
+  "embeds": [],
+  "property_links": [],
+  "headings": [],
+  "block_ids": [],
+  "callouts": [],
+  "tasks": []
+}

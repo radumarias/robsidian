@@ -1,0 +1,140 @@
+---
+source: crates/core/tests/markdown_fixture.rs
+input_file: fixtures/vaults/sample/Reference/Callouts Showcase.md
+---
+{
+  "frontmatter": {
+    "span": {"start": 0, "end": 35, "line": 1},
+    "properties": {
+      "tags": ["reference", "callouts"]
+    },
+    "error": null
+  },
+  "title": null,
+  "aliases": [],
+  "frontmatter_tags": ["reference", "callouts"],
+  "tags": [
+    {
+      "name": "callout-tag",
+      "span": {"start": 136, "end": 148, "line": 10}
+    }
+  ],
+  "links": [
+    {
+      "kind": "wiki",
+      "target": {"path": "Welcome", "heading": null, "block": null},
+      "alias": "link",
+      "span": {"start": 155, "end": 171, "line": 10}
+    }
+  ],
+  "embeds": [],
+  "property_links": [],
+  "headings": [
+    {
+      "level": 1,
+      "text": "Callouts Showcase",
+      "span": {"start": 36, "end": 55, "line": 4}
+    }
+  ],
+  "block_ids": [
+    {
+      "id": "callout-block",
+      "span": {"start": 652, "end": 666, "line": 38}
+    }
+  ],
+  "callouts": [
+    {
+      "kind": "note",
+      "fold": null,
+      "title": null,
+      "metadata": null,
+      "span": {"start": 57, "end": 92, "line": 6}
+    },
+    {
+      "kind": "info",
+      "fold": null,
+      "title": "Custom title",
+      "metadata": null,
+      "span": {"start": 94, "end": 172, "line": 9}
+    },
+    {
+      "kind": "tip",
+      "fold": "expanded",
+      "title": "Foldable and open",
+      "metadata": null,
+      "span": {"start": 174, "end": 220, "line": 12}
+    },
+    {
+      "kind": "warning",
+      "fold": "collapsed",
+      "title": "Foldable and closed",
+      "metadata": null,
+      "span": {"start": 222, "end": 276, "line": 15}
+    },
+    {
+      "kind": "failure",
+      "fold": null,
+      "title": "Upper case type",
+      "metadata": null,
+      "span": {"start": 278, "end": 333, "line": 18}
+    },
+    {
+      "kind": "custom-type",
+      "fold": null,
+      "title": "A custom type",
+      "metadata": null,
+      "span": {"start": 335, "end": 390, "line": 21}
+    },
+    {
+      "kind": "note",
+      "fold": null,
+      "title": "Metadata",
+      "metadata": "wide",
+      "span": {"start": 392, "end": 454, "line": 24}
+    },
+    {
+      "kind": "question",
+      "fold": null,
+      "title": "Nested",
+      "metadata": null,
+      "span": {"start": 456, "end": 537, "line": 27}
+    },
+    {
+      "kind": "example",
+      "fold": null,
+      "title": "Inner callout",
+      "metadata": null,
+      "span": {"start": 495, "end": 537, "line": 30}
+    },
+    {
+      "kind": "todo",
+      "fold": null,
+      "title": "Tasks inside",
+      "metadata": null,
+      "span": {"start": 539, "end": 622, "line": 33}
+    },
+    {
+      "kind": "bug",
+      "fold": null,
+      "title": null,
+      "metadata": null,
+      "span": {"start": 624, "end": 666, "line": 37}
+    }
+  ],
+  "tasks": [
+    {
+      "status": " ",
+      "checked": false,
+      "text": "a task in a callout",
+      "depth": 0,
+      "span": {"start": 564, "end": 589, "line": 34}
+    },
+    {
+      "status": "x",
+      "checked": true,
+      "text": "a done task in a callout",
+      "depth": 0,
+      "span": {"start": 592, "end": 622, "line": 35}
+    }
+  ]
+}

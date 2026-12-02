@@ -1,0 +1,40 @@
+---
+source: crates/core/tests/markdown_fixture.rs
+input_file: fixtures/vaults/sample/Reference/Broken Frontmatter.md
+---
+{
+  "frontmatter": {
+    "span": {"start": 0, "end": 57, "line": 1},
+    "properties": {},
+    "error": "did not find expected ',' or ']' at line 3 column 7, while parsing a flow sequence at line 2 column 7"
+  },
+  "title": null,
+  "aliases": [],
+  "frontmatter_tags": [],
+  "tags": [
+    {
+      "name": "body-tag",
+      "span": {"start": 147, "end": 156, "line": 8}
+    }
+  ],
+  "links": [
+    {
+      "kind": "wiki",
+      "target": {"path": "Welcome", "heading": null, "block": null},
+      "alias": null,
+      "span": {"start": 161, "end": 172, "line": 9}
+    }
+  ],
+  "embeds": [],
+  "property_links": [],
+  "headings": [
+    {
+      "level": 1,
+      "text": "Broken Frontmatter",
+      "span": {"start": 58, "end": 78, "line": 6}
+    }
+  ],
+  "block_ids": [],
+  "callouts": [],
+  "tasks": []
+}

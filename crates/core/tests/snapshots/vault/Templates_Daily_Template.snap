@@ -1,0 +1,62 @@
+---
+source: crates/core/tests/markdown_fixture.rs
+input_file: fixtures/vaults/sample/Templates/Daily Template.md
+---
+{
+  "frontmatter": {
+    "span": {"start": 0, "end": 49, "line": 1},
+    "properties": {
+      "date": "{{date:YYYY-MM-DD}}",
+      "tags": ["daily"]
+    },
+    "error": null
+  },
+  "title": null,
+  "aliases": [],
+  "frontmatter_tags": ["daily"],
+  "tags": [],
+  "links": [
+    {
+      "kind": "wiki",
+      "target": {"path": "{{yesterday}}", "heading": null, "block": null},
+      "alias": null,
+      "span": {"start": 101, "end": 118, "line": 13}
+    },
+    {
+      "kind": "wiki",
+      "target": {"path": "{{tomorrow}}", "heading": null, "block": null},
+      "alias": null,
+      "span": {"start": 121, "end": 137, "line": 13}
+    }
+  ],
+  "embeds": [],
+  "property_links": [],
+  "headings": [
+    {
+      "level": 1,
+      "text": "{{date:YYYY-MM-DD}}",
+      "span": {"start": 50, "end": 71, "line": 5}
+    },
+    {
+      "level": 2,
+      "text": "Plan",
+      "span": {"start": 73, "end": 80, "line": 7}
+    },
+    {
+      "level": 2,
+      "text": "Log",
+      "span": {"start": 90, "end": 96, "line": 11}
+    }
+  ],
+  "block_ids": [],
+  "callouts": [],
+  "tasks": [
+    {
+      "status": " ",
+      "checked": false,
+      "text": "",
+      "depth": 0,
+      "span": {"start": 82, "end": 87, "line": 9}
+    }
+  ]
+}

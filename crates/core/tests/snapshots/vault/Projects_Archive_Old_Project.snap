@@ -1,0 +1,58 @@
+---
+source: crates/core/tests/markdown_fixture.rs
+input_file: fixtures/vaults/sample/Projects/Archive/Old Project.md
+---
+{
+  "frontmatter": {
+    "span": {"start": 0, "end": 54, "line": 1},
+    "properties": {
+      "status": "archived",
+      "tags": ["project", "archive"]
+    },
+    "error": null
+  },
+  "title": null,
+  "aliases": [],
+  "frontmatter_tags": ["project", "archive"],
+  "tags": [
+    {
+      "name": "retrospective",
+      "span": {"start": 219, "end": 233, "line": 14}
+    }
+  ],
+  "links": [
+    {
+      "kind": "wiki",
+      "target": {"path": "Robsidian Roadmap", "heading": null, "block": null},
+      "alias": null,
+      "span": {"start": 88, "end": 109, "line": 9}
+    }
+  ],
+  "embeds": [],
+  "property_links": [],
+  "headings": [
+    {
+      "level": 1,
+      "text": "Old Project",
+      "span": {"start": 55, "end": 68, "line": 7}
+    }
+  ],
+  "block_ids": [],
+  "callouts": [],
+  "tasks": [
+    {
+      "status": "x",
+      "checked": true,
+      "text": "Ship the prototype ✅ 2026-06-30",
+      "depth": 0,
+      "span": {"start": 133, "end": 172, "line": 11}
+    },
+    {
+      "status": "-",
+      "checked": true,
+      "text": "Port to mobile ❌ 2026-08-01",
+      "depth": 0,
+      "span": {"start": 173, "end": 208, "line": 12}
+    }
+  ]
+}

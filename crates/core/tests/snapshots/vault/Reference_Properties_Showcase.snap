@@ -1,0 +1,81 @@
+---
+source: crates/core/tests/markdown_fixture.rs
+input_file: fixtures/vaults/sample/Reference/Properties Showcase.md
+---
+{
+  "frontmatter": {
+    "span": {"start": 0, "end": 683, "line": 1},
+    "properties": {
+      "title": "Properties Showcase",
+      "text": "Plain text value",
+      "quoted": "Quoted: with a colon",
+      "multiline": "First line\nSecond line\n",
+      "folded": "Folded text on two lines\n",
+      "number": 42,
+      "negative": -7,
+      "decimal": 3.14,
+      "big": 1.8446744073709552e+19,
+      "bool_true": true,
+      "bool_false": false,
+      "empty": null,
+      "tilde": null,
+      "date": "2026-12-01",
+      "datetime": "2026-12-01T09:30:00",
+      "list": ["one", 2, true],
+      "inline_list": ["a", "b", "c"],
+      "aliases": "Showcase, Props",
+      "tags": "showcase, properties props",
+      "nested": {
+        "level1": {
+          "level2": "deep",
+          "items": ["x", "y"]
+        }
+      },
+      "link": "[[Welcome]]",
+      "links": ["[[Inbox]]", "[[Books/Deep Work#Highlights|highlights]]"],
+      "mixed": "text with [[Ada Lovelace]] inside",
+      "yes_string": "yes",
+      "unicode": "日本語 ☕",
+      "123": "numeric key"
+    },
+    "error": null
+  },
+  "title": "Properties Showcase",
+  "aliases": ["Showcase", "Props"],
+  "frontmatter_tags": ["showcase", "properties", "props"],
+  "tags": [],
+  "links": [],
+  "embeds": [],
+  "property_links": [
+    {
+      "key": "link",
+      "target": {"path": "Welcome", "heading": null, "block": null},
+      "alias": null
+    },
+    {
+      "key": "links",
+      "target": {"path": "Inbox", "heading": null, "block": null},
+      "alias": null
+    },
+    {
+      "key": "links",
+      "target": {"path": "Books/Deep Work", "heading": "Highlights", "block": null},
+      "alias": "highlights"
+    },
+    {
+      "key": "mixed",
+      "target": {"path": "Ada Lovelace", "heading": null, "block": null},
+      "alias": null
+    }
+  ],
+  "headings": [
+    {
+      "level": 1,
+      "text": "Properties Showcase",
+      "span": {"start": 684, "end": 705, "line": 41}
+    }
+  ],
+  "block_ids": [],
+  "callouts": [],
+  "tasks": []
+}

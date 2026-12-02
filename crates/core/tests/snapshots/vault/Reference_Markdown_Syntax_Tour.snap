@@ -1,0 +1,128 @@
+---
+source: crates/core/tests/markdown_fixture.rs
+input_file: fixtures/vaults/sample/Reference/Markdown Syntax Tour.md
+---
+{
+  "frontmatter": {
+    "span": {"start": 0, "end": 63, "line": 1},
+    "properties": {
+      "title": "Markdown Syntax Tour",
+      "tags": ["reference", "markdown"]
+    },
+    "error": null
+  },
+  "title": "Markdown Syntax Tour",
+  "aliases": [],
+  "frontmatter_tags": ["reference", "markdown"],
+  "tags": [
+    {
+      "name": "table-tag",
+      "span": {"start": 782, "end": 792, "line": 45}
+    },
+    {
+      "name": "span-tag",
+      "span": {"start": 1192, "end": 1201, "line": 72}
+    },
+    {
+      "name": "after-html",
+      "span": {"start": 1221, "end": 1232, "line": 72}
+    },
+    {
+      "name": "footnote-tag",
+      "span": {"start": 1307, "end": 1320, "line": 74}
+    }
+  ],
+  "links": [
+    {
+      "kind": "wiki",
+      "target": {"path": "Welcome", "heading": null, "block": null},
+      "alias": "a link",
+      "span": {"start": 205, "end": 223, "line": 11}
+    },
+    {
+      "kind": "wiki",
+      "target": {"path": "Inbox", "heading": null, "block": null},
+      "alias": null,
+      "span": {"start": 596, "end": 605, "line": 32}
+    },
+    {
+      "kind": "wiki",
+      "target": {"path": "Welcome", "heading": null, "block": null},
+      "alias": null,
+      "span": {"start": 768, "end": 779, "line": 45}
+    },
+    {
+      "kind": "wiki",
+      "target": {"path": "Links Showcase", "heading": null, "block": null},
+      "alias": null,
+      "span": {"start": 1282, "end": 1300, "line": 74}
+    }
+  ],
+  "embeds": [],
+  "property_links": [],
+  "headings": [
+    {
+      "level": 1,
+      "text": "Markdown Syntax Tour",
+      "span": {"start": 64, "end": 86, "line": 5}
+    },
+    {
+      "level": 2,
+      "text": "Headings",
+      "span": {"start": 160, "end": 171, "line": 9}
+    },
+    {
+      "level": 3,
+      "text": "Third level with code and a link",
+      "span": {"start": 173, "end": 223, "line": 11}
+    },
+    {
+      "level": 4,
+      "text": "Fourth level with emphasis and strong text",
+      "span": {"start": 225, "end": 278, "line": 13}
+    },
+    {
+      "level": 1,
+      "text": "Setext heading",
+      "span": {"start": 280, "end": 309, "line": 15}
+    },
+    {
+      "level": 2,
+      "text": "Another setext",
+      "span": {"start": 311, "end": 340, "line": 18}
+    },
+    {
+      "level": 2,
+      "text": "Inline formatting",
+      "span": {"start": 342, "end": 362, "line": 21}
+    },
+    {
+      "level": 2,
+      "text": "Lists",
+      "span": {"start": 510, "end": 518, "line": 27}
+    },
+    {
+      "level": 2,
+      "text": "Tables",
+      "span": {"start": 677, "end": 686, "line": 40}
+    },
+    {
+      "level": 2,
+      "text": "Block elements",
+      "span": {"start": 805, "end": 822, "line": 47}
+    },
+    {
+      "level": 2,
+      "text": "Math",
+      "span": {"start": 981, "end": 988, "line": 60}
+    },
+    {
+      "level": 2,
+      "text": "HTML",
+      "span": {"start": 1098, "end": 1105, "line": 68}
+    }
+  ],
+  "block_ids": [],
+  "callouts": [],
+  "tasks": []
+}

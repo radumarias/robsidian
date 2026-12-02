@@ -1,0 +1,164 @@
+---
+source: crates/core/tests/markdown_fixture.rs
+input_file: fixtures/vaults/sample/Reference/Code and Edge Cases.md
+---
+{
+  "frontmatter": {
+    "span": {"start": 0, "end": 37, "line": 1},
+    "properties": {
+      "tags": ["reference", "edge-cases"]
+    },
+    "error": null
+  },
+  "title": null,
+  "aliases": [],
+  "frontmatter_tags": ["reference", "edge-cases"],
+  "tags": [
+    {
+      "name": "real-tag",
+      "span": {"start": 208, "end": 217, "line": 10}
+    },
+    {
+      "name": "y1984",
+      "span": {"start": 452, "end": 458, "line": 26}
+    },
+    {
+      "name": "1984y",
+      "span": {"start": 460, "end": 466, "line": 26}
+    },
+    {
+      "name": "v2",
+      "span": {"start": 471, "end": 474, "line": 26}
+    },
+    {
+      "name": "paren",
+      "span": {"start": 581, "end": 587, "line": 28}
+    },
+    {
+      "name": "comma",
+      "span": {"start": 590, "end": 596, "line": 28}
+    },
+    {
+      "name": "period",
+      "span": {"start": 598, "end": 605, "line": 28}
+    },
+    {
+      "name": "trailing",
+      "span": {"start": 611, "end": 620, "line": 28}
+    },
+    {
+      "name": "snake_case",
+      "span": {"start": 649, "end": 660, "line": 29}
+    },
+    {
+      "name": "kebab-case",
+      "span": {"start": 661, "end": 672, "line": 29}
+    },
+    {
+      "name": "CamelCase",
+      "span": {"start": 673, "end": 683, "line": 29}
+    },
+    {
+      "name": "a/b/c/d",
+      "span": {"start": 684, "end": 692, "line": 29}
+    },
+    {
+      "name": "visible-tag",
+      "span": {"start": 900, "end": 912, "line": 38}
+    }
+  ],
+  "links": [],
+  "embeds": [],
+  "property_links": [],
+  "headings": [
+    {
+      "level": 1,
+      "text": "Code and Edge Cases",
+      "span": {"start": 38, "end": 59, "line": 4}
+    },
+    {
+      "level": 2,
+      "text": "Inline code",
+      "span": {"start": 118, "end": 132, "line": 8}
+    },
+    {
+      "level": 2,
+      "text": "Fenced blocks",
+      "span": {"start": 227, "end": 243, "line": 12}
+    },
+    {
+      "level": 2,
+      "text": "Tag rules",
+      "span": {"start": 387, "end": 399, "line": 24}
+    },
+    {
+      "level": 2,
+      "text": "Escapes and odd links",
+      "span": {"start": 695, "end": 719, "line": 31}
+    },
+    {
+      "level": 2,
+      "text": "Comments",
+      "span": {"start": 822, "end": 833, "line": 36}
+    },
+    {
+      "level": 2,
+      "text": "Tasks that are not tasks",
+      "span": {"start": 990, "end": 1017, "line": 45}
+    },
+    {
+      "level": 2,
+      "text": "Real tasks, odd shapes",
+      "span": {"start": 1111, "end": 1136, "line": 52}
+    },
+    {
+      "level": 2,
+      "text": "HTML comment",
+      "span": {"start": 1263, "end": 1278, "line": 60}
+    }
+  ],
+  "block_ids": [
+    {
+      "id": "last-line",
+      "span": {"start": 1339, "end": 1349, "line": 64}
+    }
+  ],
+  "callouts": [],
+  "tasks": [
+    {
+      "status": " ",
+      "checked": false,
+      "text": "star marker",
+      "depth": 0,
+      "span": {"start": 1138, "end": 1155, "line": 54}
+    },
+    {
+      "status": "x",
+      "checked": true,
+      "text": "plus marker",
+      "depth": 0,
+      "span": {"start": 1156, "end": 1173, "line": 55}
+    },
+    {
+      "status": " ",
+      "checked": false,
+      "text": "paren numbered",
+      "depth": 0,
+      "span": {"start": 1174, "end": 1195, "line": 56}
+    },
+    {
+      "status": "!",
+      "checked": true,
+      "text": "important, nested under it",
+      "depth": 1,
+      "span": {"start": 1199, "end": 1231, "line": 57}
+    },
+    {
+      "status": " ",
+      "checked": false,
+      "text": "a task inside a quote",
+      "depth": 0,
+      "span": {"start": 1234, "end": 1261, "line": 58}
+    }
+  ]
+}

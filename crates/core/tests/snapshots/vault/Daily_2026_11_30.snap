@@ -1,0 +1,86 @@
+---
+source: crates/core/tests/markdown_fixture.rs
+input_file: fixtures/vaults/sample/Daily/2026-11-30.md
+---
+{
+  "frontmatter": {
+    "span": {"start": 0, "end": 38, "line": 1},
+    "properties": {
+      "date": "2026-11-30",
+      "tags": ["daily"]
+    },
+    "error": null
+  },
+  "title": null,
+  "aliases": [],
+  "frontmatter_tags": ["daily"],
+  "tags": [
+    {
+      "name": "idea/parser",
+      "span": {"start": 206, "end": 218, "line": 14}
+    }
+  ],
+  "links": [
+    {
+      "kind": "wiki",
+      "target": {"path": "Grace Hopper", "heading": null, "block": null},
+      "alias": null,
+      "span": {"start": 122, "end": 138, "line": 10}
+    },
+    {
+      "kind": "wiki",
+      "target": {"path": "2026-11-28 Team Sync", "heading": null, "block": null},
+      "alias": null,
+      "span": {"start": 167, "end": 191, "line": 14}
+    },
+    {
+      "kind": "wiki",
+      "target": {"path": "2026-11-29", "heading": null, "block": null},
+      "alias": null,
+      "span": {"start": 229, "end": 243, "line": 16}
+    },
+    {
+      "kind": "wiki",
+      "target": {"path": "2026-12-01", "heading": null, "block": null},
+      "alias": null,
+      "span": {"start": 246, "end": 260, "line": 16}
+    }
+  ],
+  "embeds": [],
+  "property_links": [],
+  "headings": [
+    {
+      "level": 1,
+      "text": "2026-11-30",
+      "span": {"start": 39, "end": 51, "line": 5}
+    },
+    {
+      "level": 2,
+      "text": "Plan",
+      "span": {"start": 53, "end": 60, "line": 7}
+    },
+    {
+      "level": 2,
+      "text": "Log",
+      "span": {"start": 140, "end": 146, "line": 12}
+    }
+  ],
+  "block_ids": [],
+  "callouts": [],
+  "tasks": [
+    {
+      "status": "x",
+      "checked": true,
+      "text": "Review the parser spike ✅ 2026-11-30",
+      "depth": 0,
+      "span": {"start": 62, "end": 106, "line": 9}
+    },
+    {
+      "status": " ",
+      "checked": false,
+      "text": "Reply to [[Grace Hopper]]",
+      "depth": 0,
+      "span": {"start": 107, "end": 138, "line": 10}
+    }
+  ]
+}

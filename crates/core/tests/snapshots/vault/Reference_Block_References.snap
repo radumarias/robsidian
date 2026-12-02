@@ -1,0 +1,88 @@
+---
+source: crates/core/tests/markdown_fixture.rs
+input_file: fixtures/vaults/sample/Reference/Block References.md
+---
+{
+  "frontmatter": {
+    "span": {"start": 0, "end": 25, "line": 1},
+    "properties": {
+      "tags": ["reference"]
+    },
+    "error": null
+  },
+  "title": null,
+  "aliases": [],
+  "frontmatter_tags": ["reference"],
+  "tags": [],
+  "links": [
+    {
+      "kind": "wiki",
+      "target": {"path": "", "heading": null, "block": "para-1"},
+      "alias": null,
+      "span": {"start": 524, "end": 536, "line": 32}
+    },
+    {
+      "kind": "wiki",
+      "target": {"path": "Links Showcase", "heading": null, "block": "local-block"},
+      "alias": null,
+      "span": {"start": 538, "end": 569, "line": 32}
+    }
+  ],
+  "embeds": [
+    {
+      "kind": "wiki",
+      "target": {"path": "Block References", "heading": null, "block": "quote-1"},
+      "alias": null,
+      "span": {"start": 574, "end": 604, "line": 32}
+    }
+  ],
+  "property_links": [],
+  "headings": [
+    {
+      "level": 1,
+      "text": "Block References",
+      "span": {"start": 26, "end": 44, "line": 4}
+    },
+    {
+      "level": 2,
+      "text": "Heading with an id",
+      "span": {"start": 192, "end": 224, "line": 14}
+    }
+  ],
+  "block_ids": [
+    {
+      "id": "para-1",
+      "span": {"start": 70, "end": 77, "line": 6}
+    },
+    {
+      "id": "quote-1",
+      "span": {"start": 109, "end": 117, "line": 8}
+    },
+    {
+      "id": "item-1",
+      "span": {"start": 144, "end": 151, "line": 10}
+    },
+    {
+      "id": "item-2",
+      "span": {"start": 183, "end": 190, "line": 12}
+    },
+    {
+      "id": "heading-1",
+      "span": {"start": 214, "end": 224, "line": 14}
+    },
+    {
+      "id": "below-1",
+      "span": {"start": 289, "end": 297, "line": 18}
+    },
+    {
+      "id": "table-1",
+      "span": {"start": 330, "end": 338, "line": 24}
+    },
+    {
+      "id": "Mixed-Case-42",
+      "span": {"start": 378, "end": 392, "line": 26}
+    }
+  ],
+  "callouts": [],
+  "tasks": []
+}

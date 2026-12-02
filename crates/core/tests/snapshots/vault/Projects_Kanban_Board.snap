@@ -1,0 +1,97 @@
+---
+source: crates/core/tests/markdown_fixture.rs
+input_file: fixtures/vaults/sample/Projects/Kanban Board.md
+---
+{
+  "frontmatter": {
+    "span": {"start": 0, "end": 30, "line": 1},
+    "properties": {"kanban-plugin": "board"},
+    "error": null
+  },
+  "title": null,
+  "aliases": [],
+  "frontmatter_tags": [],
+  "tags": [
+    {
+      "name": "idea",
+      "span": {"start": 100, "end": 105, "line": 10}
+    },
+    {
+      "name": "project/robsidian/p0",
+      "span": {"start": 197, "end": 218, "line": 15}
+    }
+  ],
+  "links": [
+    {
+      "kind": "wiki",
+      "target": {"path": "Robsidian Roadmap", "heading": null, "block": null},
+      "alias": null,
+      "span": {"start": 141, "end": 162, "line": 14}
+    }
+  ],
+  "embeds": [],
+  "property_links": [],
+  "headings": [
+    {
+      "level": 2,
+      "text": "Backlog",
+      "span": {"start": 32, "end": 42, "line": 7}
+    },
+    {
+      "level": 2,
+      "text": "Doing",
+      "span": {"start": 107, "end": 115, "line": 12}
+    },
+    {
+      "level": 2,
+      "text": "Done",
+      "span": {"start": 220, "end": 227, "line": 17}
+    }
+  ],
+  "block_ids": [],
+  "callouts": [],
+  "tasks": [
+    {
+      "status": " ",
+      "checked": false,
+      "text": "Import a vault from a zip",
+      "depth": 0,
+      "span": {"start": 44, "end": 75, "line": 9}
+    },
+    {
+      "status": " ",
+      "checked": false,
+      "text": "Plugin API sketch #idea",
+      "depth": 0,
+      "span": {"start": 76, "end": 105, "line": 10}
+    },
+    {
+      "status": " ",
+      "checked": false,
+      "text": "Markdown baseline [[Robsidian Roadmap]] @{2026-12-02}",
+      "depth": 0,
+      "span": {"start": 117, "end": 176, "line": 14}
+    },
+    {
+      "status": " ",
+      "checked": false,
+      "text": "Fixture vault #project/robsidian/p0",
+      "depth": 0,
+      "span": {"start": 177, "end": 218, "line": 15}
+    },
+    {
+      "status": "x",
+      "checked": true,
+      "text": "Scaffold the workspace",
+      "depth": 0,
+      "span": {"start": 242, "end": 270, "line": 20}
+    },
+    {
+      "status": "x",
+      "checked": true,
+      "text": "Choose the licence",
+      "depth": 0,
+      "span": {"start": 271, "end": 295, "line": 21}
+    }
+  ]
+}
