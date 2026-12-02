@@ -13,7 +13,7 @@ input_file: fixtures/vaults/sample/People/Grace Hopper.md
   },
   "title": null,
   "aliases": ["Grace", "Amazing Grace"],
-  "frontmatter_tags": ["person", "compilers"],
+  "frontmatterTags": ["person", "compilers"],
   "tags": [
     {
       "name": "follow-up",
@@ -29,7 +29,7 @@ input_file: fixtures/vaults/sample/People/Grace Hopper.md
     }
   ],
   "embeds": [],
-  "property_links": [],
+  "propertyLinks": [],
   "headings": [
     {
       "level": 1,
@@ -37,7 +37,7 @@ input_file: fixtures/vaults/sample/People/Grace Hopper.md
       "span": {"start": 68, "end": 82, "line": 5}
     }
   ],
-  "block_ids": [],
+  "blockIds": [],
   "callouts": [],
   "tasks": [
     {

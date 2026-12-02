@@ -1,7 +1,11 @@
-//! `wasm-bindgen` bindings of `robsidian-core` for the web. Placeholder until the API
-//! is designed in later plan rows.
+//! `wasm-bindgen` bindings of `robsidian-core` for the web.
+//!
+//! [`codec`] converts protocol messages to and from `JsValue` with the serializer settings
+//! of `docs/design/core-api.md`. P0-05b adds `CoreWorker` on top of it.
 
 use wasm_bindgen::prelude::wasm_bindgen;
+
+pub mod codec;
 
 /// Placeholder that returns the core crate name to JavaScript.
 #[must_use]

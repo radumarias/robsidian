@@ -13,7 +13,7 @@ input_file: fixtures/vaults/sample/Notes/Заметки.md
   },
   "title": null,
   "aliases": ["Заметки"],
-  "frontmatter_tags": ["заметки", "идеи/проект"],
+  "frontmatterTags": ["заметки", "идеи/проект"],
   "tags": [
     {
       "name": "идея",
@@ -33,7 +33,7 @@ input_file: fixtures/vaults/sample/Notes/Заметки.md
     }
   ],
   "embeds": [],
-  "property_links": [],
+  "propertyLinks": [],
   "headings": [
     {
       "level": 1,
@@ -41,7 +41,7 @@ input_file: fixtures/vaults/sample/Notes/Заметки.md
       "span": {"start": 87, "end": 103, "line": 8}
     }
   ],
-  "block_ids": [],
+  "blockIds": [],
   "callouts": [
     {
       "kind": "важно",

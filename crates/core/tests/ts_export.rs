@@ -1,23 +1,100 @@
-//! Exports the boundary types to TypeScript and checks the set against
-//! `docs/design/core-api-types.txt`. Run with `cargo test -p robsidian-core --features ts`.
+//! Exports the boundary types to TypeScript, checks the set against
+//! `docs/design/core-api-types.txt`, and keeps `apps/web/src/core/protocol.gen.ts` current.
+//! Run with `cargo test -p robsidian-core --features ts`.
 //!
-//! P0-05a chooses where in the web app the files go; until then they are written to a
-//! scratch directory under `target/`.
+//! The generated file fails this test when it is stale. Regenerate it with
+//! `ROBSIDIAN_UPDATE_TS=1 cargo test -p robsidian-core --features ts --test ts_export`.
 
 #![cfg(feature = "ts")]
 
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
 
 use robsidian_core::api::{
-    ClientId, CoreError, DeleteMode, DirListing, DocEvent, DocSnapshot, Epoch, ErrorCode,
-    ErrorKind, Event, FileEntry, FileId, FileKind, LineageId, Origin, RenameOptions, RequestId,
-    SessionId, StorageCaps, StorageSpec, SubscriptionId, Timestamp, VaultId, VaultInfo,
-    VaultOptions, VaultPath, VaultState,
+    BlockId, Callout, ClientId, ClientMessage, ControlMessage, CoreError, DeleteMode, DirListing,
+    DocEvent, DocSnapshot, EntryKind, Epoch, ErrorCode, ErrorKind, Event, FileEntry, FileId,
+    FileKind, FileList, Fold, Frontmatter, Heading, LineageId, Link, LinkKind, LinkTarget,
+    ListedFile, NoteMetadata, Origin, Outcome, PROTOCOL_VERSION, PropertyLink, PropertyValue,
+    RenameOptions, Reply, Request, RequestId, Role, ServerMessage, SessionId, Span, StorageCaps,
+    StorageSpec, SubscriptionId, TabMessage, Tag, Task, Timestamp, UploadId, VaultId, VaultInfo,
+    VaultOptions, VaultPath, VaultState, VaultSummary,
 };
 use ts_rs::{Config, TS};
 
 const LIST: &str = include_str!("../../../docs/design/core-api-types.txt");
+const GENERATED: &str = "apps/web/src/core/protocol.gen.ts";
+const UPDATE_VAR: &str = "ROBSIDIAN_UPDATE_TS";
+
+/// Every exported type, once: `export_all` writes it with its dependencies, and the
+/// generated file holds its declaration. Grouped as in the type list.
+macro_rules! for_each_type {
+    ($callback:ident) => {
+        $callback!(
+            // Identifiers and scalars
+            ClientId,
+            Epoch,
+            FileId,
+            LineageId,
+            RequestId,
+            SessionId,
+            SubscriptionId,
+            Timestamp,
+            UploadId,
+            VaultId,
+            VaultPath,
+            // Vault and files
+            DeleteMode,
+            DirListing,
+            EntryKind,
+            FileEntry,
+            FileKind,
+            FileList,
+            ListedFile,
+            RenameOptions,
+            StorageCaps,
+            StorageSpec,
+            VaultInfo,
+            VaultOptions,
+            VaultState,
+            VaultSummary,
+            // Markdown metadata
+            BlockId,
+            Callout,
+            Fold,
+            Frontmatter,
+            Heading,
+            Link,
+            LinkKind,
+            LinkTarget,
+            NoteMetadata,
+            PropertyLink,
+            PropertyValue,
+            Span,
+            Tag,
+            Task,
+            // Documents
+            DocEvent,
+            DocSnapshot,
+            Origin,
+            // Events
+            Event,
+            // Errors
+            CoreError,
+            ErrorCode,
+            ErrorKind,
+            // Protocol
+            ClientMessage,
+            ControlMessage,
+            Outcome,
+            Reply,
+            Request,
+            Role,
+            ServerMessage,
+            TabMessage,
+        )
+    };
+}
 
 fn listed() -> BTreeSet<String> {
     LIST.lines()
@@ -33,35 +110,20 @@ fn export_roots(cfg: &Config) {
             $(<$t as TS>::export_all(cfg).expect(stringify!($t));)*
         };
     }
-    export!(
-        ClientId,
-        Epoch,
-        FileId,
-        LineageId,
-        RequestId,
-        SessionId,
-        SubscriptionId,
-        Timestamp,
-        VaultId,
-        VaultPath,
-        DeleteMode,
-        DirListing,
-        FileEntry,
-        FileKind,
-        RenameOptions,
-        StorageCaps,
-        StorageSpec,
-        VaultInfo,
-        VaultOptions,
-        VaultState,
-        DocEvent,
-        DocSnapshot,
-        Origin,
-        Event,
-        CoreError,
-        ErrorCode,
-        ErrorKind,
-    );
+    for_each_type!(export);
+}
+
+/// `(name, docs and declaration)` of every type, in `for_each_type!` order.
+fn declarations(cfg: &Config) -> Vec<(String, String)> {
+    macro_rules! declare {
+        ($($t:ty),* $(,)?) => {
+            vec![$((
+                <$t as TS>::ident(cfg),
+                format!("{}export {}", <$t as TS>::docs().unwrap_or_default(), <$t as TS>::decl(cfg)),
+            )),*]
+        };
+    }
+    for_each_type!(declare)
 }
 
 fn exported(dir: &Path) -> BTreeSet<String> {
@@ -73,6 +135,75 @@ fn exported(dir: &Path) -> BTreeSet<String> {
         .collect()
 }
 
+/// The `type` tags a declaration's union lists, in order.
+fn tags(decl: &str) -> Vec<String> {
+    decl.split(r#""type": ""#)
+        .skip(1)
+        .map(|rest| rest.split('"').next().unwrap_or_default().to_owned())
+        .collect()
+}
+
+fn generated_file(cfg: &Config) -> String {
+    let mut out = String::new();
+    out.push_str(
+        "// Generated by crates/core/tests/ts_export.rs from the types in robsidian_core::api.\n\
+         // Do not edit. Regenerate with\n\
+         //   ROBSIDIAN_UPDATE_TS=1 cargo test -p robsidian-core --features ts --test ts_export\n\
+         // The protocol is specified in docs/design/worker-protocol.md.\n\n",
+    );
+    let _ = writeln!(
+        out,
+        "/** The worker protocol's version: see `PROTOCOL_VERSION` in the core. */\n\
+         export const PROTOCOL_VERSION = {PROTOCOL_VERSION};\n"
+    );
+    for (_, decl) in declarations(cfg) {
+        out.push_str(&decl);
+        out.push_str("\n\n");
+    }
+
+    out.push_str(
+        "/** Where a request is answered and what happens to it when the leader changes. */\n\
+         export type RequestClass = \"local\" | \"read\" | \"write\" | \"session\";\n\n\
+         /** One row of the request catalogue (`Request::CATALOGUE` in the core). */\n\
+         export type RequestSpec = {\n  \
+           /** The `type` of the reply a successful request gets. */\n  \
+           reply: Reply[\"type\"];\n  \
+           class: RequestClass;\n  \
+           /** On boundary B, the editor-host subset. */\n  \
+           editorHost: boolean;\n\
+         };\n\n\
+         /** Every request type: its reply, its class and whether it is on boundary B. */\n\
+         export const REQUESTS = {\n",
+    );
+    for spec in Request::CATALOGUE {
+        let _ = writeln!(
+            out,
+            "  {}: {{ reply: \"{}\", class: \"{}\", editorHost: {} }},",
+            spec.type_name,
+            spec.reply_type,
+            spec.class.as_str(),
+            spec.editor_host,
+        );
+    }
+    out.push_str(
+        "} as const satisfies Record<Request[\"type\"], RequestSpec>;\n\n\
+         /** The reply a successful request of type `T` gets. */\n\
+         export type ReplyFor<T extends Request[\"type\"]> = Extract<\n  \
+           Reply,\n  \
+           { type: (typeof REQUESTS)[T][\"reply\"] }\n\
+         >;\n",
+    );
+    out
+}
+
+fn repo_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(2)
+        .expect("crates/core is two levels below the root")
+        .to_path_buf()
+}
+
 #[test]
 fn exported_types_match_the_list() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("robsidian-core-ts");
@@ -82,12 +213,56 @@ fn exported_types_match_the_list() {
 
     let exported = exported(&dir);
     let listed = listed();
+    let declared: BTreeSet<_> = declarations(&cfg).into_iter().map(|(n, _)| n).collect();
     let missing: Vec<_> = listed.difference(&exported).collect();
     let unlisted: Vec<_> = exported.difference(&listed).collect();
     assert!(
         missing.is_empty() && unlisted.is_empty(),
         "exported TypeScript differs from docs/design/core-api-types.txt\n\
          listed but not exported: {missing:?}\nexported but not listed: {unlisted:?}"
+    );
+    assert_eq!(
+        declared, listed,
+        "for_each_type! in this test must name every listed type"
+    );
+}
+
+#[test]
+fn generated_typescript_is_current() {
+    let cfg = Config::new();
+    let want = generated_file(&cfg);
+    let path = repo_root().join(GENERATED);
+    if std::env::var_os(UPDATE_VAR).is_some() {
+        std::fs::create_dir_all(path.parent().unwrap()).expect("create dir");
+        std::fs::write(&path, &want).expect("write generated file");
+        return;
+    }
+    let have = std::fs::read_to_string(&path).unwrap_or_default();
+    assert!(
+        have == want,
+        "{GENERATED} is stale. Regenerate it with\n  \
+         {UPDATE_VAR}=1 cargo test -p robsidian-core --features ts --test ts_export"
+    );
+}
+
+#[test]
+fn the_catalogue_matches_the_enums() {
+    let cfg = Config::new();
+    let requests = tags(&Request::decl(&cfg));
+    let catalogue: Vec<_> = Request::CATALOGUE.iter().map(|s| s.type_name).collect();
+    assert_eq!(
+        requests, catalogue,
+        "Request::CATALOGUE must list every variant in order"
+    );
+
+    let replies: BTreeSet<_> = tags(&Reply::decl(&cfg)).into_iter().collect();
+    let named: BTreeSet<_> = Request::CATALOGUE
+        .iter()
+        .map(|s| s.reply_type.to_owned())
+        .collect();
+    assert_eq!(
+        replies, named,
+        "every reply type is named by a request, and only those"
     );
 }
 
@@ -110,4 +285,19 @@ fn shapes_follow_the_note() {
     let caps = decl(StorageCaps::decl(&cfg));
     assert!(caps.contains("caseSensitive: boolean"), "{caps}");
     assert!(caps.contains("maxPathBytes: number"), "{caps}");
+
+    let request = decl(Request::decl(&cfg));
+    assert!(request.contains("bytes: Uint8Array"), "{request}");
+    assert!(request.contains("offset: number"), "{request}");
+    assert!(request.contains("modified: Timestamp | null"), "{request}");
+    let reply = decl(Reply::decl(&cfg));
+    assert!(reply.contains(r#"{ "type": "unit" }"#), "{reply}");
+    assert!(reply.contains("value: Uint8Array"), "{reply}");
+    let outcome = decl(Outcome::decl(&cfg));
+    assert!(outcome.contains(r#"{ "status": "ok","#), "{outcome}");
+    assert!(outcome.contains("value: Reply,"), "{outcome}");
+    let property = decl(PropertyValue::decl(&cfg));
+    assert!(!property.contains("bigint"), "{property}");
+    let meta = decl(NoteMetadata::decl(&cfg));
+    assert!(meta.contains("frontmatterTags: Array<string>"), "{meta}");
 }

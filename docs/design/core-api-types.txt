@@ -3,8 +3,8 @@
 # The test `crates/core/tests/ts_export.rs` exports every boundary type with its
 # dependencies and fails when the set of generated files differs from this list. A row
 # that adds a boundary type adds it here, and to the tables in core-api.md, in the same
-# pull request. Still to come: the Markdown metadata types (P0-04) and the worker
-# protocol envelopes (P0-05a).
+# pull request. P0-05a added the Markdown metadata of P0-04, the worker protocol and the
+# requests of storage.md.
 #
 # One name per line; `#` starts a comment.
 
@@ -17,20 +17,41 @@ RequestId
 SessionId
 SubscriptionId
 Timestamp
+UploadId
 VaultId
 VaultPath
 
 # Vault and files
 DeleteMode
 DirListing
+EntryKind
 FileEntry
 FileKind
+FileList
+ListedFile
 RenameOptions
 StorageCaps
 StorageSpec
 VaultInfo
 VaultOptions
 VaultState
+VaultSummary
+
+# Markdown metadata (P0-04)
+BlockId
+Callout
+Fold
+Frontmatter
+Heading
+Link
+LinkKind
+LinkTarget
+NoteMetadata
+PropertyLink
+PropertyValue
+Span
+Tag
+Task
 
 # Documents
 DocEvent
@@ -44,3 +65,13 @@ Event
 CoreError
 ErrorCode
 ErrorKind
+
+# Worker protocol (P0-05a)
+ClientMessage
+ControlMessage
+Outcome
+Reply
+Request
+Role
+ServerMessage
+TabMessage

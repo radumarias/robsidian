@@ -12,7 +12,7 @@ input_file: fixtures/vaults/sample/Reference/Tasks Showcase.md
   },
   "title": null,
   "aliases": [],
-  "frontmatter_tags": ["reference", "tasks"],
+  "frontmatterTags": ["reference", "tasks"],
   "tags": [
     {
       "name": "work",
@@ -32,7 +32,7 @@ input_file: fixtures/vaults/sample/Reference/Tasks Showcase.md
     }
   ],
   "embeds": [],
-  "property_links": [],
+  "propertyLinks": [],
   "headings": [
     {
       "level": 1,
@@ -60,7 +60,7 @@ input_file: fixtures/vaults/sample/Reference/Tasks Showcase.md
       "span": {"start": 1208, "end": 1223, "line": 59}
     }
   ],
-  "block_ids": [],
+  "blockIds": [],
   "callouts": [],
   "tasks": [
     {

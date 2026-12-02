@@ -15,7 +15,7 @@ input_file: fixtures/vaults/sample/Meetings/2026-11-28 Team Sync.md
   },
   "title": "Team Sync, 28 November",
   "aliases": [],
-  "frontmatter_tags": ["meeting", "meeting/weekly"],
+  "frontmatterTags": ["meeting", "meeting/weekly"],
   "tags": [
     {
       "name": "v1",
@@ -49,7 +49,7 @@ input_file: fixtures/vaults/sample/Meetings/2026-11-28 Team Sync.md
     }
   ],
   "embeds": [],
-  "property_links": [
+  "propertyLinks": [
     {
       "key": "attendees",
       "target": {"path": "Ada Lovelace", "heading": null, "block": null},
@@ -83,7 +83,7 @@ input_file: fixtures/vaults/sample/Meetings/2026-11-28 Team Sync.md
       "span": {"start": 337, "end": 352, "line": 25}
     }
   ],
-  "block_ids": [],
+  "blockIds": [],
   "callouts": [
     {
       "kind": "success",

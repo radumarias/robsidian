@@ -13,7 +13,7 @@ input_file: fixtures/vaults/sample/Notes/日本語のノート.md
   },
   "title": null,
   "aliases": ["日本語", "ノート"],
-  "frontmatter_tags": ["日本語", "言語/日本語"],
+  "frontmatterTags": ["日本語", "言語/日本語"],
   "tags": [
     {
       "name": "用事",
@@ -35,7 +35,7 @@ input_file: fixtures/vaults/sample/Notes/日本語のノート.md
     }
   ],
   "embeds": [],
-  "property_links": [],
+  "propertyLinks": [],
   "headings": [
     {
       "level": 1,
@@ -48,7 +48,7 @@ input_file: fixtures/vaults/sample/Notes/日本語のノート.md
       "span": {"start": 269, "end": 295, "line": 12}
     }
   ],
-  "block_ids": [],
+  "blockIds": [],
   "callouts": [],
   "tasks": [
     {

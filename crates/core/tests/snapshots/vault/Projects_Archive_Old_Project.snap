@@ -13,7 +13,7 @@ input_file: fixtures/vaults/sample/Projects/Archive/Old Project.md
   },
   "title": null,
   "aliases": [],
-  "frontmatter_tags": ["project", "archive"],
+  "frontmatterTags": ["project", "archive"],
   "tags": [
     {
       "name": "retrospective",
@@ -29,7 +29,7 @@ input_file: fixtures/vaults/sample/Projects/Archive/Old Project.md
     }
   ],
   "embeds": [],
-  "property_links": [],
+  "propertyLinks": [],
   "headings": [
     {
       "level": 1,
@@ -37,7 +37,7 @@ input_file: fixtures/vaults/sample/Projects/Archive/Old Project.md
       "span": {"start": 55, "end": 68, "line": 7}
     }
   ],
-  "block_ids": [],
+  "blockIds": [],
   "callouts": [],
   "tasks": [
     {
