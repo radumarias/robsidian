@@ -15,9 +15,12 @@ and the performance budget each renderer must stay inside.
 | The walks that run renderers | `apps/web/src/editor/livepreview/build.ts` |
 | The view plugin, the block state field, source mode and keys | `apps/web/src/editor/livepreview/plugin.ts` |
 | The widget base class | `apps/web/src/editor/livepreview/widget.ts` |
-| Example renderers: headings, emphasis | `apps/web/src/editor/livepreview/renderers/` |
+| Renderers: headings, emphasis, inline (strikethrough, highlight, code), links, lists and tasks, quotes, rules | `apps/web/src/editor/livepreview/renderers/` |
+| Styles of those renderers | `apps/web/src/editor/livepreview/renderers/theme.ts` |
+| Markdown grammar additions (`==highlight==`) | `apps/web/src/editor/livepreview/syntax/` |
 | Unit tests | `apps/web/src/editor/livepreview/*.test.ts` |
 | Performance check | `apps/web/e2e/live-preview-perf.mjs` |
+| Visual snapshots and click checks | `apps/web/e2e/live-preview-snapshots.mjs`, baselines in `apps/web/e2e/snapshots/` |
 
 ## Architecture
 
@@ -153,7 +156,7 @@ script there: `pnpm --filter web build && node e2e/live-preview-perf.mjs`.
 
 | Row | Renderers | Kind |
 |---|---|---|
-| P1-06b | headings (replacing the example), emphasis, strikethrough, inline code, links, list markers, quotes, task checkboxes | inline |
+| P1-06b (done, see below) | headings, emphasis, strikethrough, highlight, inline code, links, list markers, quotes, task checkboxes, rules | inline |
 | P1-06c | wikilinks and embeds; embeds alone on a line are block widgets with `scanInline` | inline, block |
 | P1-06d | code blocks with highlighting, callouts (a `Blockquote` whose first line is `[!type]`) | block |
 | P1-06e | inline math (inline); block math and Mermaid diagrams | inline, block |
@@ -163,8 +166,63 @@ A row that needs a node the Markdown grammar does not have yet (wikilinks, math,
 highlights) adds a `@lezer/markdown` extension to the editor's `markdown()` config in
 the same pull request, and registers renderers for its node names.
 
+## Inline syntax (P1-06b)
+
+What each renderer does. "Line" and "node" are the reveal rules above.
+
+| Syntax | Off the cursor | Reveal |
+|---|---|---|
+| `# Heading`, setext | `#` marks hidden; the setext underline is shrunk and dimmed (a line break cannot be hidden) | line |
+| `**b**`, `*i*`, `~~s~~`, `==h==` | marks hidden; highlight gets a background | node |
+| `` `code` `` | backticks hidden, monospace on a tint, nothing inside is parsed | node |
+| `[text](url "title")` | only the text, styled as a link | node |
+| `<https://x>`, bare URLs, `www.` | styled as links; the `<>` hidden | node |
+| `-`, `*`, `+` | a bullet (a different glyph for each of three levels) | line |
+| `1.`, `1)` | tinted number | line |
+| `- [ ]`, `- [x]` | a checkbox, no bullet; stays drawn on the cursor's line and opens only with the cursor between the brackets | never, with `touches` |
+| `- [-]`, `- [>]` (other statuses) | the `[c]` as a tag, not a toggle | never |
+| `>` | hidden; a bar per line and per nesting level | line, per `QuoteMark` |
+| `---`, `***` | a rule; not on the first line (front matter) | line |
+
+Decisions worth knowing:
+
+- Reference links, shortcut references and wikilinks are not touched by the link renderer:
+  it needs the `[`, `]`, `(` and `)` marks of an inline link.
+- Ctrl or Cmd with a click opens a link whose URL is `http(s):`, `mailto:` or `tel:`. A
+  plain click only moves the cursor, which opens the syntax. Other URLs (note paths,
+  `javascript:`) are left to later rows. `linkOpener.open` is what a test replaces.
+- Clicking a checkbox dispatches a change of one character (`input.toggle.task`), so undo,
+  sync and saving see it like typing. The click does not move the cursor.
+- A quote whose first line is `[!type]` is a callout: the quote renderers leave it alone for
+  P1-06d.
+- `==highlight==` is a Markdown extension (`syntax/highlight.ts`), added to the editor's
+  `markdown()` config in `create.ts` and to the test helper `stateFrom`.
+
+### Visual snapshots
+
+`apps/web/e2e/live-preview-snapshots.mjs` loads two fixed notes into the app's editor and
+screenshots them with the cursor away from the syntax and on it (11 scenes, one in the dark
+theme). The viewport is 1000x900 at device scale factor 1, the light theme, DejaVu Sans and
+DejaVu Sans Mono in place of the system fonts, no animation. The comparison is `pixelmatch`
+(threshold 0.1) and fails above 0.2% of pixels different, which is below the effect of a
+missing link underline and above anti-aliasing noise. It then clicks a checkbox and
+Ctrl-clicks two links in the real page.
+
+```
+pnpm --filter web build && node e2e/live-preview-snapshots.mjs     # check
+pnpm --filter web e2e:snapshots:update                             # rewrite the baselines (after a build)
+```
+
+A failing scene leaves `<scene>.actual.png` and `<scene>.diff.png` in
+`e2e/snapshots/__failures__/` (ignored by git). Review the diff, and commit the new baselines
+only when the change is intended. Baselines were made on Linux with DejaVu installed; on
+another platform, regenerate them first.
+
 ## Limits and open questions
 
+- Wrapped list items and quotes do not hang-indent, and nested lists have no indentation
+  guides: the leading whitespace is real text in a proportional font, so a hanging indent
+  would be approximate.
 - An inline renderer cannot hide a line break; CodeMirror rejects that from a plugin. A
   node that needs it is a block renderer.
 - The block walk covers the whole document on every edit. At 1.4 ms for 10,000 lines that

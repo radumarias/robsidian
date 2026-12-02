@@ -11,3 +11,4 @@ dist
 !.vscode/extensions.json
 *.tsbuildinfo
 apps/web/src/core/pkg/
+apps/web/e2e/snapshots/__failures__/
