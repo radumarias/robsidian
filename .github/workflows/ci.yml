@@ -54,11 +54,35 @@ jobs:
       - name: Install toolchain (with wasm32 target) from rust-toolchain.toml
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
+      # Must match the `wasm-bindgen` crate in Cargo.lock (0.2.130): the CLI refuses a module
+      # built with another version. It provides `wasm-bindgen` and `wasm-bindgen-test-runner`.
+      - name: Cache wasm-bindgen-cli
+        id: wbg-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/wasm-bindgen*
+          key: wasm-bindgen-cli-0.2.130-${{ runner.os }}
+      - name: Install wasm-bindgen-cli 0.2.130
+        if: steps.wbg-cache.outputs.cache-hit != 'true'
+        run: cargo install --locked wasm-bindgen-cli --version 0.2.130
       - run: cargo build -p robsidian-core -p robsidian-core-wasm --target wasm32-unknown-unknown
+      - name: Wasm tests (Node, through wasm-bindgen-test-runner)
+        run: cargo test -p robsidian-core-wasm --target wasm32-unknown-unknown
+      - name: Build the core for the web app (release, wasm-bindgen --target web)
+        run: node apps/web/scripts/build-core.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: core-pkg
+          path: apps/web/src/core/pkg
+          if-no-files-found: error
 
   web:
     name: web
     runs-on: ubuntu-latest
+    needs: wasm
+    env:
+      # The module comes from the `wasm` job; do not build it again here.
+      ROBSIDIAN_SKIP_CORE_BUILD: "1"
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6
@@ -66,7 +90,12 @@ jobs:
         with:
           node-version: 22
           cache: pnpm
+      - uses: actions/download-artifact@v4
+        with:
+          name: core-pkg
+          path: apps/web/src/core/pkg
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter web typecheck
       - run: pnpm --filter web lint
+      - run: pnpm --filter web test
       - run: pnpm --filter web build

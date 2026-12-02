@@ -1,6 +1,7 @@
 import { useRef } from "react";
 import type { PaneNode } from "../layout/model.ts";
 import { useShell } from "../state/index.ts";
+import { getView } from "../panels/registry.tsx";
 import { EditorView } from "./EditorView.tsx";
 
 export function PaneView({ pane, canClose }: { pane: PaneNode; canClose: boolean }) {
@@ -104,7 +105,7 @@ export function PaneView({ pane, canClose }: { pane: PaneNode; canClose: boolean
       </div>
       <div role="tabpanel" id={`${pane.id}-panel`} aria-labelledby={active ? `${active.id}-tab` : undefined} className="pane-body">
         {active ? (
-          <EditorView path={active.path} title={active.title} />
+          (getView(active.path)?.render() ?? <EditorView path={active.path} title={active.title} />)
         ) : (
           <div className="pane-empty muted">No note open. Pick one from the sidebar.</div>
         )}

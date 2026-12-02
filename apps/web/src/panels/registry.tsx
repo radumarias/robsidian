@@ -11,6 +11,17 @@ export interface PanelDefinition {
   render: () => ReactNode;
 }
 
+/**
+ * A view that opens in a tab in place of the editor, picked by the tab's `path`. Panels live
+ * in a sidebar; a view has a whole pane. Register one with `registerView`.
+ */
+export interface ViewDefinition {
+  /** The tab path that selects this view, such as `robsidian:paste-note`. */
+  path: string;
+  title: string;
+  render: () => ReactNode;
+}
+
 /** Context handed to an editor view; P1-05 replaces the placeholder with CodeMirror. */
 export interface EditorViewProps {
   path: string;
@@ -31,6 +42,16 @@ export const SAMPLE_FILES: FileEntry[] = [
 ];
 
 const registry = new Map<string, PanelDefinition>();
+
+const views = new Map<string, ViewDefinition>();
+
+export function registerView(view: ViewDefinition): void {
+  views.set(view.path, view);
+}
+
+export function getView(path: string): ViewDefinition | undefined {
+  return views.get(path);
+}
 
 export function registerPanel(panel: PanelDefinition): void {
   registry.set(panel.id, panel);

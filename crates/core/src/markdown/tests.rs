@@ -537,3 +537,49 @@ fn hostile_input_does_not_panic() {
         }
     }
 }
+
+// ---- UTF-16 conversion ---------------------------------------------------------------
+
+/// The text a UTF-16 span covers, read the way JavaScript reads a string.
+fn slice16(src: &str, span: &Span) -> String {
+    let units: Vec<u16> = src.encode_utf16().collect();
+    String::from_utf16(&units[span.start..span.end]).expect("span on character boundaries")
+}
+
+#[test]
+fn utf16_spans_count_code_units_not_bytes() {
+    // 2-byte (é), 3-byte (€), and 4-byte (a surrogate pair in UTF-16) characters before
+    // every kind of span.
+    let src = "---\ntitle: Café\n---\n# Größe €\n\n😀 #tag [[Näme|ali]] ![[img.png]]\n- [x] ünï 😀\n> [!note] ✓\n> body ^blk\n";
+    let bytes = parse_note(src);
+    let mut meta = bytes.clone();
+    meta.to_utf16(src);
+
+    assert_ne!(bytes.tags[0].span.start, meta.tags[0].span.start);
+    assert_eq!(slice16(src, &meta.tags[0].span), "#tag");
+    assert_eq!(slice16(src, &meta.links[0].span), "[[Näme|ali]]");
+    assert_eq!(slice16(src, &meta.embeds[0].span), "![[img.png]]");
+    assert_eq!(slice16(src, &meta.headings[0].span), "# Größe €");
+    assert!(slice16(src, &meta.tasks[0].span).starts_with("- [x] ünï 😀"));
+    assert!(slice16(src, &meta.callouts[0].span).starts_with("> [!note] ✓"));
+    assert_eq!(slice16(src, &meta.block_ids[0].span), "^blk");
+    let fm = meta.frontmatter.as_ref().expect("frontmatter");
+    assert_eq!(slice16(src, &fm.span), "---\ntitle: Café\n---");
+    // Lines do not change.
+    assert_eq!(bytes.tags[0].span.line, meta.tags[0].span.line);
+}
+
+#[test]
+fn utf16_conversion_leaves_ascii_and_a_bom_alone() {
+    let src = "# Hi #a\n";
+    let mut meta = parse_note(src);
+    let before = meta.clone();
+    meta.to_utf16(src);
+    assert_eq!(meta, before);
+
+    // The BOM is one UTF-16 unit and three bytes.
+    let src = "\u{feff}# Hi #a\n";
+    let mut meta = parse_note(src);
+    meta.to_utf16(src);
+    assert_eq!(slice16(src, &meta.tags[0].span), "#a");
+}

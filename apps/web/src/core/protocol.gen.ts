@@ -539,17 +539,20 @@ export type PropertyValue = null | boolean | number | number | string | Array<Pr
 /**
  * A range of the note's source text.
  *
- * `start` and `end` are UTF-8 byte offsets into the string that was parsed, with `end`
- * exclusive, so `&source[span.start..span.end]` is the matched text. `line` is the
- * 1-based line the range starts on. Editors that count UTF-16 units must convert.
+ * `start` and `end` are offsets into the string that was parsed, with `end` exclusive.
+ * [`parse_note`](super::parse_note) gives UTF-8 byte offsets, so
+ * `&source[span.start..span.end]` is the matched text. What crosses a boundary (the
+ * `parseMarkdown` and `metadata` replies) is UTF-16 code units, converted in place by
+ * [`NoteMetadata::to_utf16`], so the editor can use a range directly. `line` is the
+ * 1-based line the range starts on and is the same in both.
  */
 export type Span = { 
 /**
- * Byte offset of the first byte.
+ * Offset of the first unit: a UTF-8 byte, or a UTF-16 code unit after conversion.
  */
 start: number, 
 /**
- * Byte offset one past the last byte.
+ * Offset one past the last unit.
  */
 end: number, 
 /**

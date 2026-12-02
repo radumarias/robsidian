@@ -28,6 +28,7 @@ mod link;
 mod model;
 mod source;
 mod tags;
+mod utf16;
 
 #[cfg(test)]
 mod tests;
@@ -63,7 +64,9 @@ fn options() -> Options<'static> {
 
 /// Parses one note.
 ///
-/// `source` is the whole file. Offsets in the result are byte offsets into it.
+/// `source` is the whole file. Offsets in the result are UTF-8 byte offsets into it, so
+/// `&source[span.start..span.end]` is the matched text. What crosses a boundary is UTF-16
+/// code units: call [`NoteMetadata::to_utf16`] once, when building the reply.
 #[must_use]
 pub fn parse_note(source: &str) -> NoteMetadata {
     let bom = if source.starts_with('\u{feff}') { 3 } else { 0 };
