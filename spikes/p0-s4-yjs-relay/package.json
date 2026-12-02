@@ -1,0 +1,20 @@
+{
+  "name": "p0-s4-yjs-relay",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build:web": "esbuild web/src/client.js --bundle --format=esm --outfile=web/public/client.js",
+    "e2e": "NODE_PATH=$(npm root -g) node test/e2e.mjs"
+  },
+  "dependencies": {
+    "@codemirror/state": "6.7.6",
+    "@codemirror/view": "6.44.2",
+    "codemirror": "6.0.2",
+    "y-codemirror.next": "0.3.6",
+    "yjs": "13.6.33"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "wrangler": "4.170.0"
+  }
+}
