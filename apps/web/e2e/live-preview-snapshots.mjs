@@ -170,6 +170,17 @@ try {
   for (const scene of scenes) {
     await setNote(scene.doc, scene.at, scene.offset, scene.theme);
     const actual = await page.screenshot({ clip: await noteBox() });
+    if (scene.name === "inline-cursor-off") {
+      const cdp = await ctx.newCDPSession(page);
+      await cdp.send("DOM.enable"); await cdp.send("CSS.enable");
+      const { root } = await cdp.send("DOM.getDocument", { depth: -1 });
+      for (const sel of [".cm-content .cm-line", ".cm-content code, .cm-content [class*=monospace], .cm-content .cm-lp-code"]) {
+        const { nodeId } = await cdp.send("DOM.querySelector", { nodeId: root.nodeId, selector: sel });
+        console.log("TMPFONT", sel, nodeId, JSON.stringify(nodeId ? await cdp.send("CSS.getPlatformFontsForNode", { nodeId }) : null));
+      }
+      console.log("TMPFONT", JSON.stringify(await page.evaluate(() => [...document.querySelectorAll(".cm-content .cm-line span")].slice(0, 80).map((e) => [e.className, getComputedStyle(e).fontFamily, getComputedStyle(e).fontSize]).filter((x) => /mono|code/i.test(x[0] + x[1])).slice(0, 5))));
+      console.log("TMPFONT", require("node:child_process").execSync("fc-match monospace; fc-match 'DejaVu Sans Mono'; fc-list | grep -i dejavu").toString());
+    }
     const file = path.join(snapshots, `${scene.name}.png`);
     if (UPDATE || !existsSync(file)) {
       if (!UPDATE) {
