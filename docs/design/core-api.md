@@ -1,7 +1,9 @@
 # Core API: the public surface of `robsidian-core`
 
 Row: P0-03a ([#3](https://github.com/radumarias/robsidian/issues/3)). Status: revised
-after the advisor's review (see [Advisor review](#advisor-review)).
+after the advisor's review (see [Advisor review](#advisor-review)), then corrected by
+P0-03b where the skeleton showed a better shape (see
+[Changes made by P0-03b](#changes-made-by-p0-03b)).
 
 This note fixes the shape of `robsidian-core` before code depends on it: the vault
 handle, file ids, paths, the storage trait (as a sketch), errors, events, the async
@@ -79,7 +81,7 @@ robsidian-sync-worker  does not depend on these types (see "What never crosses")
 |---|---|
 | `api` | Every boundary type: ids, paths, records, `Event`, `DocEvent`, `CoreError`, `Request`, `Reply`, the message envelopes |
 | `vault` | `Vault`, `VaultConfig`, `DocSession`, `Subscription` |
-| `storage` | The `Storage` trait, `StorageCaps`, `StorageError`, `MemoryStorage`; `StateStore` (P1-01a) |
+| `storage` | The `Storage` trait, `StorageCaps`, `StorageError`, `StateStore` (P1-01a); `MemoryStorage` (P1-01b) |
 | `env` | `Env`, `MaybeSend`, `MaybeSync`, `BoxFuture`, `BoxStream`, `TokioEnv` (feature) |
 | `error` | `Error`, `Result`, the mapping to `CoreError` |
 | `markdown` | `parse_markdown` (P0-04) |
@@ -131,6 +133,10 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
 #[cfg(all(target_family = "wasm", target_feature = "atomics"))]
 compile_error!("robsidian-core assumes single-threaded wasm; +atomics is not supported");
 ```
+
+The guard fires only where `cfg` reports `atomics`, which is nightly. On stable rustc
+1.100.1, `-C target-feature=+atomics` is an unstable feature that `cfg` does not see, so
+the build goes on; a threaded Wasm build needs nightly and `-Zbuild-std` anyway.
 
 `dyn Error + MaybeSend` is not allowed (only auto traits can be added to a trait
 object), so boxed error sources are always `Box<dyn std::error::Error + Send + Sync>`. A
@@ -188,10 +194,11 @@ pub trait Env: MaybeSend + MaybeSync + 'static {
 }
 
 /// Helper on top of `spawn_blocking` that returns a value through a oneshot channel.
+/// `Err(Error::Cancelled)` when the host dropped the work without finishing it.
 pub async fn blocking<T: MaybeSend + 'static>(
     env: &dyn Env,
     work: impl FnOnce() -> T + MaybeSend + 'static,
-) -> T;
+) -> Result<T>;
 ```
 
 | Implementation | Where | `spawn` | `spawn_blocking` | `yield_now` | `fill_random` |
@@ -547,81 +554,51 @@ attachments. Canvas files get their own kind in phase 7.
 
 ## Storage (sketch)
 
-P1-01a owns `Storage` and `StateStore` and keeps `Storage` in the same shape as rencfs
-issue #111 (E-07a). This is what P0-03b needs for a stub and a memory backend.
+P1-01a owns `Storage` and `StateStore` ([storage.md](storage.md)) and keeps `Storage` in
+the same shape as rencfs issue #111 (E-07a). P0-03b built the stub in that note's shape,
+so this section only summarizes it:
 
 ```rust
 pub trait Storage: MaybeSend + MaybeSync + 'static {
     fn caps(&self) -> StorageCaps;
-
     fn stat<'a>(&'a self, path: &'a VaultPath)
         -> BoxFuture<'a, Result<Option<FileStat>, StorageError>>;
-    /// Returns exactly the bytes last written. Every backend, the browser one included,
-    /// stores file bytes unchanged.
     fn read<'a>(&'a self, path: &'a VaultPath)
         -> BoxFuture<'a, Result<Vec<u8>, StorageError>>;
-    /// Atomic: a reader sees the old content or the new, never a part.
     fn write<'a>(&'a self, path: &'a VaultPath, data: Vec<u8>, when: WriteCondition)
         -> BoxFuture<'a, Result<FileStat, StorageError>>;
     fn rename<'a>(&'a self, from: &'a VaultPath, to: &'a VaultPath, overwrite: bool)
         -> BoxFuture<'a, Result<(), StorageError>>;
-    fn remove<'a>(&'a self, path: &'a VaultPath) -> BoxFuture<'a, Result<(), StorageError>>;
+    fn remove_file<'a>(&'a self, path: &'a VaultPath) -> BoxFuture<'a, Result<(), StorageError>>;
+    fn remove_dir<'a>(&'a self, path: &'a VaultPath, recursive: bool)
+        -> BoxFuture<'a, Result<(), StorageError>>;
     fn create_dir_all<'a>(&'a self, path: &'a VaultPath)
         -> BoxFuture<'a, Result<(), StorageError>>;
-    fn remove_dir<'a>(&'a self, path: &'a VaultPath) -> BoxFuture<'a, Result<(), StorageError>>;
-    /// One level. `None` lists the root.
-    fn list<'a>(&'a self, dir: Option<&'a VaultPath>)
+    fn list<'a>(&'a self, dir: Option<&'a VaultPath>, recursive: bool)
         -> BoxFuture<'a, Result<Vec<DirEntry>, StorageError>>;
-    /// Changes made by others. `None` when `caps().watch` is false; the core rescans.
-    fn watch(&self) -> Option<BoxStream<'static, StorageEvent>>;
+    fn close(&self) -> BoxFuture<'_, Result<(), StorageError>>;
+    // Defaulted: read_range (read, then slice), watch (None).
+    // P1-01b adds create_writer, batch and open_file with their types.
 }
 
-pub struct StorageCaps {
-    pub atomic_write: bool,
-    pub atomic_rename: bool,
-    pub watch: bool,
-    pub case_insensitive: bool,
-    pub persistent: bool,
-}
-
-pub struct FileStat {
-    pub size: u64,
-    pub modified: Timestamp,
-    /// Opaque token that changes whenever the content may have changed.
-    pub version: Option<Version>,
-    /// Stays the same across a rename made outside the app (inode, file index), where
-    /// the backend can tell. Lets the scan see an outside move as a move.
-    pub identity: Option<FileIdentity>,
-}
-pub struct Version(Box<[u8]>);       // compared for equality only
-pub struct FileIdentity(Box<[u8]>);  // compared for equality only
-
-pub enum WriteCondition { Any, CreateNew, Unchanged(Version) }
-pub struct DirEntry { pub path: VaultPath, pub is_dir: bool, pub stat: FileStat }
-pub enum StorageEvent { Changed(VaultPath), Removed(VaultPath),
-                        Renamed { from: VaultPath, to: VaultPath }, Rescan }
-
-#[non_exhaustive]
-pub enum StorageError {
-    NotFound, AlreadyExists, Changed /* WriteCondition failed */, PermissionDenied,
-    PermissionLost /* a grant was revoked (SAF, File System Access) */, QuotaExceeded,
-    NoSpace, Locked, Unsupported,
-    Io(Box<dyn std::error::Error + Send + Sync>),
-}
+pub struct FileStat { pub kind: EntryKind, pub size: u64, pub modified: Timestamp,
+                      pub version: Option<Version>, pub identity: Option<FileIdentity> }
+pub enum EntryKind { File, Dir, Other }
+pub struct Version(pub Box<[u8]>);        // compared for equality only
+pub struct FileIdentity(pub Box<[u8]>);   // compared for equality only
+pub enum WriteCondition { Any, CreateNew, Unchanged(FileStat) }
+pub struct DirEntry { pub path: VaultPath, pub stat: FileStat }
+pub enum StorageEvent { Changed { path }, Removed { path }, Renamed { from, to }, Rescan }
+pub struct StorageError { pub kind: StorageErrorKind, pub source: Option<BoxError> }
 ```
 
 `StorageError` is its own type so that rencfs can implement the trait without depending
-on Robsidian. The core maps it into `Error`.
+on Robsidian. The core maps it into `Error` with storage.md's table; the caller fills in
+the `target` with `Error::with_target`.
 
-Left to P1-01a: `StateStore`, the browser backend (SQLite in OPFS through `rusqlite`,
-`sqlite-wasm-rs` and the `sqlite-wasm-vfs` sahpool VFS, per P0-S1, with file bytes kept
-unchanged in rows), streaming and ranged reads for large attachments, how `write` is made
-atomic where the backend is not, what `Version` and `FileIdentity` hold per backend,
-watch coalescing, path length limits, and the vault registry.
-
-Backends planned: `MemoryStorage` (core), browser (P1-01b), real folder with `notify`
-(feature `fs`, P2-04), Android Storage Access Framework (A-05), rencfs `EncryptedFs`
-(L-01).
+`StateStore` is a placeholder until P1-01b: `StateStore::memory(&dyn Env)` mints a
+`VaultId` and holds it, nothing else. `MemoryStorage` and the browser backend are
+P1-01b's.
 
 ## Errors
 
@@ -641,7 +618,7 @@ pub enum Error {
     #[error("not supported ({code})")]      Unsupported { code: ErrorCode },
     #[error("not allowed ({code})")]        Denied { code: ErrorCode, target: Target },
     #[error("the vault is not open")]       Closed,
-    #[error("the vault is open elsewhere")] Busy,         // native only
+    #[error("the vault is open elsewhere")] Busy,         // web: only DeleteVault
     #[error("interrupted ({code})")]        Interrupted { code: ErrorCode },  // web only
     #[error("cancelled")]                   Cancelled,
     #[error("storage failed ({code})")]
@@ -679,12 +656,12 @@ unknown code as `other` and an unknown kind as `internal`.
 |---|---|---|
 | `notFound` | `file`, `folder`, `session`, `subscription`, `vault` | no |
 | `alreadyExists` | `file`, `folder`, `vault` | no |
-| `invalid` | `pathEmpty`, `pathSegment`, `pathNotUtf8`, `idMalformed`, `notANote`, `updateMalformed`, `badMessage`, `vaultMismatch` | no |
+| `invalid` | `pathEmpty`, `pathSegment`, `pathNotUtf8`, `idMalformed`, `notANote`, `updateMalformed`, `badMessage`, `vaultMismatch`, and from storage `notADirectory`, `isADirectory`, `notEmpty`, `pathRejected`, `nameTooLong`, `nameCollision` | no |
 | `conflict` | `changedInStorage`, `lineageChanged` | no: the caller must refetch first |
 | `unsupported` | `unknownRequest`, `capability`, `protocolVersion` | no |
-| `denied` | `readOnlyVault` (a write on a vault opened read-only), `permissionLost` (the OS or browser revoked access; the UI asks the user to grant it again, then reopens) | no |
+| `denied` | `readOnlyVault` (a write on a vault opened read-only), `permissionLost` (the OS or browser revoked access; the UI asks the user to grant it again, then reopens), `permissionDenied` (the OS refused one file) | no |
 | `closed` | `vaultClosed` | no |
-| `busy` | `vaultInUse` (native only; on the web a second tab becomes a follower) | yes |
+| `busy` | `vaultInUse` (natively another process has the vault open; on the web only `DeleteVault` of a vault open in another tab, since a second tab becomes a follower) | yes |
 | `interrupted` | `leaderChanged` (web only: the request may or may not have happened) | yes, after refetching |
 | `cancelled` | `cancelled` | no |
 | `storage` | `io`, `quotaExceeded`, `noSpace`, `locked` | `io` and `locked` yes |
@@ -1107,7 +1084,7 @@ No JS handle (`FileSystemHandle`, `File`, `Blob`, a stream) crosses W.
 | `VaultOptions` | `{ readOnly: boolean, writeDebounceMs: number }` | record | W T U | P0-03b |
 | `VaultInfo` | `{ vaultId: VaultId, name: string, state: VaultState, caps: StorageCaps, readOnly: boolean }`. `name` is not safe in a report | record | W T U | P0-03b |
 | `VaultState` | `"opening" \| "scanning" \| "ready" \| "closing" \| "closed" \| "failed"` | enum | W T U | P0-03b |
-| `StorageCaps` | `{ atomicWrite, atomicRename, watch, caseInsensitive, persistent: boolean }` | record | W T U | P1-01a may add flags |
+| `StorageCaps` | `{ atomicWrite, atomicRename, atomicBatch, durable, watch, externalWriters, caseSensitive, normalizationSensitive, randomAccess, persistent: boolean, maxNameBytes, maxPathBytes: number }` | record | W T U | P1-01a |
 | `FileKind` | `"note" \| "attachment"` (`"canvas"` in phase 7) | enum | W T B U | P0-03b |
 | `FileEntry` | `{ id: FileId, path: VaultPath, kind: FileKind, size: number, modified: Timestamp }` | record | W T B U | P0-03b |
 | `DirListing` | `{ folders: VaultPath[], files: FileEntry[] }` | record | W T U | P0-03b |
@@ -1216,8 +1193,10 @@ Not designed here. Each row adds its rows to the tables above in its own pull re
 ### Keeping the list true
 
 P0-03b puts every type in the tables in `robsidian_core::api` and adds a test, run with
-`--features ts`, that exports their TypeScript into the web app (path chosen by P0-05a)
-and fails if the exported set differs from a list kept next to this note. CI fails when
+`--features ts` (`crates/core/tests/ts_export.rs`), that exports their TypeScript (into
+`target/` until P0-05a picks the path in the web app) and fails if the exported set
+differs from [core-api-types.txt](core-api-types.txt), kept next to this note. P0-04 adds
+the Markdown metadata types and P0-05a the protocol envelopes, to `api` and to that list. CI fails when
 the generated TypeScript is out of date. P0-05a's browser round-trip test sends each
 message type across W and T and back.
 
@@ -1229,15 +1208,18 @@ them, and on the web SQLite is also where the files and state live (P0-S1).
 
 | Feature | Default | Adds | Targets |
 |---|---|---|---|
-| `ts` | no | `ts-rs` derives and the export test | all (dev and CI) |
+| `ts` | no | `ts-rs` derives and the export test (P0-03b) | all (dev and CI) |
 | `rt-tokio` | no | `TokioEnv` | native; `compile_error!` on Wasm |
 | `fs` | no | real-folder `Storage` with `notify` (P2-04) | native; `compile_error!` on Wasm |
-| `test-util` | no | `ManualEnv`, storage fault injection | all |
+| `test-util` | no | `ManualEnv` (P0-03b), storage fault injection (P1-01b) | all |
 | `uniffi` | no | Added by A-02, not P0-03b | native; `compile_error!` on Wasm |
 | `agent` | no | `rig-core`, `rig-durable`, agent tools (P3) | all |
 | `sync` | no | sync engine and crypto through `rencfs` (P4) | all |
 
-`core-ffi` enables `rt-tokio` (and `uniffi` from A-02). `robsidian-desktop` enables `fs`.
+P0-03b declares only `ts` and `test-util`. Each other feature is declared by the row that
+adds its code (`rt-tokio` and `uniffi` by A-02, `fs` by P2-04, `agent` by P3, `sync` by
+P4), with its `compile_error!` on Wasm where the table says so. `core-ffi` enables
+`rt-tokio` (and `uniffi`) from A-02. `robsidian-desktop` enables `fs` from P2-04.
 
 ## Crate versions
 
@@ -1256,23 +1238,49 @@ pinning.
 | `serde-wasm-bindgen` | 0.6.5 | `JsValue` conversion | P0-05a |
 | `ts-rs` | 12.0.1 | TypeScript from Rust types | P0-03b |
 | `thiserror` | 2.0.21 | `Error`, `CoreError` | P0-03b |
-| `uuid` | 1.29.3, features `std`, `serde`, no RNG feature | ids | P0-03b |
-| `async-lock` | 3.5.0 | core state | P0-03b |
+| `uuid` | 1.29.3, feature `std` only (ids serialize through `String`), no RNG feature | ids | P0-03b |
+| `async-lock` | 3.5.0 | core state | P1-02b (the skeleton holds no state across an `.await`) |
 | `async-channel` | 2.5.0 | subscriptions, doc event queues, `blocking` | P0-03b |
-| `futures-core`, `futures-util` | 0.3.34 | `Stream`, combinators | P0-03b |
-| `getrandom` | 0.4.3 (`wasm_js` feature in `core-wasm`; on 0.4 the feature alone is enough) | `Env::fill_random` | P0-03b |
+| `futures-core` | 0.3.34 | `Stream` | P0-03b |
+| `futures-util` | 0.3.34 | combinators | the first row that needs one |
+| `getrandom` | 0.4.3 (`wasm_js` feature in `core-wasm`; on 0.4 the feature alone is enough) | `Env::fill_random` | P0-05b (`WebEnv`), A-02 (`TokioEnv`) |
 | `unicode-normalization` | 0.1.26 | `VaultPath::key` | P0-03b |
-| `tracing` | 0.1.44 | logs, under the rule above | P0-03b |
+| `tracing` | 0.1.44 | logs, under the rule above | the first row that logs |
 | `comrak` | 1.2.0 | Markdown | P0-04 |
 | `yrs` | 0.28.2, default features | documents | P1-02b |
 | `rusqlite` | 0.43.0 | `StateStore`, index, browser files | P1-01b |
 | `sqlite-wasm-rs` | 0.6.3, feature `wasm-bindgen`, a direct dependency on Wasm | SQLite on Wasm | P1-01b |
 | `sqlite-wasm-vfs` | 0.3.0, feature `sahpool` | OPFS VFS on the web | P1-01b |
 | `tokio` | 1.54.1 | `TokioEnv` only | A-02 |
+| `serde_json` | 1.0.154 | dev-dependency of the core for shape tests | P0-03b |
 | `uniffi` | 0.33.0; A-02 checks it matches `gobley` | `core-ffi` | A-02 |
 | `notify` | 9.0.0 | `fs` backend | P2-04 |
 | `blocking` | 1.7.0 | a candidate for the `fs` backend outside tokio | P2-04 |
 | `rig-core` | 0.47.1 | agent | P3-07 |
+
+## Changes made by P0-03b
+
+Building the skeleton changed these points of the note. Each is applied above.
+
+| # | Was | Now | Why |
+|---|---|---|---|
+| 1 | The storage sketch of this note | The shape of [storage.md](storage.md) (P1-01a): `remove_file`, `remove_dir(path, recursive)`, `list(dir, recursive)`, `close`, defaulted `read_range` and `watch`; `FileStat.kind` with `EntryKind`; `DirEntry { path, stat }`; `WriteCondition::Unchanged(FileStat)`; struct variants of `StorageEvent`; `StorageError { kind, source }` with `StorageErrorKind` | P1-01a owns the trait; building to the old sketch would only be undone. `create_writer`, `batch` and `open_file` stay with P1-01b |
+| 2 | `StorageCaps { atomicWrite, atomicRename, watch, caseInsensitive, persistent }` | storage.md's twelve fields, `caseSensitive` instead of `caseInsensitive`; `#[non_exhaustive]`, built from `Default` | The same; it crosses W, T and U inside `VaultInfo` |
+| 3 | `invalid` and `denied` codes | Adds `notADirectory`, `isADirectory`, `notEmpty`, `pathRejected`, `nameTooLong`, `nameCollision` and `permissionDenied`; `busy`/`vaultInUse` also on the web for `DeleteVault` | storage.md's error mapping |
+| 4 | `blocking(...) -> T` | `-> Result<T>`, `Err(Error::Cancelled)` when the host drops the work | A host whose runtime shuts down, or work that panics natively, would otherwise force a panic in the core |
+| 5 | `MemoryStorage` in P0-03b | P1-01b, with the conformance suite | storage.md assigns it there; the skeleton's tests use a stub storage |
+| 6 | Feature flags all present from P0-03b | Only `ts` and `test-util`; the rest come with their code | "Features add code"; an empty feature would promise code that is not there |
+| 7 | `getrandom`, `tracing`, `async-lock`, `futures-util`, `uuid/serde` from P0-03b | Added by the row that first uses them | Nothing in the skeleton uses them |
+| 8 | `NoteMetadata`, `Vault::metadata`, `parse_markdown` in the skeleton | Added by P0-04 with the `markdown` module; P0-03b leaves room for it | P0-04 runs on its own branch; two definitions would conflict |
+| 9 | The `+atomics` guard | Kept; it fires only on nightly | See [The markers](#the-markers) |
+| 10 | "Only the canonical form parses" | Also requires version 4 and the RFC 4122 variant | The ids are minted as v4; any other id did not come from the core |
+
+What the skeleton does: `Vault::open` returns a vault in `ready` at once (no scan yet),
+`info`, `state`, `ready`, `close` and `subscribe` work, and every other method returns
+`unsupported`/`capability` (or `closed` after `close`) until its row fills it in. No
+method panics. `VaultInfo.name` is empty until the vault registry (P1-01b) supplies
+names, and `VaultOptions::default()` is writable with a 500 ms debounce, a starting
+value for P1-05a.
 
 ## Open questions
 

@@ -10,11 +10,24 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# Features add code and never change behaviour (docs/design/core-api.md, "Feature flags").
+# `rt-tokio`, `fs`, `uniffi`, `agent` and `sync` are added by the rows that add their code.
+ts = ["dep:ts-rs"]
+test-util = []
+
 [dependencies]
+async-channel = "=2.5.0"
 comrak = { version = "=1.2.0", default-features = false }
+futures-core = "=0.3.34"
 indexmap = { version = "=2.14.2", features = ["serde"] }
 serde = { version = "=1.0.229", features = ["derive"] }
+serde_bytes = "=0.11.19"
 serde_yaml_ng = "=0.10.0"
+thiserror = "=2.0.21"
+ts-rs = { version = "=12.0.1", optional = true }
+unicode-normalization = "=0.1.26"
+uuid = { version = "=1.29.3", default-features = false, features = ["std"] }
 
 [dev-dependencies]
 insta = "=1.49.0"

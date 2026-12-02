@@ -1,0 +1,46 @@
+# Types of `robsidian_core::api` exported to TypeScript (feature `ts`).
+#
+# The test `crates/core/tests/ts_export.rs` exports every boundary type with its
+# dependencies and fails when the set of generated files differs from this list. A row
+# that adds a boundary type adds it here, and to the tables in core-api.md, in the same
+# pull request. Still to come: the Markdown metadata types (P0-04) and the worker
+# protocol envelopes (P0-05a).
+#
+# One name per line; `#` starts a comment.
+
+# Identifiers and scalars
+ClientId
+Epoch
+FileId
+LineageId
+RequestId
+SessionId
+SubscriptionId
+Timestamp
+VaultId
+VaultPath
+
+# Vault and files
+DeleteMode
+DirListing
+FileEntry
+FileKind
+RenameOptions
+StorageCaps
+StorageSpec
+VaultInfo
+VaultOptions
+VaultState
+
+# Documents
+DocEvent
+DocSnapshot
+Origin
+
+# Events
+Event
+
+# Errors
+CoreError
+ErrorCode
+ErrorKind
