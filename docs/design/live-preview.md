@@ -232,3 +232,26 @@ another platform, regenerate them first.
 - The end-to-end scripts reach the page's `EditorView` through `cmTile` on the content
   element, a CodeMirror internal (it is what `EditorView.findFromDOM` reads). A CodeMirror
   upgrade may need the scripts updated.
+
+## Code blocks and callouts (P1-06d)
+
+Files: `renderers/codeblocks.ts`, `renderers/callouts.ts`; both are block renderers with the
+`lines` rule. Snapshot check: `apps/web/e2e/live-preview-blocks.mjs` against
+`apps/web/e2e/snapshots/` (light and dark; a pixel differs past 24 per channel, the check
+fails past 0.5% differing; `UPDATE_SNAPSHOTS=1` rewrites the baselines).
+
+- Highlighting: `markdown({ codeLanguages: languages })` with `@codemirror/language-data`,
+  whose packs load on first use; colours are in `codeHighlight` and use `light-dark()`.
+- Away from the cursor the opening fence becomes a header (language label, copy button) and the
+  closing fence collapses to a thin strip. With the cursor on any line of the block both
+  fences show dimmed and the button stays. `mermaid`, `math`, `latex` and `tex` fences are
+  left to the P1-06e renderers.
+- Callouts: a `Blockquote` whose first line matches `> [!type]`, with the Obsidian types and
+  aliases. Unknown types look like `note`. The first line becomes icon, title and chevron;
+  body `>` marks are hidden; the raw text shows while the cursor is on any line.
+- Fold state is the `+` / `-` character in the document. Clicking the chevron rewrites it.
+  Obsidian keeps click state in the view only; writing it keeps the state across reloads and
+  sync and the file stays valid Obsidian Markdown. A `-` callout hides its body with a
+  zero-size replace across the line breaks (allowed from a state field).
+- Limits: the title is plain text (no inline Markdown); callouts nested in callouts show the
+  inner one as a quote.

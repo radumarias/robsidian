@@ -1,5 +1,6 @@
 import { closeBrackets, closeBracketsKeymap } from "@codemirror/autocomplete";
 import { defaultKeymap } from "@codemirror/commands";
+import { languages } from "@codemirror/language-data";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { indentUnit } from "@codemirror/language";
 import { search, searchKeymap } from "@codemirror/search";
@@ -16,7 +17,7 @@ export function baseExtensions(): Extension[] {
   return [
     // GFM: tables, task lists, strikethrough, autolinks. The language's own keymap is off; ours
     // is in `markdownKeymap`.
-    markdown({ base: markdownLanguage, addKeymap: false, extensions: livePreviewMarkdown }),
+    markdown({ base: markdownLanguage, addKeymap: false, extensions: livePreviewMarkdown, codeLanguages: languages }),
     EditorView.lineWrapping,
     EditorState.allowMultipleSelections.of(true),
     drawSelection(),

@@ -1,4 +1,7 @@
 import type { SyntaxRenderer } from "../registry.ts";
+import type { Extension } from "@codemirror/state";
+import { calloutRenderer, calloutTheme } from "./callouts.ts";
+import { codeBlockRenderer, codeBlockTheme } from "./codeblocks.ts";
 import { emphasisRenderer } from "./emphasis.ts";
 import { headingRenderer, setextHeadingRenderer } from "./headings.ts";
 import { highlightRenderer, inlineCodeRenderer, strikethroughRenderer } from "./inline.ts";
@@ -11,6 +14,8 @@ export {
   autolinkRenderer,
   bareUrlRenderer,
   blockquoteRenderer,
+  calloutRenderer,
+  codeBlockRenderer,
   customTaskRenderer,
   emphasisRenderer,
   headingRenderer,
@@ -43,4 +48,10 @@ export const defaultRenderers: readonly SyntaxRenderer[] = [
   blockquoteRenderer,
   quoteMarkRenderer,
   horizontalRuleRenderer,
+  // P1-06d: blocks
+  codeBlockRenderer,
+  calloutRenderer,
 ];
+
+/** Styles and highlight rules the block renderers need. */
+export const rendererExtensions: readonly Extension[] = [codeBlockTheme, calloutTheme];
