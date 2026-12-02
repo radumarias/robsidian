@@ -12,3 +12,4 @@ dist
 *.tsbuildinfo
 apps/web/src/core/pkg/
 apps/web/e2e/snapshots/__failures__/
+apps/web/e2e/__failures__/

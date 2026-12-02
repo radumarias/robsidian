@@ -99,3 +99,41 @@ jobs:
       - run: pnpm --filter web lint
       - run: pnpm --filter web test
       - run: pnpm --filter web build
+
+  e2e:
+    name: e2e (Playwright)
+    runs-on: ubuntu-latest
+    needs: wasm
+    timeout-minutes: 30
+    env:
+      # The module comes from the `wasm` job; `pnpm e2e` runs `pnpm build`, which must not rebuild it.
+      ROBSIDIAN_SKIP_CORE_BUILD: "1"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+      - uses: actions/download-artifact@v4
+        with:
+          name: core-pkg
+          path: apps/web/src/core/pkg
+      - run: pnpm install --frozen-lockfile
+      # The live-preview snapshots pin DejaVu Sans / Mono (see e2e/README.md); make sure they exist.
+      - name: Install Chromium and fonts
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends fonts-dejavu-core
+          pnpm --filter web exec playwright install --with-deps chromium
+      - name: Run the e2e suite
+        run: pnpm --filter web e2e
+      - name: Upload screenshots and snapshot diffs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-failures
+          path: |
+            apps/web/e2e/__failures__
+            apps/web/e2e/snapshots/__failures__
+          if-no-files-found: ignore
