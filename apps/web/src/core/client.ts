@@ -3,17 +3,26 @@ import {
   PROTOCOL_VERSION,
   REQUESTS,
   type ClientMessage,
+  type AliasRef,
   type CoreError,
   type DocEvent,
   type Epoch,
   type Event as CoreEvent,
+  type FileId,
+  type FileRef,
+  type Heading,
+  type LinkRef,
+  type Mention,
   type ReplyFor,
   type Request,
   type RequestId,
   type Role,
+  type SearchHit,
   type ServerMessage,
   type SessionId,
   type SubscriptionId,
+  type TagCount,
+  type TaskRef,
 } from "./protocol.gen.ts";
 
 /** The part of a `Worker` the client uses, so a test can pass a mock. */
@@ -160,6 +169,59 @@ export class CoreClient {
         { once: true },
       );
     });
+  }
+
+  // Index queries (docs/design/index.md, "Queries"). Each waits for the vault's first index
+  // build and returns the reply's value. Positions are UTF-16 code units, as the editor counts.
+
+  /** Links, embeds and property links in other notes that resolve to `id`. */
+  async backlinks(id: FileId, options?: RequestOptions): Promise<LinkRef[]> {
+    return (await this.request<"backlinks">({ type: "backlinks", id }, options)).value;
+  }
+
+  /** Every link of a note, resolved or not, in document order (property links last). */
+  async outgoingLinks(id: FileId, options?: RequestOptions): Promise<LinkRef[]> {
+    return (await this.request<"outgoingLinks">({ type: "outgoingLinks", id }, options)).value;
+  }
+
+  /** Links that resolve to no file: of one note, or of the whole vault when `id` is null. */
+  async unresolvedLinks(id: FileId | null = null, options?: RequestOptions): Promise<LinkRef[]> {
+    return (await this.request<"unresolvedLinks">({ type: "unresolvedLinks", id }, options)).value;
+  }
+
+  /** Where other notes write this note's name or an alias as plain text, outside links. */
+  async unlinkedMentions(id: FileId, options?: RequestOptions): Promise<Mention[]> {
+    return (await this.request<"unlinkedMentions">({ type: "unlinkedMentions", id }, options)).value;
+  }
+
+  /** Every tag with its count; a nested tag counts under its parents. */
+  async tags(options?: RequestOptions): Promise<TagCount[]> {
+    return (await this.request<"tags">({ type: "tags" }, options)).value;
+  }
+
+  /** The notes that use `tag` (with or without `#`) or a tag nested under it. */
+  async filesWithTag(tag: string, options?: RequestOptions): Promise<FileRef[]> {
+    return (await this.request<"filesWithTag">({ type: "filesWithTag", tag }, options)).value;
+  }
+
+  /** The aliases of one note, or of every note when `id` is null. */
+  async aliases(id: FileId | null = null, options?: RequestOptions): Promise<AliasRef[]> {
+    return (await this.request<"aliases">({ type: "aliases", id }, options)).value;
+  }
+
+  /** A note's headings in document order. */
+  async outline(id: FileId, options?: RequestOptions): Promise<Heading[]> {
+    return (await this.request<"outline">({ type: "outline", id }, options)).value;
+  }
+
+  /** The tasks of one note, or of every note when `id` is null. */
+  async tasks(id: FileId | null = null, options?: RequestOptions): Promise<TaskRef[]> {
+    return (await this.request<"tasks">({ type: "tasks", id }, options)).value;
+  }
+
+  /** Full-text search: words that must all match as the start of a word, and "quoted phrases". */
+  async search(query: string, limit = 50, options?: RequestOptions): Promise<SearchHit[]> {
+    return (await this.request<"search">({ type: "search", query, limit }, options)).value;
   }
 
   /** Number of requests that have no reply yet. */

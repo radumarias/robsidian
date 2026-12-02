@@ -88,7 +88,7 @@ robsidian-sync-worker  does not depend on these types (see "What never crosses")
 | `env` | `Env`, `MaybeSend`, `MaybeSync`, `BoxFuture`, `BoxStream`, `TokioEnv` (feature) |
 | `error` | `Error`, `Result`, the mapping to `CoreError` |
 | `markdown` | `parse_note`, the metadata types (P0-04) |
-| `index` | The in-memory index: schema, `Index::apply`, link resolution (P1-04a, [index.md](index.md)); queries are P1-04b's |
+| `index` | The in-memory index: schema, `Index::apply`, link resolution (P1-04a, [index.md](index.md)); the queries are `index::query` and `Vault`'s query methods (P1-04b) |
 | `agent`, `sync` | Later rows |
 
 `api` types are also the domain types where possible (`FileId`, `VaultPath`). There is
@@ -370,7 +370,9 @@ impl Vault {
 
     // Added by later rows in the same style:
     // P1-03:         resolve_link, resolve_target, resolve_all_links (link-resolution.md)
-    // P1-04b, P1-06c: suggest_links, search, backlinks
+    // P1-04b: backlinks, outgoing_links, unresolved_links, unlinked_mentions, tags,
+    //   files_with_tag, aliases, outline, tasks, search (index.md, "Queries")
+    // P1-06c: suggest_links
     // P1-07, P1-09:   get_vault_data, set_vault_data
 }
 
@@ -1000,7 +1002,7 @@ bridge (P2-01, A-04, I-03). B is the editor-host subset of W, encoded as JSON:
 - Document requests: `OpenDoc`, `ApplyUpdate`, `CloseDoc`, and `ServerMessage::Doc`.
 - Read-only queries the editor needs while rendering: `Entry`, `IdForPath`, `ReadText`
   and `Metadata` (embedded notes, hover previews), and the reserved `ResolveLink` and
-  `SuggestLinks` (P1-04b, P1-06c).
+  `SuggestLinks` (P1-06c).
 - `Hello` and `Cancel` from the editor; `Ready`, `Epoch`, `Reply`, `Fatal` from the
   host. No vault events, no writes other than `ApplyUpdate`, no requests that need no
   vault. `Request::on_editor_host` is the list.
@@ -1157,6 +1159,25 @@ decision 10 says: the `parseMarkdown` and `metadata` replies are built with
 `properties` and the map form of `PropertyValue` are the only maps that cross; they are
 plain objects on W, T and B (open question 8 covers U).
 
+### Index queries
+
+Row P1-04b ([index.md](index.md#queries)). Positions are UTF-16 code units, `line` is 1-based.
+
+| Rust type | Serialized shape (TypeScript) | U | Crosses |
+|---|---|---|---|
+| `FileRef` | `{ id: FileId, path: VaultPath }` | record | W T U |
+| `LinkOrigin` | `"link" \| "embed" \| "property"` | enum | W T U |
+| `LinkRef` | `{ from: FileId, fromPath: VaultPath, origin: LinkOrigin, syntax: LinkKind, target: LinkTarget, alias: string \| null, property: string \| null, to: FileId \| null, toPath: VaultPath \| null, span: Span \| null }` | record | W T U |
+| `TagCount` | `{ name: string, count: number, notes: number }` | record | W T U |
+| `AliasRef` | `{ alias: string, id: FileId, path: VaultPath }` | record | W T U |
+| `TaskRef` | `{ id: FileId, path: VaultPath, task: Task }` | record | W T U |
+| `SnippetMark` | `{ start: number, end: number }` (in the snippet's text) | record | W T U |
+| `Snippet` | `{ text: string, marks: SnippetMark[] }` | record | W T U |
+| `Mention` | `{ id: FileId, path: VaultPath, name: string, span: Span, context: Snippet }` | record | W T U |
+| `SearchHit` | `{ id: FileId, path: VaultPath, title: string, snippet: Snippet }` | record | W T U |
+
+The outline is `Heading[]`.
+
 ### Documents
 
 | Rust type | Serialized shape (TypeScript) | U | Crosses | Row |
@@ -1209,8 +1230,8 @@ Not designed here. Each row adds its rows to the tables above in its own pull re
 
 | Type or request | Row | Boundary | Note |
 |---|---|---|---|
-| `ResolveLink`, `SuggestLinks`, `LinkTarget` | P1-04b, P1-06c | W T B U | Editor autocomplete and link resolution |
-| `Search`, `SearchQuery`, `SearchHit`, `LinkRef`, outline and tag records | P1-04b, P5-01 | W T U | Index queries |
+| `ResolveLink`, `SuggestLinks` | P1-06c | W T B U | Editor autocomplete and link resolution |
+| `SearchQuery` (the operators) | P5-01 | W T U | P1-04b's `search` takes a plain query string |
 | `GetVaultData`, `SetVaultData` | P1-07, P1-09 | W T U | Vault-level UI data as JSON text |
 | `ProposedEdit`, `AgentEvent`, `ToolCall` | P3-06a, P3-07, P3-10 | W T U | The agent's diffs and run events |
 | `ModelRequest`, `ModelChunk`, `ModelInfo` | P3-01, P3-02 | W, into JS | WebLLM runs in JS, so the web model backend calls out of Wasm |

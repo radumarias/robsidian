@@ -105,7 +105,17 @@ fn classes_and_the_editor_host_subset_follow_the_note() {
             "readText",
             "readBytes",
             "readFileRange",
-            "metadata"
+            "metadata",
+            "backlinks",
+            "outgoingLinks",
+            "unresolvedLinks",
+            "unlinkedMentions",
+            "tags",
+            "filesWithTag",
+            "aliases",
+            "outline",
+            "tasks",
+            "search"
         ]
     );
     let editor_host: Vec<_> = samples::requests()

@@ -8,6 +8,7 @@
 
 mod fixture;
 mod import;
+mod queries;
 mod resolve;
 
 use std::path::{Path, PathBuf};
