@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState, type DragEvent, type KeyboardEvent } from "react";
+import { exportOpenVault } from "../export/index.ts";
+import { useVaultSession } from "../vault/instance.ts";
 import { useShell } from "../state/index.ts";
 import { useBookmarks, useProjectFilter } from "../state/vaultData.ts";
 import { isBookmarked } from "../bookmarks/model.ts";
@@ -41,6 +43,7 @@ interface MenuState {
 
 export function FileTree({ store }: { store: TreeStore }) {
   const { entries, notice, focusPath, renaming, deleting, revealTick } = store.use();
+  const vaultOpen = useVaultSession((s) => s.phase.phase === "open");
   const expandedList = useShell((s) => s.expandedFolders);
   const setExpanded = useShell((s) => s.setFolderExpanded);
   const activePath = useActivePath();
@@ -186,6 +189,9 @@ export function FileTree({ store }: { store: TreeStore }) {
         </button>
         <button type="button" className="icon-btn" title="New folder" aria-label="New folder" onClick={() => void store.createFolder(dirForNew(focusPath))}>
           {"▤"}
+        </button>
+        <button type="button" className="icon-btn" title="Export vault as zip" aria-label="Export vault as zip" disabled={!vaultOpen} onClick={() => void exportOpenVault()}>
+          {"⇩"}
         </button>
       </div>
       {project && (

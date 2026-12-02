@@ -1,6 +1,7 @@
 // The app's own commands: everything a button, menu or global hotkey does. A new action in the
 // shell gets a command here, so it shows in the command palette with its hotkey.
 import { isBookmarked } from "../bookmarks/model.ts";
+import { exportOpenVault } from "../export/index.ts";
 import { fileTree } from "../filetree/instance.ts";
 import { parentOf } from "../filetree/model.ts";
 import { findPane } from "../layout/model.ts";
@@ -300,6 +301,12 @@ export function registerAppCommands(): void {
   registerCommand({ id: "app:command-palette", name: "Open command palette", hotkey: "Mod-p", noRecent: true, run: () => show("palette") });
   registerCommand({ id: "app:quick-switcher", name: "Open quick switcher", hotkey: "Mod-o", noRecent: true, run: () => show("switcher") });
   registerCommand({ id: "app:open-file", name: "File: Open file…", hotkey: "Mod-Shift-o", run: () => openFileDialog() });
+  registerCommand({
+    id: "vault:export-zip",
+    name: "Vault: Export as zip",
+    when: () => vaultSession.use.getState().phase.phase === "open",
+    run: () => exportOpenVault(),
+  });
   registerCommand({
     id: "app:save-file",
     name: "File: Save file",
