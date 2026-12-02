@@ -11,13 +11,14 @@
     "lint": "eslint .",
     "preview": "vite preview",
     "test": "vitest run",
-    "e2e": "pnpm build && node e2e/layout-persist.mjs && node e2e/paste-note.mjs && node e2e/editor.mjs"
+    "e2e": "pnpm build && node e2e/layout-persist.mjs && node e2e/paste-note.mjs && node e2e/editor.mjs && node e2e/live-preview-blocks.mjs"
   },
   "dependencies": {
     "@codemirror/autocomplete": "6.20.4",
     "@codemirror/commands": "6.11.2",
     "@codemirror/lang-markdown": "6.5.3",
     "@codemirror/language": "6.13.1",
+    "@codemirror/language-data": "6.5.2",
     "@codemirror/search": "6.7.3",
     "@codemirror/state": "6.7.6",
     "@codemirror/view": "6.44.2",
