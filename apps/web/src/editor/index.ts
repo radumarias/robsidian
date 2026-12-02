@@ -15,6 +15,19 @@ export {
   toggleWrap,
 } from "./commands.ts";
 export { continueMarkup, markdownKeymap } from "./keymap.ts";
+export {
+  isLivePreview,
+  livePreview,
+  livePreviewExtensions,
+  LivePreviewWidget,
+  registerRenderers,
+  setLivePreview,
+  syntaxRenderers,
+  toggleLivePreview,
+  type RenderContext,
+  type RevealRule,
+  type SyntaxRenderer,
+} from "./livepreview/index.ts";
 export { htmlToMarkdown, pasteExtension, pasteFilesHandler, pasteSpec, type ClipboardContent } from "./paste.ts";
 export {
   clearMemoryDocuments,
