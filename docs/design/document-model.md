@@ -1039,6 +1039,7 @@ when neither finds a live or trashed entry (E17).
 | Attachment changed and deleted at once | The change wins. An entry held as bytes whose `blob` hash is not the hash its `gone` names is live in the view on every device, with a `Warning` (`resurrected`), and written back as `state ["live"]` when the change descends from the version the delete saw; the device that wrote the new bytes keeps its file. Trash and permanent deletes alike ([Attachments](#attachments), rule 6) | E34a |
 | A delete that saw a change reaches a device before that change | The device's `blob` is not the one the delete saw (it changed the bytes itself, or still has the version that change replaced), so its hash is not `gone` and the view shows the entry for now; `gone` is not in that `blob`'s `seen`, so nothing is written. When the change arrives and wins the register, its hash is `gone` and the delete stands; bytes of the device's own that lost become its copy | E34d |
 | Attachment changed on one device, and changed and then deleted on another | The delete names the other change's hash, and that change won the `blob` register: the entry stays deleted. The first change lost the register to a write that had not seen it, so its device keeps its bytes as a conflict copy, as in E34, instead of trashing or removing them ([Attachments](#attachments), rule 3) | E34b |
+| A note whose file is not UTF-8 any more, deleted for good on another device | Its record is suspended: those bytes are in no document, and the delete named only the note's text. The device that holds them keeps them as a conflict copy, `stem (conflict YYYY-MM-DD).md`, a note held as bytes made as E34's copies are; when the copy cannot be written, the file stays where it is. A delete to the trash moves the file into `.trash/` as for any note, and a delete for good made on that device removes it with the delete (P1-02m) | E22a |
 | A device receives a delete while its file has an outside change not yet merged | It merges the change first. That change is past `gone`, so the note comes back; for an entry held as bytes the merge writes its `blob`, whose hash is then not `gone`, and it comes back too | E34a |
 | Restore from trash | `state ["live"]`; the file moves back; clash rules apply | |
 | Folder delete and a new file in it at once | The new file stays; the folder shows again (view step 3) | E12 |
@@ -1059,6 +1060,10 @@ bytes the delete's replica named, or bytes a change it named had replaced. Any o
 is bytes no other device has seen, and becomes a conflict copy; when the copy cannot be
 written, the file stays where it is (P1-02h). A local delete of an entry held as bytes
 merges an outside change of its file first, so its `gone` names the bytes the user has.
+A note's file whose record is suspended (not UTF-8 any more) holds bytes no document has,
+so a delete for good from another device makes it a copy held as bytes rather than
+removing it; `delete` and `delete_folder` remove it after their commit when the delete is
+made on this device and the file still matches its record (E22a, P1-02m).
 
 In v1 tombstones are never removed from the vault document, and a device keeps the note
 document of a trashed note so that it can be restored. A device may drop the document of
@@ -1563,6 +1568,23 @@ see (b) (a folder also synced by another tool), their two new entries are twins 
 genesis, all bases 0) and merge as in E5. Writing a genesis into `f:o`'s missing document
 instead would let two devices give one note two different first texts.
 
+**E22a. A note whose file is not UTF-8 any more, deleted for good elsewhere.** [P1-02m]
+Before: `f:x {name ["x.md", ...], state ["live"]}`, a note whose document holds `a\n`,
+with its file on A and B.
+Operations: another tool saves A's `x.md` as `café\n` in Latin-1 (hash `h`). A's record is
+suspended with `h`: the note is read-only there with a `notEditable` warning, its document
+keeps `a\n`, and nothing is synced. B deletes `x.md` for good (`state ["deleted", sv]`).
+After: no item of the document is past `gone`, so the delete stands. A's record is
+unchanged, but its bytes are in no document and on no other device: A makes `x (conflict
+2026-12-02).md`, a note held as bytes (`genesis null, blob [h, 5, []]`), moves its file
+there and warns `conflictCopy`, as in E34. B shows the copy and has no file until P4-09
+fetches `h`. Before P1-02m, A removed the file, the only copy of those bytes. With a delete
+to the trash, A moves its file into `.trash/` and makes no copy. Had A deleted the note
+itself, the delete removes A's file with it and nobody makes a copy: its user deleted that
+note on the device that holds those bytes. A file changed again since its record is merged
+first, as before any delete, and one that could not be removed then (a failed removal, or
+a crash between the commit and the removal) becomes the copy.
+
 **E23. `write_file` onto an open note.** [P1-02b]
 Before: as in E19 (`dear ` not yet written).
 Operation: `write_file("x.md", "Hello World!\nSecond line\n", overwrite: true)`.
@@ -1948,10 +1970,11 @@ rule 6, and [Changes made by P1-02h](#changes-made-by-p1-02h)); the number is no
     rename. Two unrelated notes made from the same template text under different names
     then become one note: no text is lost, but a note is. A later row decides whether
     step 3 needs a rename on one side.
-18. A note whose file became bytes that are not UTF-8 has its record suspended with those
-    bytes' hash. A remote permanent delete of the note then finds the record unchanged and
-    removes the file: those bytes were never in the vault document, and are lost. Found by
-    P1-02h's review; it predates that row, and is left to a later row.
+Known limit 18 (the file of a note that became bytes that are not UTF-8, removed by a
+permanent delete made on another device although no document held those bytes) was fixed
+by P1-02m ([Deletion and tombstones](#deletion-and-tombstones), E22a, and
+[Changes made by P1-02m](#changes-made-by-p1-02m)); the number is not reused.
+
 19. Known limit 13 holds for attachments too: on a device where a twin group's keeper is
     trashed and has no file, a member's file is removed, not moved into `.trash/`. Its
     bytes are the keeper's or in the keeper's `seen` (other bytes become a copy), and the
@@ -2235,6 +2258,32 @@ Considered and not used:
   `h1` and back to `h0`): nothing is left that the delete did not see. Every other
   concurrent change leaves another hash. A `gone` that is not a 32-byte hash (none is
   written) counts as another hash, so the entry errs toward coming back.
+
+## Changes made by P1-02m
+
+P1-02m ([#233](https://github.com/radumarias/robsidian/issues/233)) fixes Known limit 18:
+a note whose file is not UTF-8 any more keeps those bytes when another device deletes it
+for good (E22a, and the row "A note whose file is not UTF-8 any more" in
+[Deletion and tombstones](#deletion-and-tombstones)).
+
+| # | Was | Now | Why |
+|---|---|---|---|
+| 1 | The file of a note whose record is suspended was removed on a delete for good, like any note's file whose record is unchanged | It becomes a conflict copy next to the entry, a note held as bytes, with a `conflictCopy` warning, as E34's copies are made (at the entry's `name`, in the folder its `parent` register names); a file whose copy cannot be written stays where it is | The delete named only the note's text. Those bytes are in no document and on no other device, and were lost |
+| 2 | A delete for good made here left the file to files following the view | `delete` and `delete_folder` remove a suspended note's file after their commit, when it still matches its record | Otherwise change 1 would answer the user's own delete with a copy of what they had just deleted |
+
+What does not change: a delete to the trash moves the file into `.trash/`, which keeps the
+bytes; a file changed again since its record is merged first, so text past `gone` brings
+the note back (E7). A twin group's member is not looked at: once its text is in a keeper
+that has its own file here, its file is removed as before, a suspended one included.
+
+Considered and not used:
+
+- **Keeping the file where it is, with its record.** The entry shows nowhere, so the path
+  would stay held by a file no view names, a new note there could never get its file, and
+  the bytes would still be on this device only. The copy is synced like any entry held as
+  bytes.
+- **A copy on every delete for good, this device's own included.** The user deleted the
+  note where its file is; a copy would bring back what they had just deleted.
 
 ## Advisor review
 
