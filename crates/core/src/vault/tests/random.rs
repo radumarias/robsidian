@@ -2601,17 +2601,6 @@ impl World {
                         .bump("known limit 19: a member's file under a trashed keeper");
                     continue;
                 }
-                // Known limit 20: twins merged in the view and not written yet; the member's
-                // file stood for the keeper, and went to the trash with it when the keeper was
-                // trashed before the mark. Only bytes added more than once make twins.
-                if trash.contains(&h)
-                    && self.writes.get(&h).is_some_and(|w| *w > 1)
-                    && self.trashed_gones.iter().any(|(_, g)| *g == h)
-                {
-                    self.stats
-                        .bump("known limit 20: a twin's file in the trash");
-                    continue;
-                }
                 return Err(format!(
                     "lost: attachment bytes {h:?} written on d{d} (to {:?}) are in no file there",
                     v.entry
@@ -2640,8 +2629,8 @@ impl World {
         // Every attachment shown has its bytes in a visible file of some device, unless they
         // went for good: a permanent delete of the entry named them (a restore of a deleted
         // entry, or Known limit 21: the `state` register kept another delete's `gone`), or
-        // the user removed or overwrote them outside the app; or a twin's are in a trash
-        // (Known limit 20). This does not read the version excuses above.
+        // the user removed or overwrote them outside the app. This does not read the version
+        // excuses above.
         let shown: BTreeSet<Hash> = (0..n)
             .flat_map(|d| self.stored_files(d).into_values())
             .map(|b| Hash::of(&b))
@@ -2662,15 +2651,6 @@ impl World {
             if self.removed_outside.contains(&b.hash) {
                 self.stats
                     .bump("shown after its bytes were removed outside");
-                continue;
-            }
-            // Known limit 20: a twin's file went to `.trash/` with its trashed keeper.
-            if in_a_trash.contains(&b.hash)
-                && self.writes.get(&b.hash).is_some_and(|w| *w > 1)
-                && self.trashed_gones.iter().any(|(_, g)| *g == b.hash)
-            {
-                self.stats
-                    .bump("known limit 20: shown, its bytes in a trash");
                 continue;
             }
             return Err(format!(

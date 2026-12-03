@@ -1340,9 +1340,10 @@ and records each trashed or deleted entry's `gone`, the two kinds apart. At the 
   held as deleted, one its view brought back, must stay (B3);
 - a delete to the trash named it, its device saw the delete after the write, and the
   bytes are in that device's `.trash/`;
-- for twins (bytes added more than once), Known limits 19 and 20 of the note: a member's
-  file removed under a trashed keeper whose bytes are in some `.trash/`, or a twin's file
-  in its device's `.trash/` under a trash that named those bytes.
+- for twins (bytes added more than once), Known limit 19 of the note: a member's file
+  removed under a trashed keeper whose bytes are in some `.trash/`. (Known limit 20, a
+  twin's file in its device's `.trash/` under a trash that named those bytes, was excused
+  here too until P1-02n fixed it; see below.)
 
 A write that returns an error but whose bytes the entry's register names was committed
 (its entry may have left the view after it), and counts as `Live`.
@@ -1352,8 +1353,7 @@ written once is the `blob` of two visible entries; every conflict copy's file ho
 its device wrote; and every attachment shown has its bytes in a visible file of some
 device (the advisor's second review, point 3), unless they went for good: a permanent
 delete of the entry named them (a restore of a deleted entry, or Known limit 21), or the
-user removed or overwrote them outside the app; or they are a twin's, in a trash (Known
-limit 20). Each excuse is counted in the statistics. The harness has no
+user removed or overwrote them outside the app. Each excuse is counted in the statistics. The harness has no
 fetch (P4-09), so the existing check that a visible attachment's file holds the register's
 hash is relaxed to "the register's hash or one in its `seen`": a device keeps the version
 it had until the fetch. A file whose hash is neither is a lost record the after-change
@@ -1582,3 +1582,25 @@ The advisor's review of the code, and what was done about each point, is the not
 (step 5 marks only the register the joiner changed, with a test of both reproductions), a
 fourth joiner and the order C, B, D in the three-device test, the cost of a marked entry
 in a clash, and the random joins' oracle with a third device in a quarter of the runs.
+
+## Twin attachment in the trash (P1-02n)
+
+Known limit 20 of the note, fixed as the note's
+[Changes made by P1-02n](document-model.md#changes-made-by-p1-02n) says. Of the row's two
+fixes, the member takes its file back: writing the mark in the trashing transaction
+misses a trash made on a device that does not hold the member, and one that arrives
+before the repair task writes the mark.
+
+- `vault/files.rs`: `give_back`, called by `leave` for a trashed or deleted entry once
+  its file is confirmed unchanged, before `keep_lost`. When the entry is an attachment
+  and the visible entry at its file's path is another attachment with no record here
+  whose `blob` hash is the record's hash, the record moves to it (`DeleteFile`,
+  `PutFile`, one commit) and the file stays. Probe: "member takes its file back from a
+  trashed or deleted keeper".
+- Test: `a_twin_takes_its_file_back_from_a_keeper_trashed_before_the_mark` (trash and
+  delete for good): B's file stood for A's keeper, A trashes it before B writes the mark,
+  and B's file stays at `img.png`. It fails without the fix (`img.png` empty on B).
+- Random runs: both Known-limit-20 excuses are removed (the version in a trash, and the
+  attachment shown with its bytes in a trash).
+- Nothing changes in the vault document or its schema, and nothing in `ops.rs`, so the
+  change stays apart from P1-02l's deletes.
