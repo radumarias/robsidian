@@ -1,6 +1,7 @@
 //! Attachments (P1-02d): E34's conflict copy, made only by the device whose change lost,
 //! E35's merge, and a twin member whose bytes changed before its device saw the merge.
 //! P1-02h: an attachment changed and deleted at once, the change wins (E34a to E34d).
+//! P1-02m: a note whose file is not UTF-8 any more, deleted for good elsewhere (E22a).
 
 use std::collections::BTreeSet;
 
@@ -729,4 +730,110 @@ fn crash_sweep_copy_of_a_deleted_entry() {
             (paths(d), d.bytes(COPY))
         },
     );
+}
+
+/// `café\n` in Latin-1: bytes that are not UTF-8.
+const LATIN: &[u8] = b"caf\xe9\n";
+
+const NOTE_COPY: &str = "x (conflict 2026-12-02).md";
+
+/// Two attached devices that hold the note `path` under one id, A's file since changed
+/// outside the app to bytes that are not UTF-8: A's record is suspended.
+fn suspended(seed: u64, path: &str) -> (Device, Device, FileId) {
+    let env = env_at(seed);
+    let (a, b) = (
+        Device::new(&env, Backend::Memory),
+        Device::new(&env, Backend::Memory),
+    );
+    a.import(path, b"a\n");
+    b.import(path, b"a\n");
+    a.run(a.vault.attach_as_creator()).unwrap();
+    b.join(&a);
+    let x = a.id(path);
+    assert_eq!(b.id(path), x);
+    a.write_outside(path, LATIN);
+    let events = a.events(|a| {
+        a.run(a.vault.check_path(Device::path(path))).unwrap();
+        a.settle();
+    });
+    assert_eq!(warnings(&events, ErrorCode::NotEditable), 1, "{events:?}");
+    assert!(a.run(async { a.vault.inner().model.lock().await.files[&x].suspended }));
+    (a, b, x)
+}
+
+/// E22a, the row's "Done when": B deletes `x.md` for good, a delete of the note's text,
+/// while A's file holds bytes that are not UTF-8 and were never in the note's document.
+/// A keeps them as `x (conflict 2026-12-02).md`, a note held as bytes, with one
+/// `conflictCopy` warning; B has the entry and no file until P4-09 fetches the bytes.
+/// With a delete to the trash, A's bytes go to its `.trash/` as before. Before P1-02m, A
+/// found its record unchanged and removed the file, the only copy of those bytes.
+#[test]
+fn e22a_a_remote_permanent_delete_keeps_a_suspended_notes_bytes() {
+    for mode in [DeleteMode::Permanent, DeleteMode::Trash] {
+        let (a, b, x) = suspended(0x0D22, "x.md");
+        delete(&b, x, mode);
+        let (ea, eb) = exchanged(&a, &b);
+        let what = format!("{mode:?}");
+        assert!(
+            matches!(state(&a, x), FileState::Deleted(_) | FileState::Trashed(_)),
+            "{what}"
+        );
+        assert_eq!(a.bytes("x.md"), None, "{what}");
+        assert_eq!(warnings(&eb, ErrorCode::ConflictCopy), 0, "{what}");
+        if mode == DeleteMode::Trash {
+            for d in [&a, &b] {
+                assert_eq!(paths(d), set(&[]), "{what}");
+            }
+            assert_eq!(a.bytes(".trash/x.md").as_deref(), Some(LATIN), "{what}");
+            assert_eq!(warnings(&ea, ErrorCode::ConflictCopy), 0, "{what}");
+            continue;
+        }
+        for d in [&a, &b] {
+            assert_eq!(paths(d), set(&[NOTE_COPY]), "{what}");
+        }
+        assert_eq!(a.bytes(NOTE_COPY).as_deref(), Some(LATIN));
+        assert_eq!(b.bytes(NOTE_COPY), None);
+        assert_eq!(warnings(&ea, ErrorCode::ConflictCopy), 1, "{ea:?}");
+        let copy = a.id(NOTE_COPY);
+        let rec = a.snapshot().0.files[&copy].clone();
+        assert_eq!(rec.kind, crate::api::FileKind::Note);
+        assert_eq!(rec.genesis, None);
+        assert_eq!(blob(&a, copy), (Hash::of(LATIN), vec![]));
+        // A note held as bytes now, not a suspended note: its record says so.
+        let record = a.run(async { a.vault.inner().model.lock().await.files[&copy].clone() });
+        assert!(!record.suspended && record.envelope.is_none());
+        let err = a.run(
+            a.vault
+                .write_file(Device::path(NOTE_COPY), b"q\n".to_vec(), true, None),
+        );
+        assert!(err.is_ok(), "{err:?}");
+    }
+}
+
+/// E22a's last sentence: a delete for good made on A, the device whose file is not UTF-8,
+/// removes the file with the delete, of the note or of its folder; nobody makes a copy.
+#[test]
+fn e22a_a_local_permanent_delete_removes_a_suspended_notes_file() {
+    for path in ["x.md", "f/x.md"] {
+        let (a, b, x) = suspended(0x0D23, path);
+        let ea = a.events(|a| {
+            if path == "x.md" {
+                delete(a, x, DeleteMode::Permanent);
+            } else {
+                a.run(
+                    a.vault
+                        .delete_folder(Device::path("f"), DeleteMode::Permanent),
+                )
+                .unwrap();
+            }
+        });
+        let (ea2, eb) = exchanged(&a, &b);
+        for d in [&a, &b] {
+            assert_eq!(paths(d), set(&[]), "{path}");
+            assert_eq!(d.bytes(path), None, "{path}");
+        }
+        for e in [&ea, &ea2, &eb] {
+            assert_eq!(warnings(e, ErrorCode::ConflictCopy), 0, "{path}: {e:?}");
+        }
+    }
 }

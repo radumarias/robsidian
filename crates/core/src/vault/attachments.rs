@@ -30,7 +30,9 @@ pub(crate) fn lost(record: &DiskRecord, blob: Option<&Blob>) -> bool {
 /// visible `beside` gives its path; one that shows nowhere (trashed, deleted, or its
 /// folder not arrived) gives its `name` register, and the folder its `parent` register
 /// names, which then shows again (E12), or the root when that folder is not known here.
-/// The vault-document change is made in memory; the caller commits the rows.
+/// The vault-document change is made in memory; the caller commits the rows. The file of
+/// a suspended note becomes a note held as bytes (E22a): its record is no longer
+/// suspended, and has no envelope.
 fn copy_rows(m: &mut Model, id: FileId, beside: FileId) -> Result<Option<(VaultPath, Vec<Row>)>> {
     let Some(record) = m.files.get(&id).cloned() else {
         return Ok(None);
@@ -95,7 +97,14 @@ fn copy_rows(m: &mut Model, id: FileId, beside: FileId) -> Result<Option<(VaultP
     let commit = m.change_vault(Source::Repair, |vd, txn| vd.insert_file(txn, copy, &new));
     let mut rows: Vec<Row> = commit.into_iter().map(Row::Commit).collect();
     rows.push(Row::DeleteFile(id));
-    rows.push(Row::PutFile(copy, record));
+    rows.push(Row::PutFile(
+        copy,
+        DiskRecord {
+            envelope: None,
+            suspended: false,
+            ..record
+        },
+    ));
     Ok(Some((path, rows)))
 }
 

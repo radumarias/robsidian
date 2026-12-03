@@ -555,8 +555,12 @@ pub(crate) fn assert_converged(a: &Device, b: &Device) {
             assert!(keys.insert(key), "two siblings share the key of {path}");
         }
     }
+    let snapshot = a.snapshot().0;
     for (id, path) in &view {
-        if !path.to_ascii_lowercase().ends_with(".md") {
+        // Attachments, and notes held as bytes, have no text.
+        if !path.to_ascii_lowercase().ends_with(".md")
+            || snapshot.files.get(id).is_some_and(|r| r.blob.is_some())
+        {
             continue;
         }
         let ta = a.text(*id);

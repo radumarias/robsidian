@@ -981,7 +981,8 @@ The matching steps are the note's; their numbers are given.
    is matched on either side. A path-matched entry's registers are not written.
 5. **Notes by genesis** (step 3). Among the visible notes with a document still
    unmatched, a local and a shared note with the same non-null genesis, each the only
-   one with it on its side. For `name` and then `parent` (the value mapped): local `base`
+   one with it on its side; since P1-02i, not when both first paths are known and differ
+   ([Join matching: notes from one template](#join-matching-notes-from-one-template-p1-02i)). For `name` and then `parent` (the value mapped): local `base`
    0, nothing; local `base` above 0 and shared `base` 0, write `[local value, R, shared
    rev, user]` (E32); both above 0, nothing (E32a). A register not written leaves the
    joiner's file to move.
@@ -1226,7 +1227,7 @@ The advisor's second review, of the diff, found nothing that blocks; it agreed o
 | # | Point | What was done |
 |---|---|---|
 | S1 | R3's envelope hint is in memory only: a crash between the commit and the shared note's first write leaves that file with `\n` and no BOM, the copy keeping the user's envelope | Known limit 16 of the note; nothing is lost |
-| S2 | Step 3 pairs two unmatched notes with one unique non-null genesis even when neither side recorded a rename: two notes from one template text become one | Known limit 17 of the note; a later row decides |
+| S2 | Step 3 pairs two unmatched notes with one unique non-null genesis even when neither side recorded a rename: two notes from one template text become one | Known limit 17 of the note; a later row decides (P1-02i, which fixed it) |
 
 ## Attachments: change wins over delete (P1-02h)
 
@@ -1447,3 +1448,137 @@ Answered by the review ([Advisor review (P1-02h)](document-model.md#advisor-revi
 
 The advisor approved the code with nothing blocking; its eight points and what was
 done are in [Advisor review 2 (P1-02h)](document-model.md#advisor-review-2-p1-02h).
+
+## Join matching: notes from one template (P1-02i)
+
+Row P1-02i ([#226](https://github.com/radumarias/robsidian/issues/226)). It needs P1-02d,
+merged.
+
+> **Done when** (docs/plan/tasks-v1.md): A unit test of two template notes under
+> different names on two devices joins them as two notes, the join examples E27 to E33
+> still pass, and Known limit 17 is gone from the note.
+
+The design is steps 3 and 5 of the note's [Matching](document-model.md#matching), the
+[first path](document-model.md#words-used-here),
+[Why step 3 compares first paths](document-model.md#why-step-3-compares-first-paths), E32b
+to E32d, Known limits 14, 22 and 23, and
+[Changes made by P1-02i](document-model.md#changes-made-by-p1-02i). This section was
+written for the advisor's review before the code and revised after it
+([Plan review](#plan-review-p1-02i)) and after the review of the code
+([Code review](#code-review-p1-02i)).
+
+### The rule
+
+Step 3 keeps its pairs (the same non-null genesis, the only one with it on each side,
+among the visible notes with a document that step 2 left), and drops a pair when both
+notes' first paths are known and their keys differ. A first path is known when:
+
+1. the file's `name` and `parent` registers have `base` 0; their `rev` is the file's
+   birth;
+2. no folder its `parent` register names, followed through each folder's own `parent`
+   register to the root whatever the folders' states (the chain `view::path_in`
+   follows), has a `name` or `parent` with `base` above 0 and a `rev` at or above that
+   birth; a folder not in the snapshot, or a chain that does not end, makes it unknown;
+3. and the view shows the file at exactly (not by key) the path `view::path_in` gives
+   from those registers. `first_path` returns that path.
+
+Point 2 goes beyond the row's suggestion: a folder renamed above a note moves it without
+touching the note's registers (E32c). Its `rev` bound is the advisor's point 3: a folder
+renamed before the note was made did not move it. Point 3 makes a repair count whether or
+not it is written: a clash rename or a cycle break the view decided moves the file in the
+view only until it is written, and then its `base` counts in point 1 or 2; a folder
+merge, written or not, shows the file under the keeper folder's path, which point 3
+compares. Repairs count as users' writes do.
+
+A dropped pair is two unmatched notes, and the existing steps place them: the local note
+is a new shared entry with its own id (step 5, `LocalPlan::Kept`), and the shared one is
+open to step 6, which can match a local tombstone to it by path and genesis (E32d), and is
+otherwise written on the joiner as any unmatched shared file.
+
+Step 5 (the advisor's blocking point): a local note it adds whose first path the joiner
+does not know, among those step 3 could read (a document and a non-null genesis), is
+inserted with `base` 1 on the register the joiner changed: `name` when the local `name`
+has `base` above 0, `parent` when the local `parent` has, and `parent` when neither has
+(a folder above it, a repair or the view moved it). The other register keeps `base` 0, so
+that step 3's registers still write a later joiner's rename or move onto it (the second
+review's blocking point). Folders and other entries are inserted as before.
+
+### In the code
+
+| Where | Change |
+|---|---|
+| `model/join.rs` | `first_path(s: &Snapshot, view: &View, id: FileId) -> Option<VaultPath>`: points 1 to 3, the chain walked at most `s.folders.len() + 1` steps. `Planner::created_apart(l, s)`: `first_path` of the local note (local snapshot and view) and of the shared one (shared snapshot and `sview`) both `Some` with different `key()`; `match_files` keeps a unique genesis pair unless it holds. `Planner::first_path_marks(l) -> (u64, u64)`: for a note with a document and a genesis whose local `first_path` is `None`, the `base` of its `name` and `parent` as step 5 above gives it, else `(0, 0)`; step 5 writes `Reg::user(name, R, name_base)` and `Reg::user(parent, R, parent_base)`. `registers` runs only for the pairs kept, and step 6 reads what is left |
+| `vault/tests/join.rs` | The device tests below, and the random joins' model |
+
+No change to persistence, the API or the editor. The vault document gains no field: one
+create in it can carry `base` 1, which only the twin merge's `base` 0 test and step 3 read.
+
+### Crash windows
+
+| Window | What happens |
+|---|---|
+| A rename or move in the provisional vault, between its commit and its file move | Its registers commit with its op-log rows before any file moves, and recovery at open finishes the moves. So no file is at a new path while its registers hold the old one, and a rename made in the app is never read as a template's note |
+| The join, before its commit | Nothing is stored. The join runs again from the start on the same provisional state and the shared state as downloaded; `plan_join` is pure, so it keeps and drops the same pairs and marks the same notes |
+| The join, after its commit | The local note of a dropped pair is a new shared entry, inserted with its mark in the plan's one vault update, and its file is already at its path; nothing moves. Step 3 does not run again |
+| A repair decided by the view and not written when the join plans, on either side | Point 3: the first path is unknown before the write and after it, so the plan is the same either way |
+
+### Tests
+
+| Test | Checks |
+|---|---|
+| `e32b_two_notes_from_one_template_stay_two` | The row's "Done when". A imports `Meeting Ana.md` and B `Meeting Bob.md`, one template text; unedited, and with a line added on each. B joins: no alias, no rule, no `FileIdReplaced`, B's id unchanged; after converging, both devices show both paths, each with its own text, and both entries carry the template's genesis. Fails with the rule taken out |
+| `e32c_a_folder_renamed_on_one_side_still_matches` | A renames `Projects` to `Work` before attaching; and B instead. B's id is an alias of A's, R0, one note: at `Work/Ideas.md`, or at `Projects/Ideas.md` when B renamed; both folders show on both (Known limit 23). Fails with point 2 taken out |
+| `e32d_a_rename_outside_read_as_delete_and_create` | On B, unedited: step 6 trashes A's `Ideas.md`, one note at `Ideas 2025.md`, B's new id kept; on B with A's edit: both names, A's edit kept; on A: both names, B's id kept; on A with both edited: two notes, each with its own edit |
+| `a_later_joiner_still_reads_the_first_joiners_rename` | The blocking point. A attaches without the note; B renamed the note, or the folder above it (also into a folder A had), and joins: no alias, and the shared entry's `name` or `parent` has `base` above 0; C and D hold the note unrenamed and join after it: each id is an alias of B's, and after exchanges among all four every device shows one note at B's path. The note and folder variants also run in the order C, B, D: B's and D's ids are aliases of C's, one note, at B's path for the note and at C's for the folder (Known limit 23). Fails with step 5's mark taken out, and the folder runs with point 2 taken out |
+| `a_later_joiners_rename_is_kept_over_the_first_joiners_move` | The second review's blocking point. B renamed the folder above the note (`Projects` to `Work`), or moved the note into `Work`, and joins; C renamed the note to `Plan.md` and joins: C's id is an alias of B's, the shared `name` is `Plan.md` above `base` 0, and every device shows one note at `Work/Plan.md`. Fails with the mark always on `name` |
+| E27 to E33, E32 and E32a included, the mixed fixture's rescan and crash sweep, two joiners | Unchanged, and pass |
+| `model::join` unit test `step_3_keeps_apart_notes_created_at_two_paths` | One pair at a time: both at known first paths with different names, apart (`Kept`, no rule); renamed here, renamed there, moved there, matched; a folder above renamed there, and moved here, after the note, matched; a folder above renamed before the note, apart; a clash the view renames, not written, matched under `CaseMode::Key` and apart under `Exact`; a note under a folder merged into one named in another case, matched under `Key` and apart under `Exact`; first paths equal by key while step 2's key match was ambiguous, matched. Fails with the rule, point 2, the `rev` bound, or point 3 taken out |
+| `model::join` unit test `step_5_keeps_a_first_path_unknown` | Step 5's `base` on `name` and `parent`: `name` for a note renamed here, also under a folder renamed after it; `parent` for a note moved here, and for one under a folder renamed after it; both for a note renamed and moved; none for a note at its first path, one under a folder renamed before it, and an empty note. Fails with the mark taken out, with it always on `name`, or with the `rev` bound taken out |
+| `join_random_runs` | The advisor's Q6. Each side keeps its own record: each note's first text, and whether it was renamed (the result of `rename`, no longer dropped) or is under a folder renamed after it; `random_side` gains a folder rename (`e` to `f`, from a generator of its own so that the other cases stay as they were) and a note made in the renamed folder after it. The run expects B's alias for each of its visible notes exactly as the record gives it (A's note at the same path; else A's only unmatched note with its first text, when B's is the only one too and either was renamed; else none) and checks both directions against the join's aliases. In a run where neither side renamed, the visible paths after the join are both sides' paths and the copies, less the notes step 6 trashed. Both outcomes, pairs kept apart and pairs matched through a rename, are counted, and 64 runs must reach each (7 and 7). Step 2 is modelled by the exact path, as no two names in the runs are equal by key only; a note a side shows without having recorded it (made anew by an outside change) is recorded as made where it is, with the first text the device stored. In a quarter of the runs a third device C, with a history from its own generator, joins once A and B agree: its aliases are expected as above against the shared vault as the test saw it (A's notes B matched nothing into and the notes B added keep their records; a note B matched into A's and a copy are not checked), and the three devices must agree with every marker once and each device's attachment bytes kept. Fails with the rule taken out in 64 runs, and with point 2, the `rev` bound or step 5's mark taken out in 2,000 |
+
+Each fix was taken out alone (the rule, point 2, the `rev` bound, point 3, step 5's mark,
+and the mark put always on `name`), and the tests named above fail without it.
+
+### Changes to other files
+
+| File | Change |
+|---|---|
+| `docs/design/document-model.md` | Decision 9, the first path in [Words used here](document-model.md#words-used-here), the meaning of `base` and rule 6 of the vault document, Matching steps 3 and 5, [Why step 3 compares first paths](document-model.md#why-step-3-compares-first-paths) with its crash windows, E32b to E32d, Known limit 14, Known limit 17 removed, Known limits 22 and 23, the P2-04 requirement row, [Changes made by P1-02i](document-model.md#changes-made-by-p1-02i), [Advisor review (P1-02i)](document-model.md#advisor-review-p1-02i), [Advisor review 2 (P1-02i)](document-model.md#advisor-review-2-p1-02i), and S2 of the P1-02d review |
+| `docs/plan/tasks-v1.md` | Nothing: the row's work and check are as written. P2-04's row and a row for Known limit 23 are filed apart from this branch |
+
+### Checks
+
+```sh
+cargo test -p robsidian-core --lib -- vault::tests::join model::join
+ROBSIDIAN_JOIN_RUNS=2000 cargo test --release -p robsidian-core --lib join_random_runs
+cargo test -p robsidian-core --lib
+ROBSIDIAN_PROP_RUNS=10000 cargo test --release -p robsidian-core --lib random_runs_converge
+cargo fmt --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo build -p robsidian-core -p robsidian-core-wasm --target wasm32-unknown-unknown
+```
+
+All pass: the join and pure tests (38), the 2,000 random joins in release (every rule;
+267 pairs kept apart, 238 matched through a rename; 491 runs with a third device, 4 of
+its notes matched through step 5's mark), `cargo test --lib` (421 passed, 4 ignored, on
+`main` with P1-02j), the 10,000 random runs in release, `cargo fmt --check`, clippy and
+the wasm32 build.
+
+### Plan review (P1-02i)
+
+The advisor's review of the plan, and what was done about each point, is the note's
+[Advisor review (P1-02i)](document-model.md#advisor-review-p1-02i): the blocking point
+(step 5's mark, and the three-device test), the comparison made exact, the scale of what
+the rule gives up, the folder's `rev` bound, the split folder of Known limit 23, the
+joiner's case mode, and the random joins' model. The questions this section asked were
+answered there: the rule is agreed with the blocking point; repairs count as moves;
+renames outside the app read as a delete and a create are acceptable; Known limit 22 is
+acceptable for v1; Known limit 23 is recorded, and its row is filed apart.
+
+### Code review (P1-02i)
+
+The advisor's review of the code, and what was done about each point, is the note's
+[Advisor review 2 (P1-02i)](document-model.md#advisor-review-2-p1-02i): the blocking point
+(step 5 marks only the register the joiner changed, with a test of both reproductions), a
+fourth joiner and the order C, B, D in the three-device test, the cost of a marked entry
+in a clash, and the random joins' oracle with a third device in a quarter of the runs.
