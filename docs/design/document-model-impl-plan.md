@@ -1447,3 +1447,147 @@ Answered by the review ([Advisor review (P1-02h)](document-model.md#advisor-revi
 
 The advisor approved the code with nothing blocking; its eight points and what was
 done are in [Advisor review 2 (P1-02h)](document-model.md#advisor-review-2-p1-02h).
+
+## Attachment deletes, every `gone` kept (P1-02l)
+
+Row P1-02l ([#232](https://github.com/radumarias/robsidian/issues/232)). It needs P1-02h,
+merged.
+
+> **Done when** (docs/plan/tasks-v1.md): Three-device unit tests for two deletes with each
+> winner and for a delete racing a written resurrection pass, the random runs'
+> Known-limit-21 excuse is removed and they pass, and Known limit 21 is gone from the note.
+
+The design is [Changes made by P1-02l](document-model.md#changes-made-by-p1-02l). This
+section was written for the advisor's review before the code.
+
+### The rule
+
+An entry's deletes are the `del:<client>` keys of its entry, plus its `state` register
+when that holds a format-2 delete. Each delete names what it deleted: a note's state
+vector, or an entry's version (`gone` the hash, and `seen`). The view reads each one:
+
+| Delete | Applies when | Settled when |
+|---|---|---|
+| Of an entry held as bytes, with `seen` | The `blob` register's hash is `gone` and its `seen` is the delete's `seen` | `gone` is in the `blob`'s `seen` at index `i`, and `seen[i+1..]` agrees with the delete's `seen` on the length both have (both deduplicated, as `Blob::after` does) |
+| Of an entry held as bytes, format 2 (no `seen`) | The `blob` register's hash is `gone` (P1-02h's rule) | `gone` is in the `blob`'s `seen` (P1-02h's `final_return`) |
+| Of a note | This device's document has no item past `gone`, the `rw` ranges of the note and its group left out | When answered |
+| Of an entry with no `blob` and no document here | Always | Never |
+
+An entry is hidden while some delete applies: deleted for good when one of those is for
+good, else trashed. When none applies it is in `View.revived` and counts as live. The
+settled deletes are removed by `Repair::Resurrect(id, keys)`, whether or not the entry
+comes back. A twin group's member is still not read.
+
+Who removes which deletes, in the transaction of its own write:
+
+| Write | Removes | Adds |
+|---|---|---|
+| A delete (`delete`, `delete_folder`, the scan's outside delete, E22 (b) in `write_file` and in an outside change, the join's trash of a shared note at its genesis, the undo of a failed create, op-log recovery) | The deletes it covers: for bytes, those whose version is its own or that its own version settles; for a note, those whose `gone` its `gone` contains (`covers_except` with no exceptions) | `del:<own client>` |
+| A restore | Every delete it sees | Nothing |
+| A change of bytes (`overwrite_entry`, `bytes_changed`) | The deletes its new version settles | Nothing |
+| The repair task | The settled deletes (`Repair::Resurrect`) | Nothing |
+
+Removing the format-2 delete writes `state ["live"]` with `try_update`; removing a `del:`
+key is `MapRef::remove`, which writes nothing when the key is gone already. "Own client"
+is the client id of the vault document the transaction writes (`txn.doc().client_id()`).
+
+### In the code
+
+| Where | Change |
+|---|---|
+| `model/vaultdoc.rs` | `FORMAT` 3. `DelKey { State, Client(u64) }`, `Delete { permanent, gone, seen: Option<Vec<Hash>> }`. `FileRec.state` becomes `FileRec.deletes: BTreeMap<DelKey, Delete>`, with `FileRec::status() -> Status { Live, Trashed, Deleted }` from all its deletes (deleted for good when one is) for the readers that need no `gone`: `restore`, the random runs' `Restore`, join's tombstone match, `after.rs`'s keeper check, `ops::is_dead`. A `del:` key whose suffix is not a number, or whose value does not decode, is not a delete (as a mark key). `VaultDoc::delete_file(txn, id, Delete)`: removes the covered deletes, inserts `del:<client>`. `VaultDoc::undelete(txn, id, keys)`: removes those keys. `set_file_state` goes. `insert_file` writes `state ["live"]` and the entry's `del:` keys. `Repair::Resurrect(FileId, Vec<DelKey>)` |
+| `model/view.rs` | `applies(rec, key, facts)`, `settled(rec, key, facts)`. `LocalFacts.past_gone` becomes a set of `(FileId, DelKey)`. `compute` pushes `Resurrect` with the settled keys and removes them from its working copy; an entry left with no applying delete is live and in `revived`. `View.dead: BTreeMap<FileId, DeleteMode>` holds the mode of each hidden entry that has an applying delete, for `files::leave`. `brought_back` and `final_return` become per delete |
+| `vault/after.rs` | `compute_view` asks `outside::past_gone` per delete |
+| `vault/outside.rs` | `past_gone(m, id, gone, rewrites)` for one `gone`. `bytes_changed`: removes the deletes its version settles instead of writing `live`; its E22 (b) goes through `delete_file` |
+| `vault/ops.rs` | `gone_of` returns the `Delete` (with `seen` for bytes). `delete`, `delete_folder`, `restore`, `overwrite_entry` and the failed create use `delete_file` and `undelete` |
+| `vault/scan.rs`, `vault/oplog.rs`, `model/join.rs` | Their deletes go through `delete_file`. Join's `past_gone` over shared tombstones is per delete; its `Trashed(gone)` write of a shared note at its genesis covers nothing older |
+| `vault/files.rs` | `leave` reads `View.dead` for trash or remove, not `rec.state` |
+| `vault/tests/*`, `model/*` tests | Entries made with `state: FileState::X` use a helper that gives the matching `deletes` |
+
+### Crash windows
+
+None is new. Each write above is the one transaction it was before, with key removals in
+place of a register write. A crash before it leaves the deletes as they were; the next
+after-change step decides again, and the repair task removes settled deletes again.
+
+### Random runs
+
+`World::poll` notes every delete each device holds, not the `state` register's one:
+`gone_seen` and `trashed_gones` take each delete's `gone`. The excuse "shown after a
+permanent delete named its bytes (or limit 21)" becomes "restored after a permanent
+delete named its bytes": it holds only for an entry (or its keeper) that a `Restore` op
+restored while the device's snapshot of it had a delete for good naming those bytes. The
+oracle records such restores. Nothing else changes in the oracle or the generator.
+
+`attachment_two_deletes_one_before_the_change` keeps its op list and now asserts the
+entry stays deleted, with no excuse counted. A run of 10,000 asserts that a delete was
+removed by a resurrection while another delete kept the entry hidden, and that a
+resurrection was written while a new delete was made at once (`testkit::probe`).
+
+### Tests
+
+`vault/tests/attachments.rs`, on three devices from `plot_on` (`H0` on each):
+
+| Test | Checks |
+|---|---|
+| `kl21_two_deletes_each_winner` | The row's "Done when", first half. A writes `H1`; B, which has only `H0`, deletes for good; C gets `H1` and deletes for good. Delivered in every order, with seeds that put B's and C's client ids both ways round: hidden on all three; B's key removed, C's stands; no `resurrected` standing. Also with B's delete to the trash: trashed nowhere, deleted for good. Fails before the fix in one of the two orders |
+| `kl21_a_delete_racing_a_written_resurrection` | The row's "Done when", second half. A writes `H1`; B deletes `H0`; C gets both and writes the resurrection; A gets B's delete, sees the entry back and deletes it (its `gone` `H1`) before C's write reaches it. Both client-id orders: hidden on all three, A's key stands, B's removed |
+| `kl21_a_change_back_racing_a_delete` | A writes `H1`, which reaches C; B deletes `H0`; C, which has not seen the delete, writes `H0` again. With C's resurrection written before C's change back, and after it: live with `H0` on all three, every delete removed |
+| `a_delete_over_one_waiting_for_its_change_keeps_it` | E34d plus a delete: C holds `H2` and B's delete of `H1` (not arrived); C's user deletes `H2`. When `H1` wins, B's delete applies; when `H2` wins, C's does. Both: hidden |
+| `a_trash_and_a_delete_for_good_at_once` | Deleted for good on every device; and a delete for good made from the trash removes the trash's key |
+| `a_restore_racing_a_delete` | A restores what B trashed while C deletes it again: C's delete stands |
+| `a_format_2_delete_is_read_and_taken_away` | A vault document with `state ["deleted", H0]` and `meta.format` 2: read as one delete; a change brings it back and writes `state ["live"]`; the first write raises `meta.format` to 3 |
+
+`vault/tests/notes.rs` (or the deletion tests' file): `two_note_deletes_one_before_an_edit`
+and `a_note_delete_racing_its_resurrection`, the same two cases for a note.
+
+`model::view` unit tests: each row of the rule's table, `View.dead`'s mode, a settled
+delete removed while another applies. `model::vaultdoc` unit tests: a removal made at
+once with the same client's new delete keeps the new delete; a `del:` key that does not
+decode is not a delete; `insert_file` round-trips the deletes.
+
+### Changes to other files
+
+| File | Change |
+|---|---|
+| `docs/design/document-model.md` | The vault document's shape (`meta.format` 3, the `del:` keys, the `state` row), rules for writing it (4: a delete's key is removed when taken away; 5: format 3), The view's resurrection paragraph, the deletion table, Attachments rule 6, E6, E7 and E34a to E34d where they say `state`, Known limit 21 removed ("Known limit 21 (...) was fixed by P1-02l (...); the number is not reused."), the P4-02 requirement row, and the advisor's review |
+| `docs/design/core-api.md` | `resurrected` and `restore`, if their wording names the `state` register |
+| `docs/plan/tasks-v1.md` | P4-02's row: "an entry is a tombstone only while one of its deletes applies" in place of the `blob`-hash wording. The issue text for #73 is written to the scratchpad for the owner |
+
+### Checks
+
+```sh
+cargo fmt --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test -p robsidian-core --lib
+ROBSIDIAN_PROP_RUNS=10000 cargo test --release -p robsidian-core --lib random_runs_converge
+cargo build -p robsidian-core -p robsidian-core-wasm --target wasm32-unknown-unknown
+```
+
+### Questions for the advisor
+
+1. The note side has the same fault (change 8 of the note). The schema change covers both
+   kinds at no extra cost, and keeping notes on the register means two ways to store a
+   delete. Is fixing it here within the row, or should notes stay as they were and the
+   fault become a known limit for another row?
+2. A delete of bytes names a version, the hash and `seen` together, so that a change back
+   does not delete again (Known limit 21's third case). Is equality of hash and `seen`
+   enough, given the repeat it misses (the same nine hashes again)? And is "settled" by
+   the chain in `seen` right, or should it stay P1-02h's "`gone` is in `seen`"?
+3. One key per client, taken away by removal. Is there an order of updates in which a
+   removal takes away a delete it did not see?
+4. A delete removes only the deletes it covers (change 4), a restore every delete it sees
+   (change 6). Is the asymmetry right, and does a restore made at once with a delete
+   it did not see standing match what users expect?
+5. The mode: deleted for good when a delete for good applies. A trash that wins errs
+   toward keeping but leaves an emptied trash full on a device that does not cover the
+   trash's delete. Which?
+6. The repair removes a settled delete also while another delete keeps the entry hidden.
+   Any reason to wait until the entry comes back?
+7. A format-2 delete is read in place by its hash alone, with no migration at the raise.
+   Acceptable, given that no format-2 vault has been synced?
+8. A `del:` value that does not decode is not a delete, so the entry errs toward showing.
+   Or should the entry be in `bad`, out of the view?
+9. The random runs' excuse becomes "restored after a delete for good named its bytes".
+   Is that narrow enough, or should a restore of an entry deleted for good also be made to
+   keep the bytes (outside this row)?

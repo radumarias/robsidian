@@ -2343,6 +2343,76 @@ Considered and not used:
 - **A copy on every delete for good, this device's own included.** The user deleted the
   note where its file is; a copy would bring back what they had just deleted.
 
+## Changes made by P1-02l
+
+P1-02l ([#232](https://github.com/radumarias/robsidian/issues/232)) fixes Known limit 21:
+the `state` register keeps one delete, so a delete that saw a change can be undone, and
+one that did not can stand. Every delete is now kept, each under a key of its own, and a
+write takes away only the deletes it answers. Proposed before the code; the
+[implementation plan](document-model-impl-plan.md#attachment-deletes-every-gone-kept-p1-02l)
+says where each point goes.
+
+Words used below:
+
+- A **delete** is one user's (or one flow's) delete of an entry: its mode, to the trash or
+  for good, and its `gone`.
+- The **version** of an entry held as bytes is its `blob` register's hash and `seen`
+  together. A delete names the version its replica held.
+- A delete **applies** when it still deletes the entry: for an entry held as bytes, the
+  `blob` register holds the version it names; for a note, this device's document has no
+  item past its `gone` (link rewrites listed in `rw` left out, as before).
+- A delete is **answered** when it does not apply, and **settled** when it can never
+  apply again: for an entry held as bytes, the `blob` register's version descends from
+  the version it names (its hash is in `seen`, and the hashes after it there agree with
+  the delete's own `seen` as far as both go); for a note, as soon as it is answered, since
+  items are never taken out of a state vector.
+
+| # | Was | Now | Why |
+|---|---|---|---|
+| 1 | A file entry's `state` register held one delete, `["trashed", gone]` or `["deleted", gone]`, and a restore or a resurrection wrote `["live"]` over it | Each delete is a key of its own on the entry, `del:<client>`, keyed by the client id of the writer's vault document: `["trashed" or "deleted", gone]`, and for an entry held as bytes `["trashed" or "deleted", gone, seen]`. A write that takes a delete away removes its key (`MapRef::remove`). The `state` register is written `["live"]` at creation and is otherwise read only as a delete of format 2 | Two deletes made at once both survive the merge, so the rule can read each one. A removal takes away only the item it saw: a later delete by the same client, made at once, stays |
+| 2 | An entry held as bytes came back when its `blob` hash was not the hash its `gone` names | It is hidden while at least one of its deletes applies, and comes back (the view counts it live, with a `resurrected` warning) when every delete is answered. A delete names a version, the hash and `seen` together: a change back to the bytes a delete named makes another version, so it does not apply again | Two deletes, one before a change and one after it: the second applies and the entry stays deleted, whichever device's key sorts first (Known limit 21, first case). A device that saw the change and not the delete changes the bytes back: its version is not the one the delete named, and the entry stays live on every device whatever was written first (third case) |
+| 3 | A resurrection wrote `state ["live"]`, which took away every delete, also one made at the same time by a user who saw the entry back | The repair task removes the keys of the settled deletes, and only those (`Repair::Resurrect(id, keys)`). It does so also when another delete still applies and the entry stays hidden | A new delete made at once with the resurrection has its own key, which the repair did not see, so it stands (Known limit 21, second case) |
+| 4 | A delete wrote its `state` over the one before | A delete removes the deletes it saw that it covers, and adds its own: for an entry held as bytes, the deletes whose version is its own or one its own descends from; for a note, the deletes whose `gone` its own `gone` contains. Other deletes stay | A delete made over an earlier one that waits for the change it saw (E34d) must not take it away: when that change arrives and wins, the earlier delete applies |
+| 5 | A change of bytes on an entry that is not live wrote `state ["live"]` with the `blob` (P1-02h's B3) | It removes, in the same transaction, the deletes its new version settles (those whose version its version descends from). A delete that waits for the change it saw stays | B3 kept a change back to the deleted bytes from deleting the entry again. With versions it cannot: the change back is a new version |
+| 6 | A restore wrote `state ["live"]` | A restore removes every delete it saw. A delete made at the same time, which the restore did not see, stands | The user restored what was in their trash; a delete they did not see is not theirs to undo |
+| 7 | Trash or for good was the mode of the one delete the register kept | An entry is deleted for good when a delete for good applies, else trashed when a trash applies. A delete for good made from the trash covers the trash's delete and removes it (point 4) | A delete for good made from the trash works on a device that holds the vault update before the note items the trash had, where it does not cover the trash's delete; two deletes made at once in two modes give one answer on devices that hold the same state |
+| 8 | A note came back when this device found its document edited past `gone`, and the write took every delete away | The same rule per delete: a note comes back when every delete is answered here, and the repair removes the keys of the answered ones | The note side had the same fault, found while writing this: two deletes of a note, one before an edit and one after it, brought the note back when the register kept the first |
+| 9 | `meta.format` 2 | `meta.format` 3. A core of format 3 reads a format-2 `state ["trashed" or "deleted", gone]` as one delete under the key `state`, with no `seen`, which names a version by its hash alone, as P1-02h did; taking it away writes `state ["live"]` with `try_update`. A core of format 2 opens a format-3 vault read-only (rule 5) | Only tests and vaults on one device hold format-2 deletes: sync is not built. Reading them in place needs no migration, which two devices could make twice |
+
+What does not change: a twin group's member's deletes are not read (its keeper's decide);
+E34d's delete that arrives before the change it saw is shown and not written; the disk
+side (a file is trashed or removed only when its record's hash is the `blob` register's
+or in its `seen`); folder deletes, which have no `gone`; and the warnings, which still go
+to the entries that enter `View.revived`.
+
+Considered and not used:
+
+- **A key per delete** (`del:<client>.<clock>`) instead of one per client. Every key is
+  unique, but a session that deletes and restores one entry many times leaves as many
+  keys. A client's later delete has always seen its earlier one, so one key per client
+  loses nothing, as the row suggests.
+- **Taking a delete away by writing `["answered"]` over its key.** Two writes of one key
+  made at once keep one of them: a cancel made at the same time as the same client's new
+  delete could drop that delete. A removal deletes only the item it saw.
+- **The hash alone as what a delete names**, as P1-02h's `gone`. It leaves Known limit
+  21's third case: a change back to the deleted bytes, made by a device that had not seen
+  the delete, ends live or deleted as the resurrection was written first or not.
+- **A write id in `blob`**, a unique id per change with `seen` listing ids, so that a
+  delete names a write and not bytes. It is exact, but it changes the `blob` register and
+  every reader of `seen`. Hash and `seen` together name the same write unless the same
+  run of nine hashes comes back after the delete, which takes a user writing two versions
+  back and forth at least four times against a delete made at the same time; the delete
+  then applies to bytes it named.
+- **Every delete takes away all the deletes it saw**, as a restore does. In E34d a delete
+  that waits for the change it saw would be taken away by a delete made on bytes it had
+  not named, and the entry would come back when that change arrives and wins.
+- **A trash wins over a delete for good made at once**, which errs toward keeping. A
+  device whose trash's delete is not covered by a later delete for good (it holds the
+  vault update before the note items the trash had) would keep the entry in the trash
+  after its user emptied it.
+- **Keeping notes on the one register.** Two ways to store a delete, and the note side
+  keeps the fault of point 8.
+
 ## Advisor review
 
 The advisor reviewed the first version of this note. Each point, and what was done.
