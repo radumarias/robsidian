@@ -2144,12 +2144,15 @@ mod tests {
         assert_eq!(snap.files[&copy].kind, FileKind::Note);
     }
 
+    /// Note documents as `(id, first, text)`.
+    type Texts<'a> = &'a [(FileId, &'a str, &'a str)];
+
     /// A provisional vault and a shared one from their folders, files, note documents
     /// (`(id, first, text)`) and the joiner's records.
     fn sides(
         env: &ManualEnv,
-        local: (&Side, &[(FileId, &str, &str)], &[(FileId, Record)]),
-        shared: (&Side, &[(FileId, &str, &str)]),
+        local: (&Side, Texts<'_>, &[(FileId, Record)]),
+        shared: (&Side, Texts<'_>),
         case: CaseMode,
     ) -> (Provisional, Shared) {
         let notes = local
@@ -2957,7 +2960,7 @@ mod tests {
                 for l in [2, 4, 6, 8, 10, 12, 14, 16] {
                     assert_eq!(plan.local[&ids[l]], LocalPlan::Kept, "{l}");
                 }
-                assert!(plan.copies.is_empty());
+                assert!(plan.copies.is_empty(), "{:?}", plan.copies);
                 continue;
             }
             assert_eq!(plan.folders, BTreeMap::from([(l1, s1), (l3, s3)]));
@@ -3416,7 +3419,7 @@ mod tests {
             .ok()
             .and_then(|v| v.trim().parse().ok())
             .unwrap_or(400);
-        let mut noted = 0;
+        let mut paired_through = 0;
         for seed in 0..runs {
             let env = ManualEnv::new(0xF0_1D00 + seed);
             let mut rng = Rng(seed);
@@ -3444,17 +3447,17 @@ mod tests {
                 &plan,
                 &env,
             );
-            noted += plan.through.len();
+            paired_through += plan.through.len();
             if !rng.chance(50) {
                 continue;
             }
             let c = grow(&env, &mut rng, 'C', &events);
-            let mut s2_truth = s_truth.clone();
+            let mut truth_c = s_truth.clone();
             for (l, t) in &b.folders {
                 match plan.folders.get(l) {
-                    Some(s) => s2_truth.get_mut(s).unwrap().push(*t),
+                    Some(s) => truth_c.get_mut(s).unwrap().push(*t),
                     None => {
-                        s2_truth.insert(*l, vec![*t]);
+                        truth_c.insert(*l, vec![*t]);
                     }
                 }
             }
@@ -3471,15 +3474,15 @@ mod tests {
             check_folder_plan(
                 &format!("seed {seed}, C"),
                 (&pc, &c.folders),
-                (&shared2, &s2_truth),
+                (&shared2, &truth_c),
                 &plan,
                 &env,
             );
-            noted += plan.through.len();
+            paired_through += plan.through.len();
         }
         assert!(
-            runs < 100 || noted > runs as usize / 10,
-            "{noted} pairs through notes"
+            runs < 100 || paired_through > usize::try_from(runs / 10).unwrap(),
+            "{paired_through} pairs through notes"
         );
     }
 }

@@ -1312,7 +1312,7 @@ fn a_folder_renamed_before_the_join_is_one_folder() {
         (true, "Archive/Projects"),
     ] {
         let what = format!("by B {by_b}, to {to}");
-        let (a, b, ids) = renamed_folder(0x0D32E0, Backend::Memory, by_b, to);
+        let (a, b, ids) = renamed_folder(0x0D_32E0, Backend::Memory, by_b, to);
         let bin = ids[3];
         // `Bin.md` is held as bytes on both.
         assert!(a.snapshot().0.files[&bin.0].blob.is_some(), "{what}");
@@ -1489,7 +1489,7 @@ fn a_folder_renamed_before_the_join_crash_sweep() {
         (Backend::Colocated, true, "Archive/Projects"),
     ] {
         let what = format!("{backend:?}, by B {by_b}");
-        let (a, mut b, _) = renamed_folder(0x0D32E1, backend, by_b, to);
+        let (a, mut b, _) = renamed_folder(0x0D_32E1, backend, by_b, to);
         b.join(&a);
         b.restart();
         let want = mixed_outcome(&b);
@@ -1497,7 +1497,7 @@ fn a_folder_renamed_before_the_join_crash_sweep() {
         let mut finished = false;
         let mut points = 0;
         for n in 0..400 {
-            let (a, mut b, _) = renamed_folder(0x0D32E1, backend, by_b, to);
+            let (a, mut b, _) = renamed_folder(0x0D_32E1, backend, by_b, to);
             b.crash_after(n);
             let result = b.run(b.vault.attach_as_joiner(a.everything()));
             let crashed = b.crash.crashed();

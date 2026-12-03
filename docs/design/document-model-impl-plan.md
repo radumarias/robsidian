@@ -2127,7 +2127,24 @@ ROBSIDIAN_PROP_STRICT=1 ROBSIDIAN_PROP_RUNS=20000 ROBSIDIAN_PROP_START=0 cargo t
 cargo build -p robsidian-core -p robsidian-core-wasm --target wasm32-unknown-unknown
 ```
 
-RESULTS_PLACEHOLDER
+Results, on the tree merged with `main` after P1-02p and P1-02t: fmt and clippy are
+clean; the lib tests pass (476, 4 ignored); `folder_pairs_join_one_folder` passes 5,000
+runs in release; `join_random_runs` passes 2,000 runs in release, with 121 of B's joins
+paired through a note, 347 split, and 491 third joins; the strict runs 0 to 19,999 pass
+in release; the wasm32 build passes.
+
+Each part taken out alone fails a test (checked). The name check (B1 (b)), the shared
+side's bound (B1 (c)), the joiner's `rev` bound, the walk past a merged folder and the
+agreement: `step_4_pairs_folders_through_notes`. The step below a pair: that test and
+`step_2_runs_again_under_a_folder_paired_through_notes`. Step 2 again: the step 2 test,
+and `join_random_runs` (seed 14). Step 6 by folder id: `step_6_reads_the_path_in_the_plan`.
+The folder registers: the step 4 test and the cycle test. The registers written where
+both sides changed them: the step 4 test and the property test. The votes: the device
+tests, and `join_random_runs` (seed 0). B2's `name` mark:
+`a_later_joiners_folder_rename_keeps_the_first_joiners`. B2's `parent` mark: the
+property test (seed 10). The events map: `a_folder_renamed_before_the_join_is_one_folder`.
+The property test fails with (b) and (c) both taken out (seed 4741), and not with either
+alone, since each covers the other in its runs.
 
 ### Plan review (P1-02o)
 
