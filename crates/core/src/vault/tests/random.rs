@@ -685,31 +685,38 @@ impl World {
                     }
                 }
             }
-            let open: Vec<Hash> = self
-                .versions
-                .iter()
-                .filter(|((vd, _), v)| *vd == d && v.entry.is_none())
-                .map(|((_, h), _)| *h)
-                .collect();
-            if open.is_empty() {
-                continue;
-            }
-            let dev = &self.devs[d];
-            let found: Vec<(Hash, FileId)> = dev.run(async {
-                let m = dev.vault.inner().model.lock().await;
-                open.iter()
-                    .filter_map(|h| {
-                        m.files
-                            .iter()
-                            .find(|(_, r)| r.hash == *h)
-                            .map(|(id, _)| (*h, *id))
-                    })
-                    .collect()
-            });
-            for (h, id) in found {
-                if let Some(v) = self.versions.get_mut(&(d, h)) {
-                    v.entry = Some(id);
-                }
+            self.find_entries(d);
+        }
+    }
+
+    /// Notes the entry of each version `d` wrote outside that a scan has recorded since.
+    /// Called at every poll, and when `d` restarts: the open scans files written outside,
+    /// and an op right after it may delete the entry before the next poll (P1-02t).
+    fn find_entries(&mut self, d: usize) {
+        let open: Vec<Hash> = self
+            .versions
+            .iter()
+            .filter(|((vd, _), v)| *vd == d && v.entry.is_none())
+            .map(|((_, h), _)| *h)
+            .collect();
+        if open.is_empty() {
+            return;
+        }
+        let dev = &self.devs[d];
+        let found: Vec<(Hash, FileId)> = dev.run(async {
+            let m = dev.vault.inner().model.lock().await;
+            open.iter()
+                .filter_map(|h| {
+                    m.files
+                        .iter()
+                        .find(|(_, r)| r.hash == *h)
+                        .map(|(id, _)| (*h, *id))
+                })
+                .collect()
+        });
+        for (h, id) in found {
+            if let Some(v) = self.versions.get_mut(&(d, h)) {
+                v.entry = Some(id);
             }
         }
     }
@@ -1067,6 +1074,7 @@ impl World {
         self.devs[d].revive();
         self.devs[d].restart();
         self.subs[d] = self.devs[d].vault.subscribe();
+        self.find_entries(d);
     }
 
     /// After a crash op: restart the device if it died, and decide its markers.
@@ -4675,4 +4683,79 @@ fn absent_state_keeps_a_note_at_its_path() {
     }
     // The whole run, as the random test makes it.
     check_case_strict(&Case::generate(0x17035bf104326fab));
+}
+
+/// P1-02t: the shrunk case of strict run 19474 under a first version of P1-02p's restart
+/// check. d1 creates `o/q.png` outside and leaves it for a scan. A delivery to d1 crashes,
+/// and the open after the restart scans the file into a new entry. Right after, with no
+/// poll in between, d1 deletes `o/q.png` for good. The oracle learned the entry of
+/// outside bytes only at a poll, so the delete did not excuse them: "lost: attachment
+/// bytes ... written on d1 (to None) are in no file there" (checked). Now it looks up
+/// the entry when the device restarts.
+#[test]
+fn outside_file_deleted_right_after_a_restart() {
+    let case = Case {
+        seed: 0x25f1bd95cdd5b46b,
+        backends: vec![Backend::Memory, Backend::Memory],
+        writers: vec![false, false],
+        ops: vec![
+            op(
+                Kind::Create,
+                0,
+                [0xd274ed0400e799bc, 0x969b7f47137475d7, 0xd1a71af3ed48ebf0],
+            ),
+            op(
+                Kind::Send,
+                0,
+                [0x540dd10ac619d37c, 0xe42718c0d40c6917, 0x966bdc9b44237ef2],
+            ),
+            op(
+                Kind::Deliver,
+                1,
+                [0xf39aab882aa264d0, 0x66d270a223eade7d, 0xf1782f228a13b2f9],
+            ),
+            op(
+                Kind::Remove,
+                0,
+                [0x855a7c754ca244e0, 0x2ac52d73d9828532, 0x7a227a20d21a4939],
+            ),
+            op(
+                Kind::Delete,
+                0,
+                [0xcc058a61efa6b989, 0x84b17152ef42acc8, 0x391bce59688cbc5b],
+            ),
+            op(
+                Kind::Send,
+                0,
+                [0x7c9ba67328a04cee, 0x7c01e0183fbda90f, 0xc9511eaa0e45c159],
+            ),
+            op(
+                Kind::OutCreate,
+                1,
+                [0xe6f7f4e29bb7f94b, 0x969a9441a08335cc, 0x9f6a3c883413dfcb],
+            ),
+            Op {
+                kind: Kind::Deliver,
+                dev: 0,
+                crash: Some(6),
+                r: [0x48836f9c18b72ac2, 0xf99c6494cd30bbb5, 0xd700a12a2e395f2a],
+            },
+            op(
+                Kind::Delete,
+                1,
+                [0x2f1dd23271abbd3f, 0x3bed6be830012d15, 0xaf37b3fb34a6a0db],
+            ),
+        ],
+    };
+    let (result, stats, trace) = run_strict(&case, true, true);
+    if let Err(fail) = result {
+        panic!("{fail}\n{}", trace.join("\n"));
+    }
+    for path in ["crash fired", "attachment version deleted"] {
+        assert!(
+            stats.0.contains_key(path),
+            "{path} not reached\n{}",
+            trace.join("\n")
+        );
+    }
 }
