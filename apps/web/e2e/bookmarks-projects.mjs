@@ -78,11 +78,28 @@ try {
 
   // Projects: create one, add a folder, activate it; the file list narrows to it.
   await page.getByRole("button", { name: "Projects", exact: true }).click();
+  await left.getByRole("button", { name: "New project" }).click();
+  await left.getByLabel("New project name").press("Escape"); // Escape cancels
+  assert.equal(await left.getByLabel("New project name").count(), 0);
+  assert.equal(await left.getByTestId("all-notes").getAttribute("data-active"), "true", "All notes is active before any project");
+  await left.getByRole("button", { name: "New project" }).click();
   await left.getByLabel("New project name").fill("Journal");
-  await left.getByRole("button", { name: "Create project" }).click();
+  await left.getByLabel("New project name").press("Enter");
+  assert.equal(await left.getByTestId("all-notes").getAttribute("data-active"), "false");
+  await left.getByText("No folders or notes yet.").waitFor();
+  // The actions menu: Escape closes it and hands focus back to the button.
+  const actions = left.getByRole("button", { name: "Actions for project Journal" });
+  await actions.click();
+  const projectMenu = page.getByRole("menu", { name: "Project actions" });
+  assert.deepEqual(await projectMenu.getByRole("menuitem").allTextContents(), ["Rename", "Add folder\u2026", "Add open note", "Delete"]);
+  await page.keyboard.press("Escape");
+  assert.equal(await projectMenu.count(), 0);
+  assert.ok(await actions.evaluate((el) => el === document.activeElement), "focus returns to the actions button");
+  await actions.click();
+  await projectMenu.getByRole("menuitem", { name: "Add folder\u2026" }).click();
   await left.getByLabel("Folder to add to Journal").fill("Daily");
-  await left.getByRole("button", { name: "Add folder" }).click();
-  await left.getByText("Folder Daily").waitFor();
+  await left.getByLabel("Folder to add to Journal").press("Enter");
+  await left.getByRole("button", { name: "Remove Folder Daily from Journal" }).waitFor();
   await page.getByRole("button", { name: "Files", exact: true }).click();
   assert.deepEqual(await rowPaths(page), ["Daily", "Daily/2026-12-02.md"]);
   await page.getByRole("button", { name: "Bookmarks", exact: true }).click();
@@ -107,8 +124,16 @@ try {
 
   // Deactivate, then delete the project.
   await page.getByRole("button", { name: "Projects", exact: true }).click();
-  await left.getByRole("button", { name: "Delete project Journal" }).click();
+  await left.getByRole("button", { name: "Actions for project Journal" }).click();
+  await page.getByRole("menu", { name: "Project actions" }).getByRole("menuitem", { name: "Delete" }).click();
+  const confirm = left.getByRole("alertdialog", { name: "Delete project Journal" });
+  await confirm.getByRole("button", { name: "Cancel" }).click();
+  assert.equal(await left.getByTestId("project").count(), 1, "cancel keeps the project");
+  await left.getByRole("button", { name: "Actions for project Journal" }).click();
+  await page.getByRole("menu", { name: "Project actions" }).getByRole("menuitem", { name: "Delete" }).click();
+  await confirm.getByRole("button", { name: "Delete" }).click();
   assert.equal(await left.getByTestId("project").count(), 0);
+  assert.equal(await left.getByTestId("all-notes").getAttribute("data-active"), "true", "deleting the active project shows all notes");
   await page.getByRole("button", { name: "Files", exact: true }).click();
   assert.equal(await left.locator('[role="treeitem"][data-type="file"]').count(), 4);
 

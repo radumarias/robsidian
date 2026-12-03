@@ -8,7 +8,7 @@ import { useCallback, useEffect, useRef, useState, type RefObject } from "react"
 export const VIRTUAL_FROM = 300;
 /** Rows rendered above and below the view, so a quick scroll does not show the spacer. */
 const OVERSCAN = 30;
-const DEFAULT_ROW_HEIGHT = 24;
+const DEFAULT_ROW_HEIGHT = 28;
 
 export interface RowWindow {
   /** First rendered row. */

@@ -27,6 +27,16 @@ describe("shell store persistence", () => {
     expect(settings).toEqual({ theme: "dark", palette: "rust", fontSize: 18 });
   });
 
+  it("persists the file tree's sort order and falls back to name order for a bad value", () => {
+    const storage = createMemoryStorage();
+    const a = createShellStore(storage);
+    a.store.getState().setTreeSort("modified-new");
+    a.flush();
+    expect(createShellStore(storage).store.getState().treeSort).toBe("modified-new");
+    const bad = createMemoryStorage({ [STORAGE_KEY]: JSON.stringify({ v: 1, treeSort: "sideways" }) });
+    expect(createShellStore(bad).store.getState().treeSort).toBe("name-asc");
+  });
+
   it("debounces writes", () => {
     vi.useFakeTimers();
     const storage = createMemoryStorage();

@@ -41,7 +41,7 @@ export class CoreTreeSource implements VaultTreeSource {
       for (const f of files) {
         if (isHidden(f.path)) continue;
         ids.set(f.path, f.id);
-        out.push({ path: f.path, type: "file" });
+        out.push({ path: f.path, type: "file", modified: f.modified });
       }
       const shown = folders.filter((folder) => !isHidden(folder));
       const inside = await Promise.all(shown.map((folder) => walk(folder)));
@@ -70,7 +70,7 @@ export class CoreTreeSource implements VaultTreeSource {
   async createNote(path: string): Promise<void> {
     const entry = await this.call(() => this.client.request<"createNote">({ type: "createNote", path, text: "" }));
     this.fileSeen(entry.value);
-    this.emit({ type: "created", entry: { path: entry.value.path, type: "file" } });
+    this.emit({ type: "created", entry: { path: entry.value.path, type: "file", modified: entry.value.modified } });
   }
 
   async createFolder(path: string): Promise<void> {
@@ -163,7 +163,7 @@ export class CoreTreeSource implements VaultTreeSource {
     switch (event.type) {
       case "entryCreated":
         this.fileSeen(event.entry);
-        return this.emit({ type: "created", entry: { path: event.entry.path, type: "file" } });
+        return this.emit({ type: "created", entry: { path: event.entry.path, type: "file", modified: event.entry.modified } });
       case "entryRenamed":
         this.ids.delete(event.from);
         this.fileSeen(event.entry);

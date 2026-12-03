@@ -2,6 +2,7 @@ import { create } from "zustand";
 import { layoutReducer, initialLayout, type LayoutAction, type LayoutState } from "../layout/model.ts";
 import { sanitizeLayout } from "../layout/sanitize.ts";
 import type { KeyValueStorage } from "../storage/storage.ts";
+import { DEFAULT_SORT, parseSort, type SortOrder } from "../filetree/model.ts";
 import { DEFAULT_PALETTE, parsePalette, type PaletteId } from "./palettes.ts";
 
 export type ThemeSetting = "system" | "light" | "dark";
@@ -26,6 +27,8 @@ export interface ShellState {
   settings: Settings;
   /** Folders of the file tree that are open, by vault path. */
   expandedFolders: string[];
+  /** How the file tree orders its rows. */
+  treeSort: SortOrder;
   dispatch: (action: LayoutAction) => void;
   setSidebarWidth: (side: SidebarSide, width: number) => void;
   toggleSidebar: (side: SidebarSide) => void;
@@ -34,6 +37,9 @@ export interface ShellState {
   setFolderExpanded: (path: string, expanded: boolean) => void;
   /** Open every folder in `paths` (a reveal opens all the ancestors of a file). */
   expandFolders: (paths: string[]) => void;
+  /** Replace the set of open folders (collapse all, expand all). */
+  setExpandedFolders: (paths: string[]) => void;
+  setTreeSort: (order: SortOrder) => void;
   /** A folder moved: its open state and that of the folders inside follow it. */
   renameExpanded: (from: string, to: string) => void;
 }
@@ -51,10 +57,10 @@ export const defaultSidebars = (): Record<SidebarSide, SidebarState> => ({
 
 export const defaultSettings = (): Settings => ({ theme: "system", palette: DEFAULT_PALETTE, fontSize: 15 });
 
-type Persisted = Pick<ShellState, "layout" | "sidebars" | "settings" | "expandedFolders">;
+type Persisted = Pick<ShellState, "layout" | "sidebars" | "settings" | "expandedFolders" | "treeSort">;
 
 export function serializeShell(s: Persisted): string {
-  return JSON.stringify({ v: 1, layout: s.layout, sidebars: s.sidebars, settings: s.settings, expandedFolders: s.expandedFolders });
+  return JSON.stringify({ v: 1, layout: s.layout, sidebars: s.sidebars, settings: s.settings, expandedFolders: s.expandedFolders, treeSort: s.treeSort });
 }
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null;
@@ -69,7 +75,7 @@ function sidebar(v: unknown, fallback: SidebarState): SidebarState {
 }
 
 export function loadShell(storage: KeyValueStorage): Persisted {
-  const fresh: Persisted = { layout: initialLayout(), sidebars: defaultSidebars(), settings: defaultSettings(), expandedFolders: [] };
+  const fresh: Persisted = { layout: initialLayout(), sidebars: defaultSidebars(), settings: defaultSettings(), expandedFolders: [], treeSort: DEFAULT_SORT };
   const raw = storage.getItem(STORAGE_KEY);
   if (!raw) return fresh;
   let data: unknown;
@@ -91,6 +97,7 @@ export function loadShell(storage: KeyValueStorage): Persisted {
     expandedFolders: Array.isArray(data["expandedFolders"])
       ? (data["expandedFolders"] as unknown[]).filter((p): p is string => typeof p === "string")
       : [],
+    treeSort: parseSort(data["treeSort"]),
   };
 }
 
@@ -119,6 +126,8 @@ export function createShellStore(storage: KeyValueStorage, debounceMs = 120) {
         const add = paths.filter((p) => !s.expandedFolders.includes(p));
         return add.length === 0 ? s : { expandedFolders: [...s.expandedFolders, ...add] };
       }),
+    setExpandedFolders: (paths) => set({ expandedFolders: [...new Set(paths)] }),
+    setTreeSort: (order) => set({ treeSort: order }),
     renameExpanded: (from, to) =>
       set((s) =>
         s.expandedFolders.some((p) => p === from || p.startsWith(`${from}/`))
@@ -131,11 +140,11 @@ export function createShellStore(storage: KeyValueStorage, debounceMs = 120) {
   const flush = () => {
     if (timer !== undefined) clearTimeout(timer);
     timer = undefined;
-    const { layout, sidebars, settings, expandedFolders } = store.getState();
-    storage.setItem(STORAGE_KEY, serializeShell({ layout, sidebars, settings, expandedFolders }));
+    const { layout, sidebars, settings, expandedFolders, treeSort } = store.getState();
+    storage.setItem(STORAGE_KEY, serializeShell({ layout, sidebars, settings, expandedFolders, treeSort }));
   };
   store.subscribe((state, prev) => {
-    if (state.layout === prev.layout && state.sidebars === prev.sidebars && state.settings === prev.settings && state.expandedFolders === prev.expandedFolders) return;
+    if (state.layout === prev.layout && state.sidebars === prev.sidebars && state.settings === prev.settings && state.expandedFolders === prev.expandedFolders && state.treeSort === prev.treeSort) return;
     if (timer !== undefined) clearTimeout(timer);
     timer = setTimeout(flush, debounceMs);
   });
