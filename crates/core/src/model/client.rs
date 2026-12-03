@@ -172,4 +172,30 @@ mod tests {
         assert_ne!(again.client_id(), doc.client_id());
         assert_eq!(text_of(&load(&env, "g", []).unwrap()), "");
     }
+
+    /// `sv_of` reads a real state vector, and turns down a hash, a client id of 2^53 and
+    /// trailing bytes, without the debug panic `StateVector::decode_v1` has for the second.
+    #[test]
+    fn sv_of_reads_only_a_state_vector() {
+        use yrs::encoding::write::Write;
+        use yrs::updates::encoder::Encode;
+        let env = ManualEnv::new(2);
+        let doc = new_doc("g", fresh_client(&env, &StateVector::default()));
+        {
+            let text = doc.get_or_insert_text(TEXT_ROOT);
+            let mut txn = doc.transact_mut();
+            yrs::Text::insert(&text, &mut txn, 0, "hi\n");
+        }
+        let sv = doc.transact().state_vector();
+        assert_eq!(sv_of(&sv.encode_v1()), Some(sv.clone()));
+        assert_eq!(sv_of(&super::super::Hash::of(b"x").0), None);
+        let mut big = Vec::new();
+        big.write_var(1u64);
+        big.write_var(1u64 << 53);
+        big.write_var(1u64);
+        assert_eq!(sv_of(&big), None);
+        let mut trailing = sv.encode_v1();
+        trailing.push(0);
+        assert_eq!(sv_of(&trailing), None);
+    }
 }

@@ -1161,7 +1161,10 @@ Every file whose extension is not `md` (compared without case) is an attachment.
    bytes are stale, those can be bytes its user never saw (P4-09's row). Two writes of the
    same bytes over one version make one version (`seen` drops the repeat), and a delete
    whose version comes back after the same nine hashes again applies to it: both are
-   bytes the delete named.
+   bytes the delete named. The cut at eight errs the other way too: after nine or more
+   writes that alternate two versions, a delete of the last reaching a device one write
+   behind finds a `seen` that starts as the delete's chain does, so it counts as settled
+   and is taken away there (E34d's order; the advisor's review 2, N2).
 
 ## Links and renames (P1-08a)
 
@@ -2400,7 +2403,7 @@ Words used below:
 | 4 | A delete wrote its `state` over the one before | A delete removes the deletes it saw that it covers, and adds its own: for an entry held as bytes, the deletes whose version is its own or one its own descends from; for a note, the deletes whose `gone` its own `gone` contains. Other deletes stay | A delete made over an earlier one that waits for the change it saw (E34d) must not take it away: when that change arrives and wins, the earlier delete applies |
 | 5 | A change of bytes on an entry that is not live wrote `state ["live"]` with the `blob` (P1-02h's B3) | It removes, in the same transaction, the deletes its new version settles (those whose version its version descends from). A delete that waits for the change it saw stays, and so does one that can never settle (Known limit 22) | B3 kept a change back to the deleted bytes from deleting the entry again. With versions it cannot: the change back is a new version |
 | 6 | A restore wrote `state ["live"]` | A restore removes every delete it saw. A delete made at the same time, which the restore did not see, stands | The user restored what was in their trash; a delete they did not see is not theirs to undo |
-| 7 | Trash or for good was the mode of the one delete the register kept | An entry is deleted for good when a delete for good applies, else trashed when a trash applies. A later delete for good that covers a trash removes it (point 4) | A delete for good over a trash works also where it does not cover the trash's delete (a device that holds the vault update before the note items the trash had); two deletes made at once in two modes give one answer on devices that hold the same state |
+| 7 | Trash or for good was the mode of the one delete the register kept | An entry is deleted for good when a delete for good applies, else trashed when a trash applies | Two deletes made at once in two modes give one answer on devices that hold the same state, and a trash its user did not see does not undo a delete for good. A delete needs an entry that is shown, so no device makes a delete for good over a trash it holds (the advisor's review 2, N4) |
 | 8 | A note came back when this device found its document edited past `gone`, and the write took every delete away | The same rule per delete: a note comes back when every delete is answered here, and the repair removes the keys of the answered ones | The note side had the same fault, found while writing this: two deletes of a note, one before an edit and one after it, brought the note back when the register kept the first |
 | 9 | `meta.format` 2 | `meta.format` 3. A core of format 3 reads a format-2 `state ["trashed" or "deleted", gone]` as one delete under the key `state`, with no `seen`, which names a version by its hash alone, as P1-02h did; taking it away writes `state ["live"]` with `try_update`. A core of format 2 opens a format-3 vault read-only (rule 5) | Only tests and vaults on one device hold format-2 deletes: sync is not built. Reading them in place needs no migration, which two devices could make twice |
 | 10 | Readers of `state` took a value other than `live` for a hidden entry | Whether a delete still applies is the view's: `View.dead` holds each hidden entry and its mode, and files, `restore`, op-log recovery, join's local tombstones and the twin keeper's check read it, or `View.revived`. `FileRec::state()` sums up the deletes for tests | An entry with a delete that never settles is live, though it carries a delete (the advisor's N2) |
@@ -2439,10 +2442,8 @@ Considered and not used:
 - **Every delete takes away all the deletes it saw**, as a restore does. In E34d a delete
   that waits for the change it saw would be taken away by a delete made on bytes it had
   not named, and the entry would come back when that change arrives and wins.
-- **A trash wins over a delete for good made at once**, which errs toward keeping. A
-  device whose trash's delete is not covered by a later delete for good (it holds the
-  vault update before the note items the trash had) would keep the entry in the trash
-  after its user emptied it.
+- **A trash wins over a delete for good made at once**, which errs toward keeping. The
+  user who deleted for good would find the entry in the trash of every device.
 - **Keeping notes on the one register.** Two ways to store a delete, and the note side
   keeps the fault of point 8.
 
@@ -2630,3 +2631,15 @@ row change. Each point, and what was done.
 | Q9 | The narrowed excuse is narrow enough | The 10,000 runs pass with it and need no other |
 
 Nothing was rejected.
+
+The advisor reviewed the diff a second time and approved it, with nothing blocking.
+
+| # | Point | What was done |
+|---|---|---|
+| N1 | A key `del:05` or `del:+5` read as client 5, which `undelete` could not remove | A `del:` key is read only when it is the key `del_key` writes; the round-trip test has both |
+| N2 | With a cut `seen`, a periodic history can settle a delete wrongly | Rule 6 says so, beside the repeat of nine hashes |
+| N3 | `client::sv_of` had no test | A unit test: a state vector, a hash, a client id of 2^53, trailing bytes |
+| N4 | Change 7 said a delete for good from the trash removes the trash's key; no path makes one | The sentence is dropped: a delete needs an entry that is shown |
+| N5 | Renumber the new known limit when main is merged | Done in this note, `core-api.md` and the plan |
+| N6 | Say plainly that the owner was told of the widening | The plan's row and the issue text say so |
+| N7 | Quote the exact lib test count | Done in the pull request |

@@ -712,10 +712,15 @@ fn decode_file<T: ReadTxn>(map: &MapRef, txn: &T) -> Option<FileRec> {
         deletes.insert(DelKey::State, d);
     }
     // Every `merged:<FileId>` key is a mark; a key whose suffix is not a `FileId` is not.
-    // Every `del:<client>` key whose value decodes is a delete.
+    // Every `del:<client>` key whose value decodes is a delete. The key must be the one
+    // `del_key` writes, so `del:05` or `del:+5` is not read: `undelete` could not remove it.
     let mut marks = BTreeMap::new();
     for (key, out) in map.iter(txn) {
-        if let Some(client) = key.strip_prefix(DEL).and_then(|k| k.parse::<u64>().ok()) {
+        if let Some(client) = key
+            .strip_prefix(DEL)
+            .and_then(|k| k.parse::<u64>().ok())
+            .filter(|&c| del_key(c) == key)
+        {
             if let Out::Any(any) = &out
                 && let Some(d) = decode_delete(any)
             {
@@ -1299,6 +1304,8 @@ mod tests {
             let map = vd.file_map(&txn, x).unwrap();
             map.insert(&mut txn, "del:7", Any::from("nonsense"));
             map.insert(&mut txn, "del:x", delete_any(&Delete::new(true, vec![1])));
+            map.insert(&mut txn, "del:+9", delete_any(&Delete::new(true, vec![1])));
+            map.insert(&mut txn, "del:09", delete_any(&Delete::new(true, vec![1])));
             map.insert(
                 &mut txn,
                 "del:8",
