@@ -1188,7 +1188,9 @@ cargo build -p robsidian-core -p robsidian-core-wasm --target wasm32-unknown-unk
 ```
 
 Strict runs 11631 and 16981 (of 10,000 to 19,999) fail on `main` and are P1-02g's; the
-strict run here covers 0 to 9,999.
+strict run here covers 0 to 9,999. P1-02g found the test's oracle wrong in both, not the
+model ([Changes made by P1-02g](document-model.md#changes-made-by-p1-02g)); strict runs 0
+to 19,999 pass after it.
 
 ### Plan review
 

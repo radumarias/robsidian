@@ -503,7 +503,8 @@ struct World {
     recheck: Vec<(FileId, Vec<u32>, Vec<u32>)>,
     /// Conflict copies and the markers each held when it was made: a copy holds the
     /// whole file (Known limit 7), so those markers may be in its note too, whatever the
-    /// copy is renamed to later.
+    /// copy is renamed to later, and a delete in one of the two leaves the other
+    /// ([`World::deleted`]).
     copies: BTreeMap<FileId, BTreeSet<u32>>,
     trace: Vec<String>,
     stats: Stats,
@@ -518,7 +519,7 @@ fn expected(kind: ErrorKind) -> bool {
 }
 
 impl World {
-    fn new(case: &Case) -> Self {
+    fn new(case: &Case, strict: bool) -> Self {
         let env = Arc::new(ManualEnv::new(case.seed));
         let devs: Vec<Device> = case
             .backends
@@ -553,7 +554,7 @@ impl World {
             written: BTreeMap::new(),
             pending: Vec::new(),
             armed: None,
-            strict: env_number("ROBSIDIAN_PROP_STRICT").is_some_and(|v| v != 0),
+            strict,
             kept: Vec::new(),
             recheck: Vec::new(),
             copies: BTreeMap::new(),
@@ -592,6 +593,68 @@ impl World {
                     mark.home = home;
                 }
             }
+        }
+    }
+
+    /// Markers an edit deleted, for sure, from the document of `from` on `d`. Known limit
+    /// 7's conflict copy holds the whole file, so a marker the copy held when it was made
+    /// is in two notes: the copy and the note it was copied from. A delete in one of them
+    /// leaves the other, and the marker is not gone while the other still holds it: it
+    /// keeps its state, and moves its home there when it was the note it left (P1-02g).
+    /// Every other marker is gone. A device that crashed cannot be read: a marker a copy
+    /// shares is then left undecided.
+    fn deleted(&mut self, d: usize, from: FileId, gone: &[u32]) {
+        let shared = |w: &Self, m: u32| w.copies.values().any(|held| held.contains(&m));
+        if !gone.iter().any(|m| shared(self, *m)) {
+            self.set(gone, St::Gone, None);
+            return;
+        }
+        let docs = if self.devs[d].crash.crashed() {
+            None
+        } else {
+            self.devs[d].doc_texts().ok()
+        };
+        let Some(docs) = docs else {
+            for m in gone {
+                let st = if shared(self, *m) {
+                    St::Maybe
+                } else {
+                    St::Gone
+                };
+                self.set(&[*m], st, None);
+            }
+            return;
+        };
+        let from = self.target(d, from);
+        // The notes a copy's markers were copied into or from, each as the document an
+        // edit of it goes to.
+        let copied: Vec<(FileId, BTreeSet<u32>)> = self
+            .copies
+            .iter()
+            .map(|(id, held)| (self.target(d, *id), held.clone()))
+            .collect();
+        let held_by = |id: FileId, m: u32| copied.iter().any(|(c, h)| *c == id && h.contains(&m));
+        let targets: BTreeSet<FileId> = docs.keys().map(|id| self.target(d, *id)).collect();
+        for m in gone {
+            let token = self.marks[m].token.clone();
+            let other = targets.iter().copied().find(|id| {
+                *id != from
+                    && docs.get(id).is_some_and(|t| t.contains(&token))
+                    && (held_by(*id, *m) || held_by(from, *m))
+            });
+            let Some(other) = other else {
+                self.set(&[*m], St::Gone, None);
+                continue;
+            };
+            let home = self.marks[m].home.map(|h| self.target(d, h));
+            if home == Some(from) {
+                self.marks.get_mut(m).expect("mark").home = Some(other);
+            }
+            self.stats
+                .bump("known limit 7: deleted from one of two notes");
+            self.log(format!(
+                "    {token} is still in {other}, where Known limit 7 copied it"
+            ));
         }
     }
 
@@ -942,7 +1005,7 @@ impl World {
                     range.0, range.1
                 ));
                 match self.outcome(d, "remove", res)? {
-                    Some(Some(_)) => self.set(&gone, St::Gone, None),
+                    Some(Some(target)) => self.deleted(d, target, &gone),
                     Some(None) => {}
                     None => self.pending.extend(gone.iter().map(|m| (*m, false))),
                 }
@@ -1575,7 +1638,7 @@ impl World {
                         let kept = core::mem::take(&mut self.kept);
                         let gone: Vec<u32> =
                             gone.iter().copied().filter(|m| !kept.contains(m)).collect();
-                        self.set(&gone, St::Gone, None);
+                        self.deleted(d, home, &gone);
                     }
                     Some(copy) => {
                         self.set(&added, St::Live, Some(copy));
@@ -1940,8 +2003,13 @@ impl World {
                         }
                     }
                     St::Gone => {
+                        // A conflict copy is known by its path or, renamed, by its id, as
+                        // for I2: it holds the whole file (Known limit 7), text deleted in
+                        // the app and not written yet included.
                         if let Some((id, _)) = visible[d].iter().find(|(id, t)| {
-                            t.contains(&mark.token) && !is_copy(view.files[*id].as_str())
+                            t.contains(&mark.token)
+                                && !is_copy(view.files[*id].as_str())
+                                && !self.copies.get(id).is_some_and(|held| held.contains(m))
                         }) {
                             let fail = format!(
                                 "zombie: deleted {} is back in {} on d{d}",
@@ -1956,7 +2024,6 @@ impl World {
                     }
                     St::Uncertain | St::Maybe => {}
                 }
-                let _ = m;
             }
             for _ in 0..copied {
                 self.stats.bump("known limit 7: conflict copy");
@@ -2048,11 +2115,21 @@ impl World {
     }
 }
 
-/// Runs a case: its ops, then the full sync and the checks.
+/// Runs a case: its ops, then the full sync and the checks; strict as
+/// `ROBSIDIAN_PROP_STRICT` says.
 fn run_case(case: &Case, trace: bool) -> (Result<(), Fail>, Stats, Vec<String>) {
+    run_strict(
+        case,
+        trace,
+        env_number("ROBSIDIAN_PROP_STRICT").is_some_and(|v| v != 0),
+    )
+}
+
+/// [`run_case`], strict or not whatever the environment says.
+fn run_strict(case: &Case, trace: bool, strict: bool) -> (Result<(), Fail>, Stats, Vec<String>) {
     let mut world = None;
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let w = world.insert(World::new(case));
+        let w = world.insert(World::new(case, strict));
         for (i, op) in case.ops.iter().enumerate() {
             w.step(i, *op)?;
         }
@@ -2147,6 +2224,14 @@ fn report(case: &Case, fail: &str) -> String {
 /// Runs one case and panics with its report when it fails.
 pub(super) fn check_case(case: &Case) {
     let (result, _, trace) = run_case(case, true);
+    if let Err(fail) = result {
+        panic!("{fail}\n{}", trace.join("\n"));
+    }
+}
+
+/// [`check_case`] in strict mode: deleted text that comes back fails the case.
+fn check_case_strict(case: &Case) {
+    let (result, _, trace) = run_strict(case, true, true);
     if let Err(fail) = result {
         panic!("{fail}\n{}", trace.join("\n"));
     }
@@ -3039,6 +3124,137 @@ fn twins_rename_and_third_twin_settle_after_restart() {
                 dev: 0,
                 crash: None,
                 r: [0x689b5cc0f741c55a, 0xc54f68ca6856acff, 0xbf6df7f85f28aa06],
+            },
+        ],
+    });
+}
+
+/// I3 (deleted text back), strict seed run 11631 (0xb2b7cb4a84dd9668), shrunk (P1-02g):
+/// on one device `a.md` holds `T1tY2q` on disk, with `H3a` typed and not written. An
+/// outside edit left for later adds `L4m`; a permanent delete finds the file changed,
+/// merges it by hunks and so brings the note back (E7), and the write of that merge waits
+/// for the flush. A second outside edit (`T1t`) arrives first, conflicts, and goes to a
+/// conflict copy holding the whole file (Known limit 7), so `T1t` is in `a.md` and in the
+/// copy. An outside edit then deletes `T1t` from the copy. The test took that for a delete
+/// of `T1t` everywhere and called `a.md`'s own `T1t` deleted text come back; nothing was
+/// deleted from `a.md`. The test was wrong, not the model.
+#[test]
+fn delete_in_a_conflict_copy_leaves_its_note() {
+    check_case_strict(&Case {
+        seed: 0xb2b7cb4a84dd9668,
+        backends: vec![
+            Backend::Colocated,
+            Backend::Memory,
+            Backend::Colocated,
+            Backend::Memory,
+        ],
+        writers: vec![true, true, true, true],
+        ops: vec![
+            Op {
+                kind: Kind::Create,
+                dev: 3,
+                crash: None,
+                r: [0xc585579448cee67b, 0xf5b3dd566d8de4e7, 0xbcea00d15f66a6f1],
+            },
+            Op {
+                kind: Kind::Insert,
+                dev: 3,
+                crash: None,
+                r: [0x69c57f16ccfb6cd, 0x4300d1a55f338b93, 0xef98f144fc199998],
+            },
+            Op {
+                kind: Kind::Insert,
+                dev: 3,
+                crash: None,
+                r: [0xd8827adca65b8b9d, 0xc42e72983f974cc0, 0x340b21c3c96bef0a],
+            },
+            Op {
+                kind: Kind::Tick,
+                dev: 3,
+                crash: None,
+                r: [0x39405d42e241e929, 0x2a5bc48b5a51afd3, 0xc8495ca1ceb06f1a],
+            },
+            Op {
+                kind: Kind::Insert,
+                dev: 3,
+                crash: None,
+                r: [0xf84376b22c6d2dbc, 0x28d56c6c54a32021, 0x396e6d6fca85ae4],
+            },
+            Op {
+                kind: Kind::OutEdit,
+                dev: 3,
+                crash: None,
+                r: [0x2b7429847980821a, 0x8a60c1650fded734, 0xaf4821c686e8ecac],
+            },
+            Op {
+                kind: Kind::Delete,
+                dev: 3,
+                crash: None,
+                r: [0xf12a4c9ead057ff2, 0xbf6f365c13324c70, 0xea5c0fe277ba1eaa],
+            },
+            Op {
+                kind: Kind::OutEdit,
+                dev: 3,
+                crash: None,
+                r: [0x8126c9aee7b4c865, 0x2dcd5dd0547197d1, 0x7b2c6119ac511b14],
+            },
+            Op {
+                kind: Kind::OutEdit,
+                dev: 3,
+                crash: None,
+                r: [0xa037a04d7afd6bc2, 0xaf1c60d81cc13f9, 0xf2e60720ebac8331],
+            },
+        ],
+    });
+}
+
+/// I3 (deleted text back), strict seed run 16981 (0x1e6c317dafd51c72), shrunk (P1-02g):
+/// as `delete_in_a_conflict_copy_leaves_its_note`, with an in-app delete. `o/a.md` holds
+/// `O1k`, `K2r` and, from an outside edit a permanent delete merged and brought back,
+/// `A3a`; a second outside edit goes to a conflict copy, which holds all three. Deleting
+/// `A3a` and `O1k` in the copy leaves them in `o/a.md`.
+#[test]
+fn in_app_delete_in_a_conflict_copy_leaves_its_note() {
+    check_case_strict(&Case {
+        seed: 0x1e6c317dafd51c72,
+        backends: vec![Backend::Memory, Backend::Colocated],
+        writers: vec![false, true],
+        ops: vec![
+            Op {
+                kind: Kind::OutCreate,
+                dev: 1,
+                crash: None,
+                r: [0x50ed1c363b416f5f, 0x3a7e291dfc5c8ffb, 0x2c0f4e9df7346a41],
+            },
+            Op {
+                kind: Kind::Remove,
+                dev: 0,
+                crash: None,
+                r: [0x29141b20862be9d5, 0x5ac9e03068fab3f, 0x36fc30b76a6ec0e2],
+            },
+            Op {
+                kind: Kind::OutEdit,
+                dev: 0,
+                crash: None,
+                r: [0xc2a9080c6aaa11c8, 0x84c06284847800b8, 0x7b2bb862620f489d],
+            },
+            Op {
+                kind: Kind::Delete,
+                dev: 0,
+                crash: None,
+                r: [0x64d72c8cfb9ff379, 0xda322e4784469f46, 0x75db80510c10aba9],
+            },
+            Op {
+                kind: Kind::OutEdit,
+                dev: 1,
+                crash: None,
+                r: [0xbb2a0aff6d0bfde1, 0xc997ebe500b498fd, 0xc5d356fe2df3f26b],
+            },
+            Op {
+                kind: Kind::Remove,
+                dev: 0,
+                crash: None,
+                r: [0x2af558c05b63feec, 0x1c8660e0a91b9822, 0x87c0e7eef25d077e],
             },
         ],
     });
