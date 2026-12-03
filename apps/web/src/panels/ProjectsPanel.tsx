@@ -4,6 +4,7 @@ import type { Project, ProjectEntry } from "../projects/model.ts";
 import { useShell } from "../state/index.ts";
 import { useProjects } from "../state/vaultData.ts";
 import { isViewPath } from "../views/paths.ts";
+import { openNote as openNoteTab } from "./reveal.ts";
 
 /** Line icons (24 box, round caps), drawn here like the file tree's: no icon package. */
 function Icon({ size = 16, children }: { size?: number; children: ReactNode }) {
@@ -206,6 +207,19 @@ export function ProjectsPanel() {
 const entryLabel = (e: ProjectEntry) => `${e.kind === "folder" ? "Folder" : "Note"} ${e.path || "/"}`;
 const entryText = (e: ProjectEntry) => (e.kind === "folder" ? e.path || "Whole vault" : e.path.replace(/\.md$/i, ""));
 
+/** Open a note entry in a tab; show a folder entry in the Files panel, expanded with its parents. */
+function openEntry(e: ProjectEntry): void {
+  if (e.kind === "note") {
+    openNoteTab(e.path);
+    return;
+  }
+  const shell = useShell.getState();
+  const parts = e.path.split("/").filter(Boolean);
+  shell.expandFolders(parts.map((_, i) => parts.slice(0, i + 1).join("/")));
+  const side = shell.sidebars.right.activePanelId === "projects" && !shell.sidebars.right.collapsed ? "right" : "left";
+  shell.setActivePanel(side, "files");
+}
+
 function Entries({ project }: { project: Project }) {
   const removeEntry = useProjects((s) => s.removeEntry);
   if (project.entries.length === 0) return <p className="muted proj-hint">No folders or notes yet. Use &ldquo;&hellip;&rdquo; to add some.</p>;
@@ -216,9 +230,9 @@ function Entries({ project }: { project: Project }) {
           <span className="proj-entry-icon" aria-hidden="true">
             {e.kind === "folder" ? <FolderIcon size={14} /> : <NoteIcon size={14} />}
           </span>
-          <span className="proj-name" title={e.path || "/"}>
-            {entryText(e)}
-          </span>
+          <button type="button" className="proj-entry-open" title={e.path || "/"} aria-label={e.kind === "folder" ? `Show folder ${e.path || "/"} in Files` : `Open note ${e.path}`} onClick={() => openEntry(e)}>
+            <span className="proj-name">{entryText(e)}</span>
+          </button>
           <button type="button" className="icon-btn proj-remove" aria-label={`Remove ${entryLabel(e)} from ${project.name}`} title="Remove" onClick={() => removeEntry(project.id, e)}>
             <CloseIcon />
           </button>
