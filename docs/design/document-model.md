@@ -1555,6 +1555,11 @@ texts are there once.
   is added.
 - (e) Another tool converts (a) to `a\nb\n`: the text is unchanged, so there is no edit and
   no write; the envelope becomes `{eol: LF}`.
+- (f) [P1-02j] The other way: the core wrote `N1w\n`, and another tool converts it to
+  `N1w\r\n`. No edit and no write; the envelope becomes `{eol: CRLF}` and is kept, across a
+  restart too, so appending `B6e\n` writes `N1w\r\nB6e\r\n`. Deleting `\nB6e\n` then
+  writes `N1w`, a file with no line break, whose envelope is `{eol: LF}`: a line break added
+  later, here or on another device, writes `N1w\n`.
 
 **E22. A file that is not UTF-8.** [P1-02b]
 Before: `old.md` holds the bytes `63 61 66 E9 0A` (`café\n` in Latin-1).
@@ -1965,6 +1970,18 @@ rule 6, and [Changes made by P1-02h](#changes-made-by-p1-02h)); the number is no
     endings and BOM) is kept in memory only. A crash between the join's commit and the
     first write of that file leaves it with `\n` line endings and no BOM, while the copy
     keeps the user's envelope. Nothing is lost.
+
+    It stays (P1-02j). Strict run 16164, which looked like it, is another case and not a
+    fault ([Changes made by P1-02j](#changes-made-by-p1-02j)). R3's is one of several
+    envelopes that no file holds yet and that wait in memory for the write that takes
+    them: those of a note made by `create_note` or `write_file` from text with `\r\n` or
+    a BOM, of a conflict copy, and of `write_file`'s bytes onto a note. An envelope that
+    a file holds, as after an outside change, is read from that file at each write and
+    needs no record. Keeping the others across a crash takes a private-state record of
+    its own (the envelope and the text it was read with), dropped in the transaction of
+    the write that uses it, which [What is stored where](#what-is-stored-where) does not
+    have: a change of the state's layout, for a window of one crash that loses no text.
+    A later row can add it.
 17. Step 3 of [Matching](#matching) pairs two unmatched notes with the same non-null
     genesis, each the only one with it on its side, even when neither side recorded a
     rename. Two unrelated notes made from the same template text under different names
@@ -2258,6 +2275,47 @@ Considered and not used:
   `h1` and back to `h0`): nothing is left that the delete did not see. Every other
   concurrent change leaves another hash. A `gone` that is not a 32-byte hash (none is
   written) counts as another hash, so the entry errs toward coming back.
+
+## Changes made by P1-02j
+
+P1-02j ([#230](https://github.com/radumarias/robsidian/issues/230)) looked at strict run
+16164 of the random test, which failed I4 on `main` after P1-02h: "d2's `c 1.md` was
+`N1w\r\n` and is now `N1w\n`". **The test's oracle was wrong. The model is right, and its
+code is unchanged.**
+
+The run shrinks to 16 operations on three devices. d2's `c.md` is written by the app as
+`N1w\n`. An outside change of its line endings alone makes it `N1w\r\n`, and step 3 of
+[Merging a change](#merging-a-change) records it with no edit and no write: the disk record
+holds the CRLF envelope, and the next write would keep it (E21 f). That next write is for
+an edit, though: d2 deletes the note's only line break, and the file becomes `N1w`, which
+has no line break, so its envelope is `\n` ([Decoding and encoding](#decoding-and-encoding),
+step 3). An edit from d0 then brings a line break back, and d2 writes `N1w\n`: a new line
+takes the most common ending of the file as it is. The text was the outside writer's again,
+and the test, which compared only the texts at the end, took the file for one the core had
+no reason to edit. I4 holds: the core edited the file, and each write changed only the line
+it touched.
+
+| # | Was | Now | Why |
+|---|---|---|---|
+| 1 | E21 (a) to (e) | (f): an outside change to CRLF alone is kept, until an edit leaves the file with no line break | What run 16164 did, written down |
+| 2 | Known limit 16 | Unchanged, with why it stays | Run 16164 is not that case, and a fix is a change of private state's layout |
+
+The test now holds a note's file to the bytes the outside writer left only until the core
+writes another text at that file, for an edit made on that device or on another: from
+then on, the line endings it writes follow E21 from the file as it is. A text that comes
+back to the outside writer's does not bring their envelope back. A write the core makes
+while the text is unchanged is still a failure.
+`crlf_note_left_with_no_line_break_is_written_with_lf` replays the shrunk run, and the
+whole run of the seed, in strict mode; the shrunk run fails with the old oracle.
+`e21f_crlf_kept_until_no_line_break_is_left` is the case on one device, on both backends.
+
+Considered and not used:
+
+- **Keeping CRLF for a file left with no line break**, so that a line break added back is
+  written `\r\n`: an envelope that remembers an ending the file no longer shows. A file
+  with no line break records `\n` however it was made, by the core or by another tool, as
+  Obsidian writes new files; a note with no line break that another tool wrote would need
+  the same rule, and E21 would then depend on the file's history, not its bytes.
 
 ## Changes made by P1-02m
 

@@ -507,7 +507,8 @@ struct World {
     history: Vec<Vec<ReplicaState>>,
     /// Every id the core returned (I6).
     ids: BTreeSet<FileId>,
-    /// The bytes the outside writer last left for an entry on a device, once merged (I4).
+    /// The bytes the outside writer last left for an entry on a device, once merged, while
+    /// its file holds their text (I4, [`World::rewritten`]).
     written: BTreeMap<(usize, FileId), Vec<u8>>,
     /// Markers whose op crashed: `(marker, the op inserted it)`.
     pending: Vec<(u32, bool)>,
@@ -643,12 +644,15 @@ impl World {
 
     /// Notes every `gone` the devices hold now, with the poll at which each device first
     /// held it, and the entries of versions written outside once a scan has recorded them.
+    /// Forgets the bytes the outside writer left at a file the core has since written with
+    /// another text ([`World::rewritten`]).
     fn poll(&mut self) {
         self.polls += 1;
         for d in 0..self.devs.len() {
             if self.devs[d].crash.crashed() {
                 continue;
             }
+            self.rewritten(d);
             let (snapshot, _) = self.devs[d].snapshot();
             for (id, rec) in &snapshot.files {
                 if let Some(b) = &rec.blob {
@@ -700,6 +704,48 @@ impl World {
                 if let Some(v) = self.versions.get_mut(&(d, h)) {
                     v.entry = Some(id);
                 }
+            }
+        }
+    }
+
+    /// I4 holds a note's file to the bytes the outside writer left only until the core
+    /// writes another text there, for an edit made here or on another device: it then had
+    /// a reason to edit the file, and every later write takes its line endings from the
+    /// file as it is then (E21), not from those bytes. A text that comes back to theirs
+    /// does not bring their envelope back. Strict run 16164 (P1-02j): a CRLF note's only
+    /// line break is deleted and the file written as `N1w`; a line break added back by
+    /// another device is written with `\n`, since a file with no line break records `\n`.
+    fn rewritten(&mut self, d: usize) {
+        let ids: Vec<FileId> = self
+            .written
+            .keys()
+            .filter(|(wd, _)| *wd == d)
+            .map(|(_, id)| *id)
+            .collect();
+        if ids.is_empty() {
+            return;
+        }
+        let dev = &self.devs[d];
+        let files: Vec<(FileId, Vec<u8>)> = dev.run(async {
+            let m = dev.vault.inner().model.lock().await;
+            let mut out = Vec::new();
+            for id in ids {
+                if let Some(path) = m.vault.view.files.get(&id)
+                    && let Ok(bytes) = dev.files().read(path).await
+                {
+                    out.push((id, bytes));
+                }
+            }
+            out
+        });
+        let text = |bytes: &[u8]| match envelope::decode(bytes) {
+            Decoded::Text { text, .. } => Some(text),
+            Decoded::NotUtf8 => None,
+        };
+        for (id, bytes) in files {
+            if text(&bytes) != text(&self.written[&(d, id)]) {
+                self.written.remove(&(d, id));
+                self.stats.bump(REWRITTEN);
             }
         }
     }
@@ -2410,7 +2456,8 @@ impl World {
             if self.devs[d].op_rows() != 0 {
                 return Err(format!("files: d{d} has op-log rows left"));
             }
-            // I4: bytes the outside writer left, for a note whose text has not changed since.
+            // I4: bytes the outside writer left, for a note whose file the core has not
+            // written with another text since, and whose text is theirs.
             for ((wd, id), bytes) in &self.written {
                 if *wd != d {
                     continue;
@@ -2710,6 +2757,10 @@ const REACHED: [&str; 6] = [
 
 /// The number of random runs from which [`REACHED`] is asserted.
 const REACHED_RUNS: u64 = 10_000;
+
+/// Counts bytes the outside writer left that I4 no longer holds a file to, because the core
+/// wrote another text there since ([`World::rewritten`]).
+const REWRITTEN: &str = "outside bytes forgotten: file written with another text";
 
 /// The class of a failure, which the shrinker keeps.
 fn class(fail: &str) -> &str {
@@ -4395,4 +4446,130 @@ fn attachment_brought_back_in_a_folder_not_arrived() {
         },
         &["core: brought-back attachment keeps its file while hidden"],
     );
+}
+
+/// I4, strict seed run 16164 (0xe325088dee312fd7), shrunk (P1-02j). d2's `c.md`, written
+/// by the app as `N1w\n`, gets an outside change of its line endings alone (`N1w\r\n`),
+/// merged with no edit and no write: its envelope is CRLF. d2 then deletes the note's only
+/// line break and writes `N1w`, a file with no line break, whose envelope is `\n` (E21).
+/// d0's edits bring a line break back, and d2 writes `N1w\n`. The text is the outside
+/// writer's again, and the test took the file for one the core had no reason to edit,
+/// although the core wrote it for an edit in between. The test was wrong, not the model;
+/// the case fails with the old oracle (checked).
+#[test]
+fn crlf_note_left_with_no_line_break_is_written_with_lf() {
+    let case = Case {
+        seed: 0xe325088dee312fd7,
+        backends: vec![Backend::Memory, Backend::Memory, Backend::Memory],
+        writers: vec![false, false, false],
+        ops: vec![
+            Op {
+                kind: Kind::Create,
+                dev: 2,
+                crash: None,
+                r: [0xa75d9d5f5a28ad81, 0x8aa470a4fe8b9d, 0xe0b2acb3920d453b],
+            },
+            Op {
+                kind: Kind::Insert,
+                dev: 2,
+                crash: None,
+                r: [0xab6a392fd31c4f43, 0x5e76f0bd0f072a4b, 0x233c298f43ccd72b],
+            },
+            Op {
+                kind: Kind::Rename,
+                dev: 2,
+                crash: None,
+                r: [0xbe92efadd4956388, 0xb495ca809f862559, 0xa09bd82ade531cfe],
+            },
+            Op {
+                kind: Kind::AttachWrite,
+                dev: 2,
+                crash: None,
+                r: [0xd1b4e4378ae65e9f, 0xc6eef2bd06c4496d, 0x7f10065938b934e4],
+            },
+            Op {
+                kind: Kind::MkFolder,
+                dev: 0,
+                crash: None,
+                r: [0x7064a839d45126ca, 0xa0eae84c8d6e30d2, 0xa2e210dd6c6d38ef],
+            },
+            Op {
+                kind: Kind::OutCreate,
+                dev: 2,
+                crash: Some(21),
+                r: [0xdbd3ea4ba48352e8, 0xf42edc78e0a97d8, 0x32d823e59ebf1489],
+            },
+            Op {
+                kind: Kind::Send,
+                dev: 2,
+                crash: None,
+                r: [0xd8ca8a3a242f52ac, 0xf389a1163ab24c, 0xa7a9df80b66321ef],
+            },
+            Op {
+                kind: Kind::MkFolder,
+                dev: 2,
+                crash: None,
+                r: [0x4ea8160e2b3e06ff, 0x5056c7ce73d6c0a7, 0xfce50ee425f451e2],
+            },
+            Op {
+                kind: Kind::OutEdit,
+                dev: 2,
+                crash: None,
+                r: [0x74e875954a438b1f, 0x237a58a786a41797, 0x10a90dce07206a70],
+            },
+            Op {
+                kind: Kind::Deliver,
+                dev: 0,
+                crash: None,
+                r: [0x1fd9bc6d62794727, 0x3dd9c9befe7aed1, 0x6e6d270ef3b63954],
+            },
+            Op {
+                kind: Kind::OutCreate,
+                dev: 0,
+                crash: None,
+                r: [0xe8cd0c835d468d29, 0xac8050f5fee80069, 0x1f9e634fda4b2b1c],
+            },
+            Op {
+                kind: Kind::Rename,
+                dev: 0,
+                crash: None,
+                r: [0xbf1ba6f27855024e, 0xd3f4b9592e9e558f, 0x241a6d0dd8f12dc1],
+            },
+            Op {
+                kind: Kind::Remove,
+                dev: 2,
+                crash: None,
+                r: [0xd2d35dd1b96eab4, 0x477a80d19f91d07d, 0x350b237fa3d468ed],
+            },
+            Op {
+                kind: Kind::Insert,
+                dev: 0,
+                crash: None,
+                r: [0x6967551e3c1e387b, 0xfe15608f5745f245, 0xec8885f608bf5215],
+            },
+            Op {
+                kind: Kind::Settle,
+                dev: 2,
+                crash: None,
+                r: [0x90836765e4a6915, 0x74af5af38ffa6a9e, 0x46220b158acfb968],
+            },
+            Op {
+                kind: Kind::OutEdit,
+                dev: 0,
+                crash: None,
+                r: [0x62c371d9c899d5da, 0x1f6862990561183d, 0xe89ce951263bd26d],
+            },
+        ],
+    };
+    let (result, stats, trace) = run_strict(&case, true, true);
+    if let Err(fail) = result {
+        panic!("{fail}\n{}", trace.join("\n"));
+    }
+    assert!(
+        stats.0.contains_key(REWRITTEN),
+        "{REWRITTEN} not reached\n{}",
+        trace.join("\n")
+    );
+    // The whole run, as the random test makes it.
+    check_case_strict(&Case::generate(0xe325088dee312fd7));
 }
