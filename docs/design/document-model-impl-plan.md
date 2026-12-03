@@ -1733,10 +1733,12 @@ ROBSIDIAN_PROP_RUNS=10000 cargo test --release -p robsidian-core --lib random_ru
 cargo build -p robsidian-core -p robsidian-core-wasm --target wasm32-unknown-unknown
 ```
 
-All pass. The 10,000 runs fail none and need no excuse but the narrowed one (counted 76
-times); they reach a settled delete taken away while another hides the entry 527 times, a
-delete of an entry brought back 20 times, and the resurrection of an attachment 640 times,
-129 of them shown and not written back.
+All pass, after the merge of main with P1-02i, P1-02k, P1-02m and P1-02n: 443 lib tests
+pass and 4 are ignored. The 10,000 runs fail none and need no excuse but the narrowed one
+(counted 76 times) and main's bytes removed outside (65); they reach a settled delete taken
+away while another hides the entry 536 times, a delete of an entry brought back 20 times,
+the resurrection of an attachment 641 times, 129 of them shown and not written back, and
+an absent `state` 110 times, a folder's: a file's `state` is not replaced any more.
 
 ### Questions for the advisor
 
