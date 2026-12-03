@@ -63,7 +63,8 @@ and [Changes this note asks of storage.md](#changes-this-note-asks-of-storagemd)
    it is. A device that attaches later never uploads its earlier vault document. It
    matches its files to the shared ones by path, then by genesis, except two notes
    created at two different paths, which each note entry keeps as its first path
-   (P1-02i, P1-02s). For each matched note
+   (P1-02i, P1-02s). It matches its folders by path, then through the notes matched in
+   them, so that a folder renamed on one side is one folder (P1-02o). For each matched note
    it keeps its own history only when that history holds nothing but the shared
    genesis; it takes the shared document when the texts are equal; it merges the two
    texts by hunks when they have a known common base (the first text, or one side's
@@ -1006,6 +1007,8 @@ matched shared note's document has not arrived.
 1. Scan the local storage, so that the provisional state is current (before planning).
 2. Match each local file to the visible shared file at the same path (exact, then by key).
    Only visible entries are matched, so a twin group meets the join through its keeper.
+   Step 4 runs this again, by their path in the plan, for the files under a folder it
+   pairs through notes (P1-02o).
 3. Among the files still unmatched on both sides, match a local note to a shared note
    with the same non-null genesis when each is the only one with it on its side, unless
    both [first paths](#words-used-here) are known and differ (by key). A note's first
@@ -1022,7 +1025,25 @@ matched shared note's document has not arrived.
    - local `base` above 0 and shared `base` 0 (only the joiner changed it): write the
      joiner's value onto the shared register as a user rename (E32);
    - both above 0: the shared value stays, and the joiner's file moves.
-4. Match folders by path. Local folders not found are created.
+4. Match folders by path (exact, then by key). Then pair the folders still unmatched on
+   both sides through the notes step 3 matched (P1-02o). A matched note whose two first
+   paths are known, and that neither side moved since it was made (its `parent` at `base`
+   0 on both), is still in the folder it was created in on each side, and both folders
+   were then at the folder of its first path: they are one folder. So are the folders
+   above them, one level at a time, as long as neither side wrote the `parent` of the
+   folder below at or after the note was made. Each such pair of folders, unmatched on
+   both sides, is a vote. A local folder and a shared folder are paired when every vote
+   of each names the other. A local folder still unmatched under a pair is matched by its
+   path in the plan: the paired shared folder's path, joined with the names below it,
+   exact then by key. For a folder paired through notes, its `name` and `parent`
+   registers are read as step 3 reads a note's, the parent mapped through the plan: the
+   joiner's value is written only where only the joiner changed it. Local folders still
+   unmatched are created. Then step 2 runs again for the local files still unmatched
+   under a folder paired so or below one: each is matched to the unmatched visible shared
+   file at its path in the plan. That is how attachments, notes with an empty first text,
+   notes held as bytes and notes whose first text another note has too follow their
+   folder (E32c, E32e). [Why step 4 pairs folders through notes](#why-step-4-pairs-folders-through-notes)
+   says what this gives up.
 5. Local files still unmatched are added as new shared entries with their own ids. A note
    among them with a genesis takes the joiner's first path as its `first`, so a later
    joiner reads where it was created (P1-02s). It is added with `base` 1 on a register
@@ -1035,7 +1056,8 @@ matched shared note's document has not arrived.
    made, a repair or the view moved it, so that its first path stays unknown (P1-02i).
    Shared files not matched are written to local storage.
 6. A note the joiner deleted while provisional is matched to a shared note by the path it
-   had and its genesis. If that shared note's document is at its genesis, the joiner
+   had (its path in the plan when its folder is under a folder step 4 paired through
+   notes) and its genesis. If that shared note's document is at its genesis, the joiner
    trashes it in the shared vault (E33). If the shared note was edited, the delete is
    dropped: an edit wins over a concurrent delete. A note deleted while provisional is
    never uploaded: its document and record are dropped, its file stays in `.trash/`, and
@@ -1182,6 +1204,80 @@ registers still hold the old one. The plan is pure and is committed in one trans
 as before; step 5's `first` and `base` 1 are part of the plan's one vault update. A crash
 before the commit plans again from the same state and decides the same, and after it
 step 3 does not run again.
+
+### Why step 4 pairs folders through notes
+
+Two devices that import one vault each create its folders, each under its own
+`FolderId`. Step 4 matches them by path. A folder renamed or moved on one side before the
+join is at two paths. Before P1-02o it was split: the joiner's folder joined as a folder
+of its own. Only the notes step 3 matched followed the shared folder, and when the joiner
+had made the rename they went back to the old name. Everything else stayed in the
+joiner's folder and showed twice: attachments, notes with an empty first text, notes held
+as bytes, and notes whose first text another note has too (Known limit 23 before P1-02o).
+
+A folder has no genesis and no `first`, and its registers say only that it was renamed,
+not what it was before. The notes in it say more. A note step 3 matched is one note: one
+genesis and one first path. When neither side moved it since it was made (its `parent`
+at `base` 0 on both), each side's folder is the one it was created in, and both were at
+the folder of its first path then. So the two folders are one folder, however either was
+renamed or moved after. The folders above them are one folder too, one level at a time,
+as long as neither side wrote the `parent` of the folder below at or after the note was
+made: a folder moved before the note was made did not move it, as P1-02i's `rev` bound
+says for first paths.
+
+The rules:
+
+- **Paths first.** Folders are matched by path as before, and only folders unmatched on
+  both sides are paired through notes. A folder that the other side made at the old name
+  keeps it: the joiner's folder is matched to it by path, and a note that names the
+  renamed folder is no vote. At each level a note stops at the first folder matched by
+  path on either side.
+- **Every vote agrees.** A note gives one vote for each level it reaches. A local folder
+  and a shared folder are paired when all the votes of each name the other. Votes that
+  disagree come from a folder that holds notes made in two folders of the other side,
+  each at that path at some time. No rule picks one, so neither is paired.
+- **Known first paths only.** A note whose first path is not known on a side (an entry a
+  format-3 core made, renamed or moved, or under a folder renamed after it) is no vote:
+  step 3 matched it because nothing kept it apart, not because it was made at one path.
+- **Below a pair, by name.** A folder under a pair is matched by its path in the plan:
+  the paired shared folder's path, joined with the names below it. Step 2 then runs again
+  for the files still unmatched under a pair, by their path in the plan. Each kind keeps
+  its rules: equal bytes take the shared entry, other bytes become a conflict copy, and
+  notes take R0 to R3.
+- **Registers as step 3's.** A folder paired through notes has its `name` and `parent`
+  read as step 3 reads a note's, the parent mapped through the plan. A rename or move
+  only the joiner made is written onto the shared folder as a user rename, as E32 writes
+  a note's name. One only the creator made is adopted, and the joiner's folder moves, as
+  in E32a. When both made one, the shared value stays. A folder matched by path, or by its
+  path below a pair, keeps its registers, as a file matched by path does.
+- **Step 6 reads the plan too.** A note the joiner deleted under a pair is matched to a
+  shared note by its path in the plan, so E33 holds in a folder renamed on one side.
+
+Step 2's rule holds for these files as at any path: a joiner's note and a shared note at
+one path in the plan are matched whatever their first paths. Say one side made a note
+from a template in the folder before its rename, and the other made one from the same
+template, under the same name, after the rename. They were created at two paths, and
+step 3 keeps them apart, but they meet at one path in the plan, and step 2 matches them,
+as it matches any two notes at one path. Left to step 5, the twin merge would join them
+there anyway: both are `base` 0 with one genesis.
+
+Pairs made through notes are written nowhere. The vault document is unchanged: no key,
+and `meta.format` stays 4. A later joiner pairs its folders the same way, through the
+notes in the shared vault, the entries an earlier join added included: step 5 gives them
+their `first` and keeps their `parent` at `base` 0 unless the joiner moved the note.
+
+What it gives up is a folder no note speaks for (Known limit 30): one that holds no note
+step 3 matched and neither side moved, in it or below it. A folder of attachments alone,
+or of notes with an empty first text, is matched by path only, as before P1-02o, and
+split. So is a folder whose votes disagree, and one whose other side made a folder at its
+path. Nothing is lost: the entries show twice, and the user deletes one.
+
+**Crash windows.** None is added. The pairs are read from the two vault documents, through
+`first` and the registers, and the plan is pure. The plan's folder pairs re-key the
+joiner's folder records in the join's one transaction, as path pairs did. The files then
+follow the view: the joiner's folder is renamed on its storage with everything in it,
+through the op log. A crash before the commit plans again from the same state; a crash
+after it is finished by recovery at open.
 
 ### When a `FileId` is replaced
 
@@ -1972,22 +2068,42 @@ by R2 with both lines in it (Known limit 17). Had B renamed its note `Plan.md`, 
 or renamed a folder above it before attaching, the first paths would still differ and the
 notes would still be two (P1-02s); before P1-02s they became one note (Known limit 22).
 
-**E32c. A folder renamed on one side before attaching.** [P1-02i]
+**E32c. A folder renamed on one side before attaching.** [P1-02i, P1-02o]
 Before: A and B imported `Projects/Ideas.md` (genesis `g1`). A renamed the folder
 `Projects` to `Work` (the folder's `name` base is above 0); the note's own registers are
 untouched on both sides.
 Operation: A attaches; B attaches.
-After: B's folder `Projects` does not match the shared `Work` by path, and joins as a
-folder of its own (step 4); the note does not match by path either. Step 3: both notes'
-`first` is `Projects/Ideas.md`, so they are matched (before P1-02s: A's first path was
-not known, since a folder above the note was renamed).
-The note's registers are `base` 0 on both sides, so B adopts the shared ones and its file
-moves to `Work/Ideas.md`. One note, as before P1-02i. B's `Projects` stays on both
-devices, here with nothing left in it (Known limit 23). Had B renamed the folder instead,
-the notes would be matched too, and B's file would move back to `Projects/Ideas.md`,
-leaving B's `Work` behind (Known limit 23). Had A renamed the folder before it imported
-`Ideas.md` into it, A's first path would be `Work/Ideas.md`, and the two notes would be
-kept apart.
+After: B's folder `Projects` does not match the shared `Work` by path, and the note does
+not match by path either. Step 3: both notes' `first` is `Projects/Ideas.md`, so they are
+matched (before P1-02s: A's first path was not known, since a folder above the note was
+renamed). Neither side moved the note since it was made, so step 4 pairs B's `Projects`
+with `Work` through it (P1-02o). B's folder `name` is `base` 0, so B adopts `Work`: its
+folder moves to `Work` with the note in it. One note, in one folder `Work`. Had B renamed
+the folder instead, B's `Work` would be paired with the shared `Projects` the same way,
+and B's name written onto it as a rename, as E32 writes a note's name: one folder `Work`
+on both devices, and nothing moves on B. Before P1-02o the folder was split (Known limit
+23): B's `Projects` stayed on both devices, here with nothing left in it; and when B had
+renamed the folder, B's file moved back to `Projects/Ideas.md`, leaving B's `Work`
+behind. Had A renamed the folder before it imported `Ideas.md` into it, A's first path
+would be `Work/Ideas.md`: the two notes are kept apart, nothing votes, and B's `Projects`
+joins as a folder of its own.
+
+**E32e. A folder renamed on one side, with what step 3 does not match.** [P1-02o]
+Before: A and B imported a folder `Projects` holding `Ideas.md` (`ideas\n`, genesis
+`g1`), `plot.png`, `Empty.md` (empty, so its genesis is null), `Bin.md` (bytes that are
+not UTF-8, so it is held as bytes), `t1.md` and `t2.md` (one text, so one genesis), and
+a folder `Assets` with `logo.png`. A renamed `Projects` to `Work`.
+Operation: A attaches; B attaches.
+After: step 3 matches `Ideas.md` alone: `Empty.md` has no genesis, `Bin.md` has no
+document, and `t1.md` and `t2.md` share theirs. Step 4 pairs B's `Projects` with `Work`
+through `Ideas.md`, and then B's `Projects/Assets` with `Work/Assets` by its path in the
+plan. Step 2 runs again under the pair and matches the rest by name: equal hashes take
+the shared entries, `Empty.md` is R1, and `t1.md` and `t2.md` are R0. B's folder moves
+to `Work` with everything in it. Both devices show one folder `Work`, with `Assets`, and
+each of the seven files once. Had B renamed the folder, B's name `Work` would be written
+onto A's folder, and nothing would move on B. Had `plot.png` differed, B's bytes would be
+a conflict copy next to it in `Work`. Before P1-02o, `Projects` stayed on both devices
+with `Assets` and the six files step 3 did not match, and each showed twice.
 
 **E32d. A rename outside the app read as a delete and a create.** [P1-02i]
 Before: A and B imported `Ideas.md` (genesis `g1`). On B, the file was renamed to `Ideas
@@ -2270,17 +2386,14 @@ vault document ([Why step 3 compares first paths](#why-step-3-compares-first-pat
 remains is Known limit 29. An entry a format-3 core made has no `first`, and is read by
 its registers as before.
 
-23. Step 4 of [Matching](#matching) matches folders by path only. A folder renamed or
-    moved on one side before attaching does not match, and the joiner's folder joins as
-    a folder of its own (E32c), so the folder is split. Only the notes step 3 matches
-    move: when the creator renamed the folder, the joiner's files of those notes move to
-    the new one; when the joiner renamed it, their own registers are `base` 0, so step 3's
-    matches adopt the shared values and the files move back to the old folder, undoing
-    the joiner's rename for them. Everything else stays in the joiner's folder as entries
-    of their own: attachments, which then show twice, notes with an empty first text,
-    notes held as bytes, and notes whose first text another note has too, which then also
-    show twice. Nothing is lost. Found by P1-02i; it predates that row, and is left to row
-    P1-02o.
+Known limit 23 (step 4 of [Matching](#matching) matched folders by path only, so a folder
+renamed or moved on one side before attaching was split in two, and attachments, notes
+with an empty first text, notes held as bytes and notes whose first text another note
+has too showed twice) was fixed by P1-02o, which pairs such a folder through the notes
+step 3 matches in it ([Why step 4 pairs folders through notes](#why-step-4-pairs-folders-through-notes)
+and [Changes made by P1-02o](#changes-made-by-p1-02o)); the number is not reused. What
+remains is Known limit 30.
+
 24. An absent `name` or `parent` ([Absent registers](#absent-registers)) leaves its entry
     out of the snapshot until the rename or move that replaced it arrives. The entry's
     file stays where it was, and its path is free in this device's view meanwhile. A note
@@ -2328,6 +2441,18 @@ became a conflict copy instead of a scratch merge) was fixed by P1-02q
     still makes one note of them, by R0 or R2, as the twin merge would had they met at
     that path. No text is lost. What remained of Known limit 22 after P1-02s; found by
     P1-02s's review (N1).
+30. Step 4 of [Matching](#matching) pairs a folder renamed or moved on one side before
+    attaching only through a note step 3 matched that neither side moved since it was
+    made, in the folder or below it. A folder that holds no such note is matched by path
+    only, as before P1-02o, and is split: the joiner's folder joins as a folder of its
+    own, and the entries in both show twice. That is a folder holding only attachments,
+    notes with an empty first text, notes held as bytes, notes whose first text another
+    note has too, notes moved into it, or notes a format-3 core made under it before it
+    was renamed (they have no `first`). So is a folder whose notes name two folders of
+    the other side (each was at its path at some time), and one whose other side made a
+    folder at its path, which takes it by path. Nothing is lost. A `first` key on folders
+    would cover the first case; [Changes made by P1-02o](#changes-made-by-p1-02o) says why
+    none is added. What remained of Known limit 23 after P1-02o.
 
 ## Changes this note asks of core-api.md
 
@@ -2389,7 +2514,7 @@ became a conflict copy instead of a scratch merge) was fixed by P1-02q
 | P4-09 | A disk record for bytes fetched from another device is marked as fetched, and E34's check skips it, so that only the device that wrote bytes copies them (rule 3 of [Attachments](#attachments)). The check runs wherever a file held as bytes has a record, a trashed or deleted entry's included (P1-02h), so the mark is read in `lost` itself. An entry brought back by a change (E34a) has no file on a device that removed its own until the fetch, as after any change made elsewhere. A device whose bytes are stale deletes the version its register names, which its user never saw (rule 6 of [Attachments](#attachments)): P4-09 decides whether such a device may delete for good or overwrite before it fetches, or must fetch first. A rule for a file that appears at an attachment's path while its entry has no record there: after E34's copy or a join's, the path is empty until the fetch, and embeds of it do not show meanwhile |
 | P4-12 | E6a and E26a with sync; joins under dropped and repeated messages. A twin merge's copied text shown in two notes while its mark is on its way (P4-02's row) is transient, not a failure |
 | S-01 | A person a note is shared with learns its genesis id, and with it can confirm a guess of the note's first text, even if that text was later deleted. The sharing spec decides whether a shared note starts a new history from its current text. A person given a vault document, or the entries of a folder, also reads each note's `first` (P1-02s): the path the note was created at, which can hold a title or a folder name the user renamed away, also one renamed before the vault was attached. S-01 treats `first` as it treats `name`, and decides whether a shared entry carries it |
-| P1-02o | Step 4's folder matching may read first paths. Notes carry them since P1-02s: the key `first` on a file entry, one `Any::String` holding the vault path (`/`-separated, as `VaultPath` writes it) the note was created at, inserted with the entry and never written again; absent, or not a valid vault path, it reads as unknown. Only notes with a non-null `genesis` carry it; a key for folders or attachments would be P1-02o's own, with its own format |
+| P1-02o | Built: step 4 pairs folders through the notes step 3 matched, reading each note's first path as step 3 does (`first`, or the registers for an entry a format-3 core made). No key is added for folders or attachments, and `meta.format` stays 4 ([Why step 4 pairs folders through notes](#why-step-4-pairs-folders-through-notes)) |
 | P4-01 | The threat model's list of the metadata in the vault document names `first` (P1-02s): the one field that keeps a note's title, and the folder names above it, after the user renamed them out of view. It is inside the AEAD envelope like `name`, so it is plaintext only on a device that holds the vault key: a stolen or compromised device reads the titles a user renamed away, until the entry is purged. A joiner's step 5 uploads the first paths of its notes, renamed ones included. The ciphertext of a note's insert grows with its first path's length, its folders' names included, where it carried the name and a folder id before |
 
 ## Crate versions
@@ -2946,6 +3071,55 @@ with mixed line endings gets a line added above its exception, then removed, eac
 and followed by an in-app edit and a conflicting outside change. Each time it checks the
 scratch merge and no conflict copy, and after every write that the record's envelope is
 the one the file's bytes decode with. Before the fix it made a conflict copy.
+
+## Changes made by P1-02o
+
+P1-02o ([#242](https://github.com/radumarias/robsidian/issues/242)) fixes Known limit
+23: step 4 of [Matching](#matching) matched folders by path only, so a folder renamed or
+moved on one side before attaching was split in two. Proposed before the code, for the
+advisor's review; the
+[implementation plan](document-model-impl-plan.md#join-matching-folders-renamed-before-a-join-p1-02o)
+says where each point goes.
+
+| # | Was | Now | Why |
+|---|---|---|---|
+| 1 | Step 4 matched folders by path, and created the rest | After the path, it pairs the folders unmatched on both sides through the notes step 3 matched. A note whose two first paths are known and whose `parent` is `base` 0 on both sides votes for the two folders it is in, and for the folders above them while neither side wrote the `parent` of the folder below at or after the note was made. A local and a shared folder are paired when every vote of each names the other. A local folder under a pair is then matched by its path in the plan. The rest are created | A note step 3 matched is one note created at one path. Not moved since, it is in the folder it was created in on each side, and both folders were at one path then: they are one folder, whatever renamed or moved them after (E32c, E32e) |
+| 2 | Step 2 matched files by their path, once | Step 2 runs again after step 4, for the local files still unmatched under a folder paired through notes, by their path in the plan | So attachments, notes with an empty first text, notes held as bytes and notes whose first text another note has too follow their folder, and show once (E32e) |
+| 3 | - | A folder paired through notes has its `name` and `parent` read as step 3 reads a note's: the joiner's value is written onto the shared folder as a user rename where only the joiner changed it; otherwise the shared value stays, and the joiner's folder moves | A rename only the joiner made stands, as E32 keeps a note's; one only the creator made stands, as E32a does. Before, the joiner's rename was undone for the notes step 3 matched and kept for the rest |
+| 4 | Step 6 matched a note the joiner deleted by the path it had | By its path in the plan when its folder is under a folder paired through notes | E33 holds in a folder renamed on one side |
+| 5 | Known limit 23 | Fixed. Known limit 30 names what remains: a folder no matched note speaks for, votes that disagree, and a folder the other side made at its path | What the rule cannot decide |
+
+The vault document is unchanged: no key, no field, and `meta.format` stays 4. A pair
+made through notes is not written down; it only decides where the joiner's entries go.
+Nothing changes in the API, events, persistence or the op log: the join's rows already
+re-key the joiner's folder records for every pair in the plan.
+
+Considered and not used:
+
+- **A `first` key on folders**, the path each folder was created at, with `meta.format`
+  5. It would pair a folder of attachments alone too, the first case of Known limit 30.
+  But every flow that makes a folder would have to write it (`create_folder`,
+  `create_note`, a move into a new folder, the scan, an outside change, the join). A
+  format-4 folder has none and would be read by its registers, which a rename leaves
+  unknown. And it would keep folder names the user renamed away on every device, as
+  `first` keeps note titles (P1-02s, point 7). The notes already say where their folders
+  were created, for every folder that holds one.
+- **Pairing folders by what they hold**, the names and hashes of their entries. Two
+  folders made from one set of files, such as `2025` and `2026` from one template, would
+  be paired.
+- **A majority of votes.** A folder renamed once gets votes that agree. Votes that
+  disagree mean that the two sides do not hold one folder, and a majority would move
+  entries into a folder they were not made in.
+- **Votes from notes moved since they were made**, or from attachments matched by hash.
+  A note moved says where it is now, not where its folder was; one image is often in two
+  folders.
+- **Step 2 again keeping apart two notes that step 3 kept apart.** A joiner's note and a
+  shared note at one path in the plan, from one template but created at two paths, would
+  meet at that path anyway: the joiner's entry, added at `base` 0, and the shared one are
+  merged as twins there. Step 2 matches them at once, as it does at any path.
+- **Writing the pair down**, as a mark on the joiner's folder. Nothing reads it after the
+  join: a later joiner pairs its folders through the shared notes, which keep their
+  `first` and their `parent`.
 
 ## Advisor review
 
