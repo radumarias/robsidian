@@ -2188,7 +2188,8 @@ not reused.
     Step 6 of [Matching](#matching) handles only the other direction. So does a note the
     creator renamed outside the app when its scan read the rename as a delete and a
     create: the joiner's copy at the old name joins beside the creator's note at the new
-    one (E32d).
+    one (E32d). The second case is left to row P2-04, whose matching by file identity or
+    content records such a move as a rename, which step 3 matches.
 
 Known limit 15 (an attachment changed and deleted at once, where a permanent delete could
 remove the only copy of the changed bytes) was fixed by P1-02h ([Attachments](#attachments),
@@ -2243,7 +2244,7 @@ where the one `state` register kept one of them) was fixed by P1-02l
     (step 5's `base` 1): its first path is not known, so nothing shows that the two were
     created apart. They become one note, by R0 or R2; no text is lost. Keeping each
     entry's first path in the vault document would decide every case, and is a change of
-    its schema. Found by P1-02i; left to a later row.
+    its schema. Found by P1-02i; left to row P1-02s, which lands before P4-08.
 23. Step 4 of [Matching](#matching) matches folders by path only. A folder renamed or
     moved on one side before attaching does not match, and the joiner's folder joins as
     a folder of its own (E32c), so the folder is split. Only the notes step 3 matches
@@ -2253,8 +2254,8 @@ where the one `state` register kept one of them) was fixed by P1-02l
     the joiner's rename for them. Everything else stays in the joiner's folder as entries
     of their own: attachments, which then show twice, notes with an empty first text,
     notes held as bytes, and notes whose first text another note has too, which then also
-    show twice. Nothing is lost. Found by P1-02i; it predates that row, and is left to a
-    later row.
+    show twice. Nothing is lost. Found by P1-02i; it predates that row, and is left to row
+    P1-02o.
 24. An absent `name` or `parent` ([Absent registers](#absent-registers)) leaves its entry
     out of the snapshot until the rename or move that replaced it arrives. The entry's
     file stays where it was, and its path is free in this device's view meanwhile. A note
@@ -2265,7 +2266,7 @@ where the one `state` register kept one of them) was fixed by P1-02l
     or `parent` hides the files under it the same way. The value the write replaced is not
     in the document, so a fix reads it from the device, from its last snapshot or the path
     of the entry's file, and the view takes no such fact for paths now. Found by P1-02k;
-    left to a later row.
+    left to row P1-02p, which lands before P4-08.
 25. A delete that can never settle stays for good: one that names a version which lost
     the `blob` register to a write it had not seen, or one more than eight changes back,
     whose `gone` has left `seen`. It does not apply, so the entry shows; but the entry is
@@ -2273,7 +2274,20 @@ where the one `state` register kept one of them) was fixed by P1-02l
     key stays in the vault document until P4-02's purge. P1-02h took such a delete away
     with the next change of bytes; P1-02l takes away only the deletes a change settles,
     since taking away one that waits for the change it saw (E34d) would undo it. Nothing is
-    lost. Found by P1-02l's review (N1).
+    lost. Found by P1-02l's review (N1). P4-02's row decides when its key may be dropped.
+26. After the core writes a note's file, the disk record keeps the envelope of the file
+    as it was before the write, not the envelope of the bytes written (`write_note` in
+    `vault/flush.rs`). For a file with mixed line endings, the exceptions then name the
+    old lines: when the write added or removed lines above an exception, the base's text
+    encoded with the record's envelope no longer has the record's hash, so step 6 of
+    [Merging a change](#merging-a-change) finds the base changed, and a conflicting
+    outside change becomes a conflict copy instead of a scratch merge. Nothing is lost.
+    Found by P1-02j; left to row P1-02q.
+27. A twin group's member whose record is suspended (its file became bytes that are not
+    UTF-8) loses those bytes on a device where the keeper has its own file: the member's
+    text is in the keeper, so its file is removed as before P1-02m, though the bytes are in
+    no document ([Changes made by P1-02m](#changes-made-by-p1-02m)). Found by P1-02m;
+    left to row P1-02r, which lands before P4-08.
 
 ## Changes this note asks of core-api.md
 
@@ -2621,7 +2635,8 @@ for good (E22a, and the row "A note whose file is not UTF-8 any more" in
 What does not change: a delete to the trash moves the file into `.trash/`, which keeps the
 bytes; a file changed again since its record is merged first, so text past `gone` brings
 the note back (E7). A twin group's member is not looked at: once its text is in a keeper
-that has its own file here, its file is removed as before, a suspended one included.
+that has its own file here, its file is removed as before, a suspended one included
+(Known limit 27, left to row P1-02r).
 
 Considered and not used:
 
