@@ -1345,9 +1345,13 @@ the folder by its old path stays as it is, as after E32.
 
 The join reads the provisional vault's snapshot as it is (P1-02p). A remembered register
 there reads as the joiner's write (`base` 1), as for notes: a note whose `parent` it is
-gives no vote, and step 4 writes or adds it as the joiner's rename or move. A provisional
-vault gets no updates, so it holds none in practice. The shared vault is read with
-nothing remembered: an entry with an absent register is left out, and gives no vote.
+gives no vote, and step 4 writes or adds it as the joiner's rename or move. The walk up
+reads a remembered folder `parent` with the `rev` it was read with. The write that
+replaced it is later and unknown, so on the joiner's side such a `parent` can pass the
+`rev` bound although it was written after the note, as it can for a first path read from
+the registers. A provisional vault gets no updates, so it holds none in practice. The
+shared vault is read with nothing remembered: an entry with an absent register is left
+out, and gives no vote.
 
 What it gives up is a folder no note speaks for, and one rare wrong pair above a
 renamed shared folder (Known limit 30). A folder of attachments alone, or of notes with
@@ -2538,9 +2542,12 @@ P1-02r ([Deletion and tombstones](#deletion-and-tombstones) and
     made a folder at its path, which takes it by path, and a folder above where the walk
     stops: above a folder moved on the shared side, or merged into another, or one whose
     name never written is not the first path's. A later joiner's folder is split too when
-    the shared one was matched by path to a folder of another history: A had a `Work` of
-    its own, B's renamed `Work` was matched to it, and C's `Projects` stays
-    (`a_later_joiner_still_reads_the_first_joiners_rename`). The most common case is a
+    the shared one was matched by path to a folder of another history whose `name` was
+    never written: A made a `Work` of its own, B's renamed `Work` was matched to it, and
+    C's `Projects` stays (`a_later_joiner_still_reads_the_first_joiners_rename`). Had A
+    renamed its own folder to `Work`, the name could not be checked, and C's `Projects`
+    is paired with it: one folder `Work`, which holds B's files from `Projects` too. The
+    most common case is a
     folder renamed outside the app (Finder, Obsidian): the scan reads it as deletes and
     creates until P2-04, the notes get new first paths, step 3 keeps them apart, nothing
     votes, and the folder splits, as before P1-02o. In all these nothing is lost: the
@@ -2552,8 +2559,9 @@ P1-02r ([Deletion and tombstones](#deletion-and-tombstones) and
     joiner's walk then votes its own folder above for that renamed folder. It needs a
     third device, the old path free on the shared side, and the new one free on the
     joiner. The user sees the later joiner's folder above take the shared folder's name,
-    and its files move into it, on every device. Nothing is lost, and a rename puts the
-    folder back. A `first` key on folders would cover these cases;
+    and its files move into it, on every device. Nothing is lost, but the two folders are
+    one now, with both sets of files in it, and a rename renames that one folder: the user
+    moves the files back out by hand. A `first` key on folders would cover these cases;
     [Changes made by P1-02o](#changes-made-by-p1-02o) says why none is added. What
     remained of Known limit 23 after P1-02o.
 
@@ -3316,7 +3324,7 @@ says where each point goes.
 | 3 | - | A folder paired through notes has its `name` and `parent` read as step 3 reads a note's: the joiner's value is written onto the shared folder as a user rename where only the joiner changed it; otherwise the shared value stays, and the joiner's folder moves | A rename only the joiner made stands, as E32 keeps a note's; one only the creator made stands, as E32a does. Before, the joiner's rename was undone for the notes step 3 matched and kept for the rest |
 | 4 | Step 4 added a joiner's folder with `base` 0 on both registers | `base` 1 on a register the joiner wrote: its `name` when it renamed the folder, its `parent` when it moved it | So that `base` stays true for a later joiner's step 4, as step 5 keeps it for notes. This changes what a join writes when the joiner renamed or moved a folder the shared vault lacks; no other join plans differently. `first_path` reads folder `base` too: a format-3 note under such a folder already has `base` 1 on its own `parent`, so nothing changes for it |
 | 5 | Step 6 matched a note the joiner deleted by the path it had | By its name in the paired shared folder when its `parent` names a folder paired through notes or below one | E33 holds in a folder renamed on one side |
-| 6 | The join's events diffed the views by folder id | The joiner's folder keeps its place in the last events' view under the shared id | A client hears a folder paired through notes as `FolderRenamed`, not as a delete and a create |
+| 6 | The join's events diffed the views by folder id | The joiner's folder keeps its place in the last events' view under the shared id, for every folder pair | A client hears a folder paired through notes as `FolderRenamed`, not as a delete and a create. So does a folder paired by key (`projects` and `Projects`), in a join that pairs nothing through notes: before, it was a create and a delete. A folder paired by its exact path has no event, as before |
 | 7 | Known limit 23 | Fixed. Known limit 30 names what remains: a folder no matched note speaks for, votes that disagree, a folder the other side made at its path, a folder above where the walk stops, a folder renamed outside the app, and one rare wrong pair above a renamed shared folder | What the rule cannot decide |
 
 The vault document is unchanged: no key, no field, and `meta.format` stays 4. A pair
@@ -3673,7 +3681,7 @@ rather than dropping the walk. Each point, and what was done.
 | N5 | A name the joiner writes can clash; match below a pair by the paired folder's id and names | Both: the clash is said in "Registers as step 3's", and folders and files below a pair are matched by the paired folder's id and their names (`children_of`), not by a path in the plan |
 | N6 | Step 6 by folder id | The tombstone's `parent` resolves through the local folder merges to a folder paired through notes or below one, and the note is looked for by name in the paired shared folder. `step_6_reads_the_path_in_the_plan` and `e33_in_a_folder_renamed_on_one_side`; the unit test fails with step 6 by its old path (checked) |
 | N7 | Events: a folder paired through notes is a delete and a create to the client | The join keeps the joiner's folder in the last events' view under the shared id (`vault/join.rs`), so the client hears `FolderRenamed`. `a_folder_renamed_before_the_join_is_one_folder` asserts the events: one `FolderRenamed` when A renamed or moved the folder, no folder event when B did. It fails without the change (checked) |
-| N8 | "Existing joins plan as before" needs a check, and one exception | `a_join_with_no_folder_renamed_plans_as_before` pins the plan of a fixed fixture with a path pair, a renamed note, R3, a note in a folder of the joiner's own, a deleted note and attachments, as `main` plans it (pinned on `main`, and again after P1-02p changed the snapshot's `Debug`). `join_random_runs` asserts no pair through notes when no folder was renamed. The exception is in point 4 of [Changes made by P1-02o](#changes-made-by-p1-02o) |
+| N8 | "Existing joins plan as before" needs a check, and one exception | `a_join_with_no_folder_renamed_plans_as_before` pins the plan of a fixed fixture with a path pair, a renamed note, R3, a note in a folder of the joiner's own, a deleted note and attachments, as `main` planned it before P1-02p and P1-02o: the hash pinned then, with the fields those rows added (`left_out`, `through`) taken out of the text. `join_random_runs` asserts no pair through notes when no folder was renamed. The exception is in point 4 of [Changes made by P1-02o](#changes-made-by-p1-02o) |
 | N9 | E32c is changed, not unchanged | E32c passes as rewritten. Before: when B renamed the folder, both devices showed `Projects/Ideas.md` with folders `Projects` and `Work`; when A did, `Work/Ideas.md` with both folders. Now: `Work/Ideas.md` and one folder `Work` either way, on storage too. `a_later_joiner_still_reads_the_first_joiners_rename` changed too: in the order C, B, D with the folder renamed, the note is now at `Work/Ideas.md` (it was at `Projects/Ideas.md`), and the devices hold one folder `Work`, or `Work` and C's `Projects` when A had a `Work` of its own (Known limit 30) |
 | N10 | The device test: bytes on both, the final name both ways, a rescan, the storage, a crash sweep where the joiner moved the folder | `a_folder_renamed_before_the_join_is_one_folder` checks `Bin.md` held as bytes on both before the join, the paths, folders, storage folders and bytes on both devices in four variants (A or B renamed it, A or B moved it into `Archive`), and a rescan and a restart after converging. `a_folder_renamed_before_the_join_crash_sweep` sweeps A's rename and B's move, on both backends |
 | N11 | Known limit 30 leaves out the outside rename | Added, with P2-04 |
@@ -3684,3 +3692,4 @@ rather than dropping the walk. Each point, and what was done.
 | Q4 | Step 6 in this row | Done, by folder id (N6) |
 | Q5 | A folder rename only the joiner made, as a user rename with no `rw` | Kept, with the line on links in [Why step 4 pairs folders through notes](#why-step-4-pairs-folders-through-notes) |
 | Q6 | The random joins | Extended: `e/n6.md` (mostly a text of its own, so that step 3 matches it; or one from `FIRSTS`, the empty one included), `e/a2.png`, and a folder made at the old name after the rename, all from a generator of their own. The model pairs the folder when the two sides show it at two paths and step 3 matched a note in both, and then matches the rest of the folder by name. It checks `through` against that, no pair through notes when no folder was renamed, and one folder `f` after converging when paired, both folders otherwise, on the third device too. 2,000 runs pass in release, with 121 joins paired through a note and 347 split |
+| Review 2 | The advisor read the finished diff: nothing blocking. R1, two sentences of Known limit 30: the wrong pair does not come apart with a rename, and a later joiner's folder splits only when the shared folder of another history has a `name` never written. R2, the N8 pin should show by itself that the plan is `main`'s. R3, a remembered folder `parent` keeps the `rev` it was read with. R4, the property test holds (b) and (c) only together: its names are unique per side, so it makes no path pair of another history and has no second shared writer. R5, a folder paired by key is now heard as a rename too | R1: both sentences fixed in Known limit 30. R2: the test takes `left_out` out of the snapshot's text as it takes `through` out of the plan's, and the first hash, `d56f8dbc7e2b`, pinned on `main` before either row, holds again. R3: one sentence in [Why step 4 pairs folders through notes](#why-step-4-pairs-folders-through-notes); no code, since a provisional vault holds no remembered register in practice. R4: no change; (b) and (c) alone are held by the unit cases, and a later row that changes the walk should let the property test's sides pick folder names from a shared pool. R5: the comment in `vault/join.rs` and point 6 of [Changes made by P1-02o](#changes-made-by-p1-02o) |

@@ -340,7 +340,8 @@ async fn join(cx: &Arc<VaultInner>, m: &mut Model, items: Vec<SyncItem>) -> Resu
     };
     // A folder the join paired keeps its place in the last events' view under the shared
     // id, so that a client hears of it as a rename, not a delete and a create (P1-02o, the
-    // advisor's N7). A folder paired by path has one path on both sides, and no event.
+    // advisor's N7). A folder paired by its exact path has one path on both sides, and no
+    // event; one paired by key (`projects` and `Projects`) is heard as a rename too.
     for (l, s) in &plan.folders {
         if let Some(path) = m.track.emitted.folders.remove(l) {
             m.track.emitted.folders.entry(*s).or_insert(path);

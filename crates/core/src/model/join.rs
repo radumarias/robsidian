@@ -2221,7 +2221,7 @@ mod tests {
     /// after a rename, R3 with its copy, a note kept in a folder of the joiner's own, a
     /// note deleted while provisional, and attachments with equal and other bytes. The
     /// hash pins the planned vault and the plan's other fields as `main` made them before
-    /// P1-02o; a change to a type's `Debug` output needs it pinned again.
+    /// P1-02p and P1-02o; a change to a type's `Debug` output needs it pinned again.
     #[test]
     fn a_join_with_no_folder_renamed_plans_as_before() {
         let env = ManualEnv::new(30);
@@ -2300,14 +2300,21 @@ mod tests {
             ..plan
         };
         assert!(rest.through.is_empty());
-        // `through` came with P1-02o; the pinned text is the plan's without it.
-        let text = format!("{snap:?} {rest:?}");
-        let text = text
-            .strip_suffix(", through: {} }")
-            .map(|t| format!("{t} }}"))
-            .expect("through last");
+        assert!(snap.left_out.is_empty());
+        // `left_out` came with P1-02p and `through` with P1-02o: the pinned text is the
+        // snapshot's and the plan's without them, as `main` printed both before.
+        let without = |text: String, field: &str| {
+            text.strip_suffix(&format!(", {field}: {{}} }}"))
+                .map(|t| format!("{t} }}"))
+                .unwrap_or_else(|| panic!("{field} last"))
+        };
+        let text = format!(
+            "{} {}",
+            without(format!("{snap:?}"), "left_out"),
+            without(format!("{rest:?}"), "through")
+        );
         let pinned = Hash::of(text.as_bytes());
-        assert_eq!(format!("{pinned:?}"), "03c9e60de0dd", "{snap:#?} {rest:#?}");
+        assert_eq!(format!("{pinned:?}"), "d56f8dbc7e2b", "{snap:#?} {rest:#?}");
     }
 
     // -----------------------------------------------------------------------------------

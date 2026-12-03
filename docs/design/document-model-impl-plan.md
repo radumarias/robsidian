@@ -2097,7 +2097,7 @@ the API.
 | `model::join` `step_2_runs_again_under_a_folder_paired_through_notes` | Under a pair through notes: an attachment with equal bytes, `Matched`; with other bytes, `Copied`, its copy in the shared folder; an empty note, R1; a note held as bytes with equal bytes, `Matched`; two notes with one first text, R0 each; a file in a subfolder below the pair, `Matched`; a local note the shared folder lacks, `Kept`, its `parent` the shared folder. The same files without the note that votes: all `Kept`, no folder paired |
 | `model::join` `step_6_reads_the_path_in_the_plan` | A tombstone in a folder paired through notes trashes the shared note at its genesis, and leaves an edited one (N6) |
 | `model::join` `a_folder_cycle_from_the_folder_registers_plans_stably` | N4: the planned registers hold a cycle, the view breaks it at the join's write, every note shows once, and the plan is the same twice |
-| `model::join` `a_join_with_no_folder_renamed_plans_as_before` | N8: the plan of a fixed fixture with no folder renamed hashes as `main` plans it, and `through` is empty |
+| `model::join` `a_join_with_no_folder_renamed_plans_as_before` | N8: the plan of a fixed fixture with no folder renamed hashes as `main` planned it before P1-02p and P1-02o, with `left_out` and `through`, both empty, taken out of the text (review 2's R2) |
 | `model::join` `folder_pairs_join_one_folder` | N1: the property test with known folder identities. `ROBSIDIAN_FOLDER_RUNS` (default 400) |
 | `vault/tests/join.rs` `a_folder_renamed_before_the_join_is_one_folder` | Done when (E32e), N7 and N10. A and B import `Archive/keep.md` and `Projects` with `Ideas.md`, `plot.png`, `Empty.md` (empty), `Bin.md` (not UTF-8, held as bytes on both, checked), `t1.md` and `t2.md` (one text) and `Assets/logo.png`. Variants: A renames `Projects` to `Work`; B does; A moves it into `Archive`; B does. B joins: every B entry is an alias of A's, no copy, `Ideas.md`, `t1.md` and `t2.md` R0, `Empty.md` R1, `through` B's folder and its `Assets`; B's folder events are one `FolderRenamed` when A renamed or moved it, none when B did. After converging, both devices show each file once at the new place, `folders()` and the storage's `dirs()` hold no `Projects` at the old place, each file's bytes are at its new path, and a rescan and a restart change nothing |
 | `vault/tests/join.rs` `a_folder_renamed_before_the_join_crash_sweep` | N10: a crash at every point of the join with A's rename and with B's move, on both backends |
@@ -2154,4 +2154,6 @@ section asked were answered there: Known limit 30 for v1, with the wrong pair th
 remains and the outside rename (Q1); every vote must agree, merged folders resolved
 first (Q2); step 2 again matches notes of one name whatever their first paths (Q3); step
 6 in this row, by folder id (Q4); the joiner's folder rename as a user rename with no
-`rw` (Q5); the random joins extended, with a folder at the old name (Q6).
+`rw` (Q5); the random joins extended, with a folder at the old name (Q6). The advisor's
+second review, of the finished diff, found nothing blocking; its five points are the
+table's "Review 2" row.
