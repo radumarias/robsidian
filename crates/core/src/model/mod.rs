@@ -10,6 +10,7 @@ pub(crate) mod client;
 pub(crate) mod date;
 pub(crate) mod envelope;
 pub(crate) mod genesis;
+pub(crate) mod join;
 pub(crate) mod text;
 pub(crate) mod vaultdoc;
 pub(crate) mod view;

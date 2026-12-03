@@ -294,6 +294,24 @@ async fn leave(cx: &Arc<VaultInner>, m: &mut Model, id: FileId) -> Result<bool> 
         if !confirm(cx, m, id).await? {
             return Ok(true);
         }
+        // An attachment member whose bytes this device changed before it saw the merge,
+        // and its keeper never saw: they are kept as a copy (E34), not removed and not
+        // standing for the keeper.
+        if rec.kind == FileKind::Attachment {
+            let blob = m
+                .vault
+                .snapshot
+                .files
+                .get(&keeper)
+                .and_then(|r| r.blob.clone());
+            if m.files
+                .get(&id)
+                .is_some_and(|r| super::attachments::lost(r, blob.as_ref()))
+                && super::attachments::copy(m, id, keeper).await?
+            {
+                return Ok(true);
+            }
+        }
         // Where the keeper has no file here, this one stands for it: it moves to the
         // keeper's path and its record becomes the keeper's, so the file keeps its bytes
         // and envelope, and Obsidian sees a rename (E5a on B).
