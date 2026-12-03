@@ -151,8 +151,8 @@ pub(crate) enum FileState {
 }
 
 /// A twin merge's mark, `merged:<keeper> [born, keeper born]`: the `rev` each of the two
-/// entries was created at. `None` where the value does not decode, and for a format-1
-/// merge read as a mark; an unknown `born` orders after every known one.
+/// entries was created at. `None` where the value does not decode; an unknown `born` orders
+/// after every known one. A format-1 merge reads as [`Mark::LEGACY`].
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct Mark {
     pub(crate) born: Option<u64>,
@@ -163,6 +163,13 @@ impl Mark {
     pub(crate) const UNKNOWN: Self = Self {
         born: None,
         keeper_born: None,
+    };
+
+    /// A format-1 merge (`state ["merged", into]`) read as a mark: the loser's `born` is
+    /// unknown and the keeper's reads as 0, so `into` stays the keeper.
+    pub(crate) const LEGACY: Self = Self {
+        born: None,
+        keeper_born: Some(0),
     };
 
     /// The mark a merge of an entry created at `born` into one created at `keeper_born`
@@ -413,7 +420,7 @@ fn folder_state_any(state: FolderState) -> Any {
 }
 
 /// A file's `state`, and the keeper of a format-1 merge (`["merged", into]`), which
-/// format 2 reads as `live` with a mark of unknown `born`.
+/// format 2 reads as `live` with a [`Mark::LEGACY`] to `into`.
 fn decode_file_state(any: &Any) -> Option<(FileState, Option<FileId>)> {
     let Any::Array(items) = any else { return None };
     match as_str(items.first()?)? {
@@ -507,7 +514,7 @@ fn decode_file<T: ReadTxn>(map: &MapRef, txn: &T) -> Option<FileRec> {
         marks.insert(keeper, mark);
     }
     if let Some(into) = legacy {
-        marks.entry(into).or_insert(Mark::UNKNOWN);
+        marks.entry(into).or_insert(Mark::LEGACY);
     }
     Some(FileRec {
         kind,
@@ -888,40 +895,50 @@ mod tests {
         }
     }
 
-    /// A format-1 document: a file merge in `state` reads as `live` with a mark of unknown
-    /// `born`, and the first local transaction raises the format to 2. A key that is not
-    /// `merged:<FileId>` is not a mark, and a mark that does not decode has unknown `born`.
+    /// A format-1 document: a file merge in `state` reads as `live` with a mark that keeps
+    /// `into` the keeper, whichever id is smaller, and the first local transaction raises
+    /// the format to 2. A key that is not `merged:<FileId>` is not a mark, and a mark that
+    /// does not decode has unknown `born`.
     #[test]
     fn format_one_merges_read_as_marks() {
         let env = ManualEnv::new(9);
-        let doc = load(&env, "v", []).unwrap();
-        let vd = VaultDoc::new(&doc);
-        let (x, y) = (FileId::generate(&env), FileId::generate(&env));
-        {
-            let mut txn = doc.transact_mut();
-            vd.meta
-                .insert(&mut txn, "format", Any::Number(Number::Int(1)));
-            vd.insert_file(&mut txn, x, &note("b.md", 1));
-            vd.insert_file(&mut txn, y, &note("b.md", 2));
-            let map = vd.file_map(&txn, x).unwrap();
-            map.insert(
-                &mut txn,
-                "state",
-                Any::Array(vec![Any::from("merged"), Any::from(y.to_string())].into()),
+        let mut ids = [FileId::generate(&env), FileId::generate(&env)];
+        ids.sort_by_key(ToString::to_string);
+        // The loser's id smaller than its keeper's, then larger.
+        for (x, y) in [(ids[0], ids[1]), (ids[1], ids[0])] {
+            let doc = load(&env, "v", []).unwrap();
+            let vd = VaultDoc::new(&doc);
+            {
+                let mut txn = doc.transact_mut();
+                vd.meta
+                    .insert(&mut txn, "format", Any::Number(Number::Int(1)));
+                vd.insert_file(&mut txn, x, &note("b.md", 1));
+                vd.insert_file(&mut txn, y, &note("b.md", 2));
+                let map = vd.file_map(&txn, x).unwrap();
+                map.insert(
+                    &mut txn,
+                    "state",
+                    Any::Array(vec![Any::from("merged"), Any::from(y.to_string())].into()),
+                );
+                let map = vd.file_map(&txn, y).unwrap();
+                map.insert(&mut txn, "merged:nonsense", Any::from("x"));
+                map.insert(&mut txn, mark_key(x), Any::from("x"));
+            }
+            let snap = vd.snapshot(&doc.transact());
+            assert_eq!(snap.format, Some(1));
+            assert_eq!(snap.bad, Vec::<String>::new());
+            assert_eq!(snap.files[&x].state, FileState::Live);
+            assert_eq!(snap.files[&x].marks, BTreeMap::from([(y, Mark::LEGACY)]));
+            assert_eq!(snap.files[&y].marks, BTreeMap::from([(x, Mark::UNKNOWN)]));
+            assert_eq!(
+                crate::model::view::groups(&snap),
+                BTreeMap::from([(x, y)]),
+                "`into` stays the keeper"
             );
-            let map = vd.file_map(&txn, y).unwrap();
-            map.insert(&mut txn, "merged:nonsense", Any::from("x"));
-            map.insert(&mut txn, mark_key(x), Any::from("x"));
+            vd.ensure_format(&mut doc.transact_mut());
+            let snap = vd.snapshot(&doc.transact());
+            assert_eq!(snap.format, Some(FORMAT));
+            assert_eq!(snap.files[&x].marks, BTreeMap::from([(y, Mark::LEGACY)]));
         }
-        let snap = vd.snapshot(&doc.transact());
-        assert_eq!(snap.format, Some(1));
-        assert_eq!(snap.bad, Vec::<String>::new());
-        assert_eq!(snap.files[&x].state, FileState::Live);
-        assert_eq!(snap.files[&x].marks, BTreeMap::from([(y, Mark::UNKNOWN)]));
-        assert_eq!(snap.files[&y].marks, BTreeMap::from([(x, Mark::UNKNOWN)]));
-        vd.ensure_format(&mut doc.transact_mut());
-        let snap = vd.snapshot(&doc.transact());
-        assert_eq!(snap.format, Some(FORMAT));
-        assert_eq!(snap.files[&x].marks, BTreeMap::from([(y, Mark::UNKNOWN)]));
     }
 }

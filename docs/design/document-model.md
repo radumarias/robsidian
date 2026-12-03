@@ -196,9 +196,9 @@ Rules for writing it:
    tests made a format-1 file `state` `["merged", into]`: twins need two devices, or one
    vault moved from storage that keeps case to storage that ignores it (`Note.md` and
    `note.md` created with one text), and sync is not built. Format 2 reads such an entry
-   as `["live"]` with a mark to `into` whose `born` values are unknown, and writes
-   nothing for it: the two stay one group, ordered by id unless other marks give their
-   `born`.
+   as `["live"]` with a mark to `into` whose `born` is unknown for the loser and 0 for
+   `into`, and writes nothing for it: the two stay one group, and `into` stays its
+   keeper whichever id is smaller.
 6. A mark (`merged:<FileId>`) is written only by a twin merge, inserted only when its key
    is absent (`try_update` would replace a different value), and never removed or
    written again: it is not a register whose value a later write replaces. A delete, a
@@ -1769,6 +1769,9 @@ not reused.
     documents: the same items are deleted, and two different items are inserted. Once
     the group forms, the link reads both new names run together (`[[yy]]`). P1-08c
     decides whether L3 mends it.
+13. On a device where a twin group's keeper is trashed and has no file, a member's file
+    stands for nothing: it is removed, not moved into `.trash/`, as before P1-02e. Its
+    text is in the keeper's document, and a restore writes the keeper's file from it.
 
 ## Changes this note asks of core-api.md
 
@@ -1920,7 +1923,7 @@ and 9, which P1-02c's random runs had found, with the design in
 | 5 | An edit past a merged loser's delete wrote `live` on it | No resurrection is written for a member; its edits go to the keeper, which comes back when they are past its own delete, in the same step | As 4 |
 | 6 | A trashed note's edits past `gone` left out the `rw` ranges listed for that note | For a group's keeper, those listed for every member too | A rewrite in a member reaches the keeper with the same item ids (E7a) |
 | 7 | A loser's disk record went to the keeper only when the file was at the keeper's path already | A member's file moves to the keeper's path when the keeper has no file here, and its record follows | A rename of the twin left the file elsewhere; it was removed and the keeper's written anew, losing its envelope (E5a on B) |
-| 8 | `meta.format` 1 | 2; a format-1 file `state ["merged", into]` reads as `live` with a mark of unknown `born` | Marks are a new shape of the document |
+| 8 | `meta.format` 1 | 2; a format-1 file `state ["merged", into]` reads as `live` with a mark that keeps `into` the keeper | Marks are a new shape of the document |
 
 ## Advisor review
 
@@ -1979,5 +1982,12 @@ vault document cannot pick different groups or keepers. Each point, and what was
 | Q2 | A dropped rename | Accepted: Known limit 10; the group taking the newest `name` is under "Considered and not used" |
 | Q3 | `born` in the marks | Kept |
 | Q4 | Format 2 | Kept, with the format-1 entry read as a mark (rule 5); `open` compares with `FORMAT` |
+
+The advisor's second review, of the diff, found nothing that blocks, and two minor points:
+
+| # | Point | What was done |
+|---|---|---|
+| S1 | A format-1 merge read with both `born` values unknown made the smaller id the keeper, not `into` | The keeper's `born` reads as 0 (`Mark::LEGACY`), so `into` stays the keeper (rule 5), with a unit test for both id orders |
+| S2 | A trashed keeper with no file here: the member's file is removed, not moved into `.trash/` | Known limit 13; no code change |
 
 Nothing was rejected.
