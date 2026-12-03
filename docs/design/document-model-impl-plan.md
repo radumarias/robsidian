@@ -471,7 +471,8 @@ Local or remote, in this order, under the model lock:
 
 1. Decode the snapshot; compute `LocalFacts` (held documents; for each trashed or deleted
    note that is not a member of a twin group, whether its state vector is past `gone`,
-   ignoring clock ranges listed in the name and parent registers' `rw`).
+   ignoring clock ranges listed in the name and parent registers' `rw` for it and, for a
+   group's keeper, for every member of its group).
 2. `view::compute` to the fixed point: merged folders through `into`, twin groups of
    files through their marks (P1-02e), cycles broken at the greatest `(rev, id)`, visible
    folders, visible files, clashes (exact or by key per `CaseMode`), keeper (folder
@@ -489,9 +490,10 @@ Local or remote, in this order, under the model lock:
    gets written. Text follows written marks only: every member of a written twin group
    whose document is here has its diff applied to that group's keeper again (it carries
    deletes, which add nothing to a state vector). Steps 2 to 5 run up to 4 times when
-   following the view imported a file in the way. (P1-02e; before it, the mark was
-   `state ["merged", keeper]` and `Tracking::merged` carried once more a mark a delete
-   overwrote.)
+   following the view imported a file in the way, or when a member's text changed a
+   keeper that is trashed or deleted, so that an edit past its `gone` brings it back in
+   this step. (P1-02e; before it, the mark was `state ["merged", keeper]` and
+   `Tracking::merged` carried once more a mark a delete overwrote.)
 6. Attachments: conflict copies are P1-02d's. In this row a register whose hash differs
    from the disk record keeps the local file as it is.
 7. If repairs remain to be written, arm the repair task: sleep a random 0 to 2,000 ms from
@@ -807,13 +809,13 @@ The design is the note's [Twin groups](document-model.md#twin-groups). In the co
 
 | Where | Change |
 |---|---|
-| `model/vaultdoc.rs` | `FileRec.marks: BTreeMap<FileId, (u64, u64)>`, decoded from the entry's `merged:` keys by iterating the entry map; `FileState::Merged` goes, and a file `state` `["merged", ...]` no longer decodes. `Repair::NoteMerge` and `AttachmentMerge` carry the two `born` values, and `VaultDoc::repair` writes the mark with `try_update`. `FORMAT` becomes 2; `ensure_format` writes it when absent and raises a lower one |
-| `model/view.rs` | Twin groups: a union-find over the marks of the snapshot copy `s` (the written ones, and one more for each merge the fixed point decides), leaving out marks to unknown entries; a group's keeper is its smallest `(born, id string)`. `resolve_file` and the file loop rule go; `visible` takes group keepers only; `merged_into` maps every other member to its keeper; a new `View.written_into` does the same for the groups of the written marks alone. `Resurrect` is not computed for a member |
-| `vault/after.rs` | `written_keeper` reads `written_into`. `twin_merges` writes each merge the view decided, with its loser's diff, in one commit as now, then applies every member here to its written keeper; `merge_twin` still carries the disk record. The pass over `Tracking::merged` goes. `compute_view` does not look for edits past `gone` in members |
+| `model/vaultdoc.rs` | `FileRec.marks: BTreeMap<FileId, Mark>` (`Mark { born, keeper_born }`, each `Option<u64>`), decoded from the entry's `merged:` keys by iterating the entry map; `FileState::Merged` goes, and a format-1 file `state` `["merged", into]` decodes as `Live` with a mark to `into` of unknown `born`. `Repair::NoteMerge` and `AttachmentMerge` carry the `Mark`, and `VaultDoc::repair` inserts it only when its key is absent, asserting in debug builds that both entries are untouched with `rev` equal to their `born`. `FORMAT` becomes 2; `ensure_format` writes it when absent and raises a lower one |
+| `model/view.rs` | `groups(&Snapshot)`: a union-find over the marks, leaving out marks to unknown entries; a group's keeper is its smallest `(born, id string)`. `resolve_file` and the file loop rule go; `visible` takes group keepers only; `View.merged_into` maps every other member to its keeper (`groups` of the fixed point's snapshot copy `s`, with the merges it decided); a new `View.written_into` does the same for the snapshot's written marks alone (`View::written`). `Resurrect` is not computed for a member |
+| `vault/after.rs` | `written_keeper` goes (`View::written`). `compute_view` does not look for edits past `gone` in members, and counts every member's `rw` ranges for its keeper. `twin_merges` writes each merge the view decided, with its loser's diff, in one commit as before, then refreshes `written_into` from the snapshot and applies every member here to its written keeper; it reports whether text reached a keeper that is trashed or deleted in the view, and `after_change` then runs its loop once more. `carry` (shared with `leave`) moves a member's disk record to the keeper, with the member's base for a note. The pass over `Tracking::merged` goes |
 | `vault/model.rs` | `Tracking::merged` goes |
-| `vault/ops.rs` | `restore` resolves a member to its keeper first, and answers `NotFound` when the keeper is neither trashed nor deleted |
-| `vault/files.rs` | The `FileState::Merged` arm of `leave` goes |
-| `vault/open.rs` | Read-only when `format > FORMAT` (a literal 1 now) |
+| `vault/ops.rs` | `restore` resolves a member to its keeper first, and so answers `NotFound` when the keeper is neither trashed nor deleted; `resolve_for_doc` reads `View::written` |
+| `vault/files.rs` | `leave`: a member whose text is in the keeper first moves its file to the keeper's path when the keeper has none here (`stand_in`), then hands over its record (`after::carry`); only a file that cannot stand for the keeper is removed. The `FileState::Merged` arm goes |
+| `vault/open.rs` | Read-only when `format > FORMAT` (a literal 1 before) |
 
 Tests:
 
@@ -821,8 +823,10 @@ Tests:
 |---|---|
 | `three_twins_decided_apart_double`, `twin_mark_overwritten_by_a_restore_doubles` | Un-ignored: no marker twice in any of their seeds (E5a, E5b). On `main` they double the marker in 1 and 3 of 8 seeds |
 | `vault::tests::path_map` (E5) | The loser has the mark `merged:f:da` and `state ["live"]` |
-| `model::view` unit tests | Three twins decided apart make one group with the keeper first by `(born, id)`; a mark survives any `state` value; a renamed keeper stays the keeper (its `rev` moved, its `born` did not); a group that gains a member that comes first moves to it; the keeper of a clash merge is the keeper of the group it makes; no resurrection for a member |
-| New vault tests | `restore` of a member restores its keeper; a delete of the keeper stands and a delete of another member is dropped; an edit of a member after the merge reaches the keeper; format 2 is written, and a format-1 document is raised |
+| `model::view` unit tests | `e05a_three_twins_decided_apart_are_one_group` (keeper first by `(born, id)`, a renamed member keeps its `born`), `e05b_a_members_state_is_not_read` (no resurrection for a member; the keeper's state is the group's), `a_mark_to_an_unknown_entry_joins_nothing` (advisor's point 10), `the_clash_keeper_is_the_group_keeper` (and unknown `born` orders last) |
+| `model::view::twin_groups_hold_in_any_arrival_order` | Advisor's point 19: random twins, downhill marks, renames and trashes, each its own update from its own client, applied in two random orders over 300 seeds; after every update the groups are those the marks make, keeper first by `(born, id)`, a merge's clash keeper is its group's keeper, no keeper carries a mark to an entry here, members never show, the repairs reach a fixed point; both orders end equal |
+| `model::vaultdoc` unit tests | A mark survives a concurrent trash and restore and is never written again; a format-1 merge reads as a mark and the format is raised |
+| `vault::tests::twins` | Advisor's points 5 (`a_members_link_rewrite_does_not_bring_its_trashed_keeper_back`), 6 (`a_members_edits_bring_a_trashed_keeper_back_on_a_device_at_rest`) and 14 (`e05a_a_members_file_moves_to_the_keepers_path_with_its_envelope`, CRLF kept, a rename and no removal); a member's delete is dropped and its `restore` acts on the keeper; a keeper's delete stands; format 2; `twin_groups_random_three_devices` (advisor's point 19: three devices, random edits, renames, deletes, restores and partial sends around the merges; converged, no marker twice; `ROBSIDIAN_TWIN_RUNS` runs, 24 by default) |
 | Existing twin tests | `twin_merge_then_rename_doubles`, `twin_loser_deletes_reach_its_keeper`, `twin_mark_overwritten_by_a_delete_still_carries_deletes`, `twins_then_a_third_note_at_their_path`, `waiting_twin_file_follows_its_renamed_keeper`, `twins_rename_and_third_twin_settle_after_restart` keep passing |
 
 Checks, as the gate runs them:

@@ -3,7 +3,7 @@
 use super::*;
 use crate::api::{Event, Origin};
 use crate::model::genesis::genesis_id;
-use crate::model::vaultdoc::{FileState, Parent};
+use crate::model::vaultdoc::{FileState, Mark, Parent};
 use crate::vault::testkit::{assert_converged, exchange};
 
 #[test]
@@ -227,7 +227,14 @@ fn e05_daily_note_twins_merge() {
             assert_eq!(d.text(da), MERGED);
             assert_eq!(d.file("Daily/2026-12-02.md").as_deref(), Some(MERGED));
             assert_eq!(names(d), vec!["Daily/2026-12-02.md"]);
-            assert_eq!(rec(d, db).state, FileState::Merged(da));
+            assert_eq!(rec(d, db).state, FileState::Live);
+            assert_eq!(
+                rec(d, db).marks,
+                std::collections::BTreeMap::from([(
+                    da,
+                    Mark::new(rec(d, db).rev(), rec(d, da).rev())
+                )])
+            );
         }
         // Applying the merge again changes nothing.
         exchange(&a, &b);

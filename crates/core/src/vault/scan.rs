@@ -430,6 +430,7 @@ fn new_entry(
         state: FileState::Live,
         genesis,
         blob,
+        marks: std::collections::BTreeMap::new(),
     };
     let record = DiskRecord {
         path: Some(path.clone()),
