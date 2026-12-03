@@ -741,7 +741,7 @@ give, files someone could see, OPFS does not give either.
 In the vault database, next to the state tables. Set once, when the database is created:
 
 ```sql
-PRAGMA page_size = 4096;              -- before the first table; P1-16b may try 8192
+PRAGMA page_size = 16384;             -- before the first table (P1-15c; was 4096)
 PRAGMA auto_vacuum = INCREMENTAL;     -- before the first table; incremental_vacuum runs when idle
 ```
 
@@ -753,6 +753,7 @@ PRAGMA synchronous = FULL;
 PRAGMA foreign_keys = ON;
 PRAGMA temp_store = MEMORY;
 PRAGMA locking_mode = EXCLUSIVE;      -- the browser only (P1-15a); natively the reader needs WAL
+PRAGMA cache_size = -4096;            -- the browser only (P1-15c): a page cache of 4 MB
 ```
 
 Without `locking_mode = EXCLUSIVE`, every statement outside an explicit transaction is a
@@ -778,12 +779,13 @@ CREATE TABLE fs_entry (
 CREATE INDEX fs_entry_key ON fs_entry (parent, name_key);   -- collision checks, lookups
 
 -- Content in chunks of 256 KiB. A note is usually one row. Bytes exactly as written.
+-- A rowid table (P1-15c): a row is kept in its table page up to almost a page.
 CREATE TABLE fs_chunk (
   entry  INTEGER NOT NULL REFERENCES fs_entry(id) ON DELETE CASCADE,
   seq    INTEGER NOT NULL,
   data   BLOB NOT NULL,
-  PRIMARY KEY (entry, seq)
-) WITHOUT ROWID;
+  UNIQUE (entry, seq)
+);
 
 -- next_version; unicode_version and case_fold_version of name_key (see below)
 CREATE TABLE fs_meta (key TEXT PRIMARY KEY, value) WITHOUT ROWID;
@@ -799,6 +801,14 @@ CREATE TABLE fs_meta (key TEXT PRIMARY KEY, value) WITHOUT ROWID;
   newer tables, it recomputes every `name_key` in one transaction at open.
 - **Content is BLOB, never TEXT**, so a BOM, CRLF, invalid UTF-8 in an attachment and
   trailing bytes come back unchanged, and export changes no bytes.
+- **Chunks** are rows of a rowid table with a unique index on `(entry, seq)`, on 16 KB
+  pages (P1-15c). A note of a few KB is one row kept in a table page beside others, so the
+  database stays within 1.3 times its files. A `WITHOUT ROWID` table keeps only about a
+  quarter of a page of a row in the B-tree and moves the rest of a note to an overflow
+  page of its own, which made the database 1.74 times its files on 4 KB pages (P1-16b).
+  A vault made before P1-15c keeps that layout: the statements are the same for both, so
+  it opens and works unchanged and is not migrated ([Changes made by
+  P1-15c](#changes-made-by-p1-15c)).
 - **Chunks** keep large attachments within SQLite's 1 GB BLOB limit and out of Wasm
   memory: `read_range` reads only the chunks it needs, and a staged writer appends chunks
   in transactions of a few MB under a staging row, then `commit` moves them onto the
@@ -1137,9 +1147,9 @@ P1-16b's measurements, the misses and their owners are in
 | Import 1,000 notes | 1.5 s | 3 s | A few hundred files per transaction |
 | Rename a folder with 1,000 notes, storage part | 10 ms | 10 ms | One row; one `rename` |
 | Outside edit to `StorageEvent` | | 500 ms | The debouncer window |
-| Peak Wasm memory above a warm SQLite page cache while reading or writing an attachment of any size | 4 MB | | Bounded by the chunk, flush and range size, not the file size. The page cache (up to 16 MB in `sqlite-wasm-rs`) fills once and is not counted (P1-17 gate); its size is P1-15c's |
-| Database size against the bytes of all files | at most 1.3 times | | Page and chunk overhead; checked after an import of the fixture vault |
-| Export throughput, worker to zip | 30 MB/s | | `ReadFileRange` in 4 MB ranges |
+| Peak Wasm memory above a warm SQLite page cache while reading or writing an attachment of any size | 4 MB | | Bounded by the chunk, flush and range size, not the file size: a writer flushes every 2 MB (`FLUSH_BYTES`), export reads 2 MB ranges (P1-15c). The page cache fills once and is not counted (P1-17 gate); P1-15c caps it at 4 MB on the browser connection (`sqlite-wasm-rs` defaults to 16 MB) |
+| Database size against the bytes of all files | at most 1.3 times | | Page and chunk overhead; checked by `perf_browser` on the 5,000-note vault: 16 KB pages and a rowid chunk table (P1-15c) |
+| Export throughput, worker to zip | 30 MB/s | | `ReadFileRange` in 2 MB ranges (P1-15c) |
 | Leader takeover until requests flow again | 250 ms plus the open | | P0-S1: 60 to 94 ms for the lock |
 
 "Durable" in every row means the change survives a kill of the process. On the web an
@@ -1413,6 +1423,30 @@ promised: path-addressed reads of byte-exact content, in ranges.
   or the command "Vault: Export as zip". Streaming to a file chosen with
   `showSaveFilePicker` is left for a later row; a vault bigger than the browser's Blob
   limit cannot be exported yet.
+
+## Changes made by P1-15c
+
+The browser storage layout, from P1-16b's misses and the P1-17 gate (B8, B10, B11).
+Measurements and the layouts compared are in
+[performance.md](performance.md#browser-storage-layout-p1-15c).
+
+| # | Was | Now | Why |
+|---|---|---|---|
+| 1 | `fs_chunk` a `WITHOUT ROWID` table keyed by `(entry, seq)` | A rowid table with `UNIQUE (entry, seq)` | A `WITHOUT ROWID` row keeps about a quarter of a page in the B-tree; a 2.6 KB note took a 4 KB overflow page of its own. The database was 1.74 times its files |
+| 2 | `page_size = 4096` | 16384 for a new database | With rowid rows on 4 KB pages a page holds one note: 1.373 times in the browser. 16 KB pages give 1.167, and fewer pages per write: a 32 MB attachment writes in 1.4 to 2.0 s instead of 7.9 to 9.1 s |
+| 3 | The browser connection's page cache at `sqlite-wasm-rs`'s 16 MB | `PRAGMA cache_size = -4096` on every open: 4 MB | 12.6 MB less Wasm memory after `Ready` (60.5 MB, was 73.1 MB); a reopen's scan and index load read each page once, so they gained nothing from a larger cache |
+| 4 | `FLUSH_BYTES` 16 chunks (4 MB) | 8 chunks (2 MB) | A writer held its buffer plus the incoming piece, about 5 MB; now +2.62 MB above a warm cache for a 32 MB attachment |
+| 5 | Export reads ranges of 4 MB (`RANGE_BYTES`, `apps/web/src/export/zip.ts`) | 2 MB | A read held its range plus a chunk; now +2.36 MB |
+| 6 | Export throughput not measured | Measured: 1.6 MB/s for the 5,000-note vault from the click to the zip, the worker's reads 16 to 23 MB/s | A miss of the 30 MB/s budget, from one request per file and deflate in the page; see performance.md |
+
+**No migration.** The owner accepted the gate's decision O6 as written (gate-p1.md):
+nothing is deployed (P0-06), so no browser vault needs keeping. None is needed anyway: a
+database made before P1-15c keeps its 4 KB pages and its `WITHOUT ROWID` chunk table,
+and every statement reads and writes both layouts alike. The conformance suite and the
+differential test run natively on a database in the old layout
+(`SqliteFileFixture::with_layout_before_p1_15c`). Such a vault only stays larger: its
+files reach the new layout only in a new vault (an export, then an import, which is not
+built yet). `user_version` does not change: the two layouts are one schema to the code.
 
 ## Advisor review
 

@@ -1712,16 +1712,73 @@ impl SqliteFileFixture {
     ///
     /// When the folder or the database cannot be created.
     pub async fn new(env: Arc<dyn Env>) -> Self {
+        let dir = Self::temp_dir(&*env);
+        Self::open(dir, env).await
+    }
+
+    /// A database laid out as vaults made before P1-15c were: 4 KB pages and `fs_chunk` a
+    /// `WITHOUT ROWID` table. Such a database is opened as it is, not migrated (owner
+    /// decision O6 of the Phase 1 gate), so the suite runs on it too.
+    ///
+    /// # Panics
+    ///
+    /// When the folder or the database cannot be created.
+    pub async fn with_layout_before_p1_15c(env: Arc<dyn Env>) -> Self {
+        let dir = Self::temp_dir(&*env);
+        std::fs::create_dir_all(&dir).expect("a temporary folder");
+        let conn =
+            rusqlite::Connection::open(dir.join("vault.sqlite3")).expect("a SQLite file database");
+        conn.execute_batch(
+            "PRAGMA page_size = 4096;
+             PRAGMA auto_vacuum = INCREMENTAL;
+             CREATE TABLE fs_entry (
+               id        INTEGER PRIMARY KEY AUTOINCREMENT,
+               parent    INTEGER REFERENCES fs_entry(id),
+               name      TEXT NOT NULL,
+               name_key  TEXT NOT NULL,
+               kind      INTEGER NOT NULL,
+               size      INTEGER NOT NULL DEFAULT 0,
+               modified  INTEGER NOT NULL,
+               version   INTEGER NOT NULL,
+               UNIQUE (parent, name)
+             );
+             CREATE INDEX fs_entry_key ON fs_entry (parent, name_key);
+             CREATE TABLE fs_chunk (
+               entry  INTEGER NOT NULL REFERENCES fs_entry(id) ON DELETE CASCADE,
+               seq    INTEGER NOT NULL,
+               data   BLOB NOT NULL,
+               PRIMARY KEY (entry, seq)
+             ) WITHOUT ROWID;
+             CREATE TABLE fs_meta (key TEXT PRIMARY KEY, value) WITHOUT ROWID;
+             INSERT INTO fs_entry (id, parent, name, name_key, kind, modified, version)
+               VALUES (1, NULL, '', '', 2, 0, 0);
+             PRAGMA user_version = 1;",
+        )
+        .expect("the layout before P1-15c");
+        conn.execute(
+            "INSERT INTO fs_meta (key, value) VALUES
+               ('next_version', 1), ('name_key_unicode', ''), ('vault_id', ?1)",
+            [crate::api::VaultId::generate(&*env).to_string()],
+        )
+        .expect("the layout before P1-15c");
+        drop(conn);
+        Self::open(dir, env).await
+    }
+
+    fn temp_dir(env: &dyn Env) -> std::path::PathBuf {
         use std::sync::atomic::{AtomicU64, Ordering};
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let mut salt = [0u8; 8];
         env.fill_random(&mut salt);
-        let dir = std::env::temp_dir().join(format!(
+        std::env::temp_dir().join(format!(
             "robsidian-conformance-{}-{}-{:016x}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::SeqCst),
             u64::from_le_bytes(salt),
-        ));
+        ))
+    }
+
+    async fn open(dir: std::path::PathBuf, env: Arc<dyn Env>) -> Self {
         let vault = super::SqliteVault::open_file(dir.clone(), Arc::clone(&env))
             .await
             .expect("a SQLite file database");

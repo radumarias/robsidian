@@ -409,6 +409,32 @@ mod tests {
         assert_eq!(vault.state.vault_id(), vault.state.clone().vault_id());
     }
 
+    /// P1-15c's layout: larger pages, and content in a rowid table, so a note's chunk row is
+    /// kept in its table page rather than an overflow page of its own.
+    #[test]
+    fn a_new_database_has_the_p1_15c_layout() {
+        let env = env();
+        let vault = SqliteVault::memory(env.clone()).unwrap();
+        let (page_size, chunk_sql) = env
+            .run_until(
+                vault.state.read(|conn| {
+                    let page_size: i64 = conn.query_row("PRAGMA page_size", [], |r| r.get(0))?;
+                    let sql: String = conn.query_row(
+                        "SELECT sql FROM sqlite_schema WHERE name = 'fs_chunk'",
+                        [],
+                        |r| r.get(0),
+                    )?;
+                    Ok::<_, StorageError>((page_size, sql))
+                }),
+                4,
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(page_size, i64::from(db::PAGE_SIZE));
+        assert!(!chunk_sql.contains("WITHOUT ROWID"), "{chunk_sql}");
+        assert!(chunk_sql.contains("UNIQUE (entry, seq)"), "{chunk_sql}");
+    }
+
     fn temp_dir(name: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!(
             "robsidian-state-{name}-{}-{:?}",

@@ -6,6 +6,11 @@ listed." This note puts every budget the design notes set next to what was measu
 own it. It also lists the app measurements that no note budgets yet, the fixes this row
 made, and the commands that reproduce every number.
 
+Row P1-15c (issue #203) changed the browser storage layout that P1-16b's storage misses
+pointed at, and measured those budgets again and export for the first time. Its numbers
+replace P1-16b's in the budget table, marked "P1-15c"; the layouts it compared are in
+[Browser storage layout (P1-15c)](#browser-storage-layout-p1-15c).
+
 Machine: the build container (4 cores shared with other builds, Linux), Chromium headless
 from Playwright, and a release build of the core (`node scripts/build-core.mjs`; `wasm-opt` is not
 installed here, so the module is not size-optimized). This is not the reference laptop. P5-09b measures again across platforms, and
@@ -18,22 +23,26 @@ Vault: `synthetic_vault(5_000, 42)` (index.md, [Budgets](index.md#budgets)). It 
 
 ## Summary
 
-- **Met:** 12 budgets: every index budget, the web storage budgets for opening the stores,
-  the recursive list, a note read, the import and a folder rename, and three of live
-  preview's.
-- **Missed:** 7 budgets.
-  - Three are storage budgets:
-    - the durable write of a 20 KB note (a provisional budget)
-    - peak memory while streaming an attachment
-    - database size against file bytes
+After P1-15c:
+
+- **Met:** 15 budgets: every index budget, every web storage budget but export (opening
+  the stores, the recursive list, a note read, the durable write under the 50 ms budget the
+  P1-17 gate set, the import, a folder rename, attachment memory and database size), and
+  three of live preview's.
+- **Missed:** 5 budgets.
+  - Export throughput: 1.6 MB/s from the toolbar's button to the zip, against 30 MB/s
+    (P1-15c measured it; see [Export throughput](#export-throughput-30-mbs)).
   - Four are live preview budgets, measured under load on this machine:
     - dropped frames
     - long tasks
     - plugin rebuild p95
     - plugin rebuild max
-- **Not measurable yet:** 3 budgets (outside edits, export, leader takeover) and the
-  native half of the storage budgets, because what they measure is not built. Each is
-  listed with its owner.
+- **Not measurable yet:** 2 budgets (outside edits, leader takeover) and the native half
+  of the storage budgets, because what they measure is not built. Each is listed with its
+  owner.
+
+P1-16b's count was 12 met and 7 missed: the durable write (then a provisional 10 ms),
+attachment memory and database size were misses, and export was not built.
 - **Fixed in this row:**
   - Ready after a reopen went from 50 s to about 3 s. This is P1-15a's change, merged here.
   - The file tree's first rows went from 21 to 27 s to 0.4 s.
@@ -55,13 +64,13 @@ the Linux build, on in-memory storage unless a row says otherwise.
 | Open the stores: web 150 ms, native 50 ms | [storage.md L1131](storage.md#budgets) | first 45 to 74 ms; reopen p50 13 to 41, p95 36 to 50 ms | not built (P2-04) | met (web) |
 | Recursive `list`: web 30 ms, native 150 ms warm | [storage.md L1132](storage.md#budgets) | p50 10 to 11, p95 24 to 31 ms | not built (P2-04) | met (web; 31 ms in one run under load) |
 | `read` of a 20 KB note: 2 ms | [storage.md L1133](storage.md#budgets) | p95 0.21 to 0.29 ms | not built (P2-04) | met (web) |
-| Durable write of a 20 KB note with its state: web 10 ms (provisional), native 25 ms | [storage.md L1134](storage.md#budgets) | storage write p50 17.7 to 32, p95 18.5 to 45 ms; a keystroke (`apply_update`: commit and re-index) p50 7.9 to 9.8, p95 13.8 to 32 ms | not built (P2-04) | **miss** (web) |
+| Durable write of a 20 KB note with its state: web 50 ms (set by the P1-17 gate; was 10 ms, provisional), native 25 ms | [storage.md](storage.md#budgets) | P1-15c: storage write p50 14 to 22, p95 24 to 41 ms; a keystroke (`apply_update`: commit and re-index) p50 13 to 21, p95 22 to 37 ms. P1-16b: p50 17.7 to 32, p95 18.5 to 45 ms | not built (P2-04) | met (web) |
 | Import 1,000 notes: web 1.5 s, native 3 s | [storage.md L1135](storage.md#budgets) | 0.62 to 1.06 s | not built (P2-04) | met (web) |
 | Rename a folder of 1,000 notes, storage part: 10 ms | [storage.md L1136](storage.md#budgets) | 6.3 to 7.3 ms (12.8 once under load) | not built (P2-04) | met (web) |
 | Outside edit to `StorageEvent`: native 500 ms | [storage.md L1137](storage.md#budgets) | no outside writer on the web | no watcher yet (P2-04) | not measurable |
-| Peak Wasm memory above idle while streaming an attachment: 4 MB | [storage.md L1138](storage.md#budgets) | 32 MB file: write +21.5 MB (16.5 MB of it SQLite's page cache filling), read +4.7 MB | | **miss** |
-| Database size: at most 1.3 times the bytes of all files | [storage.md L1139](storage.md#budgets) | 1.74 times; 3.29 times with every note's document stored | | **miss** |
-| Export throughput, worker to zip: 30 MB/s | [storage.md L1140](storage.md#budgets) | export not built (P1-15b) | | not measurable |
+| Peak Wasm memory above a warm page cache while streaming an attachment: 4 MB | [storage.md](storage.md#budgets) | P1-15c: 32 MB file written +2.62 MB, read in 2 MB ranges +2.36 MB. P1-16b: write +21.5 MB (16.5 MB of it the page cache filling), read +4.7 MB | | met |
+| Database size: at most 1.3 times the bytes of all files | [storage.md](storage.md#budgets) | P1-15c: 1.167 times; 2.53 times with every note's document stored. P1-16b: 1.74 and 3.29 times | | met |
+| Export throughput, worker to zip: 30 MB/s | [storage.md](storage.md#budgets) | P1-15c: the app's export of the vault (5,252 files, 13.5 MB), click to download, 8.2 s: 1.6 MB/s. The worker's reads alone, in 2 MB ranges: 16 to 23 MB/s | | **miss** |
 | Leader takeover: 250 ms plus the open | [storage.md L1141](storage.md#budgets) | followers not built | | not measurable |
 | Frame work while scrolling a 10,000-line note, p95: under 16.7 ms | [live-preview.md L118](live-preview.md#performance-budget) | 6.9 to 7.9 ms | | met |
 | Dropped frames while scrolling: none | [live-preview.md L119](live-preview.md#performance-budget) | 2 to 4 of about 2,070 | | **miss** (load, see below) |
@@ -73,7 +82,7 @@ the Linux build, on in-memory storage unless a row says otherwise.
 | State vector growth: measure it | [document-model.md L1016, open question 1](document-model.md#open-questions) | | 9 bytes a client; see below | measured |
 | Index in memory (no budget) | [index.md L267](index.md#budgets) | | 33 MB | |
 
-Count: 12 met and 7 missed. Left out of the count: the 3 rows marked not measurable, the
+Count: 15 met and 5 missed. Left out of the count: the 2 rows marked not measurable, the
 native storage figures (no native storage backend yet), and the two rows with no budget.
 
 ## App measurements without a budget
@@ -143,6 +152,40 @@ second, where given, is before them on the same machine.
 
 ## Misses: cause, proposed fix and owner
 
+The first three are P1-16b's storage misses, kept as it wrote them. P1-15c closed all
+three: see [Browser storage layout (P1-15c)](#browser-storage-layout-p1-15c). The export
+miss is P1-15c's.
+
+### Export throughput (30 MB/s)
+
+**Measured (P1-15c).** The app's export of the 5,000-note vault (5,252 files, 13.5 MB,
+a 5.6 MB zip), from the click on "Export vault as zip" to the download: 8.2 s, or
+1.6 MB/s. `perf-5000.mjs` measures it.
+
+**Cause.** Where the 8.2 s go, from separate measurements on the same vault:
+- The worker's reads: `perf_browser` lists the vault and reads every file in 2 MB ranges
+  in 0.7 to 1.0 s (16 to 23 MB/s). A 32 MB attachment reads at 40 to 50 MB/s, so the
+  cost is per file, not per byte.
+- Deflate: `fflate` at level 6 zips the same files in 1.2 s in Node on this machine
+  (11 MB/s), with no reads at all.
+- The rest, about 6 s, is one `readFileRange` request per file, awaited before the next:
+  5,252 round trips from the page to the worker and back, about 1.2 ms each, during which
+  neither side works.
+
+So the budget cannot be met by the storage layout: even with no round trips, reads plus
+deflate on this machine give about 7 MB/s for a vault of small notes.
+
+**Proposed fix.**
+- Read many small files in one request (a `readFiles` of up to a few MB of whole files),
+  or keep several requests in flight and deflate one file while the next is read.
+- Deflate in a worker of the page's own, or at a lower level; store attachments that are
+  compressed already (it does).
+- Restate the budget for a vault of small notes, or for a large attachment (where the
+  worker reads at 40 to 50 MB/s), once the reference laptop has measured it.
+
+**Owner:** proposed P5-09b, the cross-platform performance pass, unless the owner opens a
+row for it sooner. P1-15c's row was to measure it.
+
 ### Durable write of a 20 KB note (web, provisional 10 ms)
 
 **Measured.**
@@ -168,6 +211,8 @@ second, where given, is before them on the same machine.
 
 **Owner:** P1-17, which set the budget to 50 ms p95 in storage.md. The table change goes
 with the database-size row below (P1-15c).
+
+**After P1-15c:** p50 14 to 22 ms, p95 24 to 41 ms, against 50 ms. Met.
 
 ### Peak memory while streaming an attachment (4 MB)
 
@@ -197,6 +242,10 @@ still held after the commit. Read back in 4 MB ranges: +4.7 MB.
 - P1-15b, for the read ranges.
 - P1-17, for the budget wording (done: storage.md measures above a warm page cache), and
   P1-15c for the cache size and `FLUSH_BYTES`.
+
+**After P1-15c:** `FLUSH_BYTES` is 8 chunks (2 MB) and export reads 2 MB ranges. Above a
+warm page cache, a 32 MB attachment takes +2.62 MB to write and +2.36 MB to read. Met.
+The page cache is 4 MB on the browser connection (see below).
 
 ### Database size against file bytes (1.3 times)
 
@@ -232,6 +281,10 @@ still held after the commit. Read back in 4 MB ranges: +4.7 MB.
 
 **Owner:** P1-15c, opened by P1-17. It touches the schema P1-15a persists.
 
+**After P1-15c:** 1.167 times, with 16 KB pages and a rowid chunk table. Met. A rowid
+table on 4 KB pages gave 1.373 times in the browser, which is why the page size changed
+too.
+
 ### Live preview: dropped frames, long tasks, plugin rebuilds
 
 **Measured** on the 10,000-line note, while other builds ran on the same 4 cores:
@@ -250,13 +303,94 @@ max rebuild stays above 6 ms there, lower the parse budget, which is 5 ms now.
 
 **Owner:** P5-09b, the cross-platform performance pass.
 
+## Browser storage layout (P1-15c)
+
+Row P1-15c (issue #203). Done when: "`perf_browser` shows the 5,000-note database at most
+1.3 times its file bytes, attachment memory within storage.md's budget, and export
+throughput measured; the conformance suite passes natively and in a browser."
+
+**What changed** (storage.md, [Changes made by P1-15c](storage.md#changes-made-by-p1-15c)):
+- `fs_chunk` is a rowid table with a unique index on `(entry, seq)`, no longer `WITHOUT
+  ROWID`.
+- New databases have 16 KB pages (were 4 KB).
+- The browser connection's page cache is 4 MB (`sqlite-wasm-rs` defaults to 16 MB).
+- A writer flushes every 8 chunks (2 MB), not 16; export reads 2 MB ranges, not 4 MB.
+- No migration: vaults made before keep their layout, which every statement still reads
+  and writes (owner decision O6, below).
+
+**Layouts compared.** `perf_browser` on this machine, release, two runs of each, run in
+turn so that the machine's load falls on all of them. "Before" is `main` before P1-15c
+with the new test (2 MB ranges, memory above a warm cache).
+
+| | Before: 4 KB pages, `WITHOUT ROWID`, 16 MB cache | 4 KB pages, rowid | 16 KB pages, rowid, 16 MB cache | **16 KB pages, rowid, 4 MB cache (chosen)** |
+|---|---|---|---|---|
+| Database against its files | 1.737 | 1.373 | 1.167 | **1.167** |
+| With every note's document stored | 3.29 | 2.93 | 2.53 | **2.53** |
+| Durable write of a 20 KB note, p50 / p95 ms | 45 / 70, 23 / 29 | 31 / 48 | 16 / 20, 20 / 30 | **14 / 24, 22 / 41** |
+| Import of 1,000 notes, ms | 1,245, 818 | 703 | 357, 382 | **264, 483** |
+| 32 MB attachment written, ms | 9,126, 7,898 | 4,897 | 1,504, 1,534 | **1,445, 1,899** |
+| The same read in 2 MB ranges, ms | 2,648, 2,579 | 2,446 | 702, 645 | **685, 707** |
+| Heap above a warm cache, writing / reading, MB | 4.98 / 2.62 | 2.63 / 2.36 | 2.62 / 2.36 | **2.62 / 2.36** |
+| Export's reads, every file in 2 MB ranges | 5 MB/s | 8 MB/s | 19 MB/s | **19 to 23 MB/s** |
+| A keystroke in the 20 KB note, p50 / p95 ms | 15 / 30, 15 / 28 | 16 / 25 | 12 / 19, 17 / 36 | **15 / 26, 14 / 22** |
+| `open_doc`, p50 ms | 0.1 | 0.4 | 0.1 | **0.6, 0.7** |
+| Reopen on a warm connection, index phase (`index_browser`), s | 4.6, 4.1 | 4.2 | 2.6, 3.0 | **3.3, 4.3** |
+
+Two more runs of the chosen layout gave the same 1.167 and +2.62 / +2.36 MB, export
+reads of 16 and 17 MB/s, durable writes of p50 17 and 19, p95 25 and 28 ms, and
+keystrokes of p50 13 and 21, p95 22 and 37 ms (the second on a machine at a load of 6).
+
+**Why 16 KB pages.** A rowid table keeps a row of up to almost a page in its table page,
+but the notes here are 2.6 KB at the median and 4.1 KB at the 90th percentile, so a 4 KB
+page holds one note and the rest of the page stays empty: 1.373 times. On 16 KB pages
+five or six notes share a page. Python's `sqlite3` over the same files, with `fs_entry`
+and its indexes, gives 1.37 on 4 KB, 1.30 on 8 KB and 1.17 on 16 KB pages; 8 KB would
+sit on the budget's edge. Files under a page kept inline in `fs_entry` (the row's other
+option) gave 1.47 on 4 KB pages and 1.41 on 8 KB, and put the content in the table every
+lookup and listing reads. Larger pages also cut the work per byte: fewer overflow pages
+per 256 KB chunk and fewer journal writes, which is the attachment, import and write
+columns above. A small commit writes whole 16 KB pages to the journal; the keystroke
+column shows no cost from it.
+
+**Why a 4 MB page cache.** The app's numbers with each cache, `perf-5000.mjs` on one
+profile filled with the new layout:
+
+| | 4 MB cache | 16 MB cache |
+|---|---|---|
+| Wasm memory after `Ready` | 60.5 MB | 73.1 MB |
+| `Ready` after a reopen (three opens) | 4.2 to 4.4 s | 5.0 to 5.7 s |
+| Key to synced in the 20 KB note, p95 | 32 ms | 36 ms |
+| Export, click to download | 8.2 s | 8.2 s |
+
+A reopen starts a new worker, so the cache is cold either way and the scan and the index
+load read each page once: a larger cache does not help them. The 16 MB cache helps only a
+reopen on a connection still warm from the import (`index_browser`, the last row of the
+first table: about 1 s) and `open_doc` of notes the index build just read (0.5 ms). The
+4 MB cache saves about 12.6 MB of Wasm memory for as long as the vault is open, and Wasm
+memory never shrinks. `Ready`'s difference here is the machine's load, not the cache.
+
+**Export throughput** is measured: 1.6 MB/s from the button to the zip, against 30 MB/s.
+It is a miss, listed above with its cause; the layout made the worker's half four times
+faster, and the rest is per-file round trips and deflate.
+
+**O6, kept browser vaults.** The gate asked the owner whether any browser vault must be
+kept (gate-p1.md, O6), and the owner accepted the gate's decisions as written: nothing is
+deployed, so the change ships without a migration. The change needs none in any case: a
+database made before P1-15c keeps its 4 KB pages and its `WITHOUT ROWID` table, and the
+conformance suite and the differential test pass on such a database natively
+(`sqlite_file_before_p1_15c`). Only new vaults get the new layout; an old vault keeps its
+old size.
+
+**Checks.** The conformance suite passes natively (6 backends, the old layout included)
+and in Chromium on OPFS (134 cases, each run above). `perf_browser` asserts the database
+ratio and the attachment memory in every build.
+
 ## Not measured, and why
 
 | Budget | Why not | Owner |
 |---|---|---|
 | Native storage budgets (open, list, read, write, import, rename) | Native storage is in memory until the real-folder backend exists | P2-04 |
 | Outside edit to `StorageEvent` | Needs the file watcher | P2-04 |
-| Export throughput | Export is not built (P1-15b built it after this row was planned) | P1-15c |
 | Leader takeover | Followers and forwarding are not built in the app | P1-01d, opened by P1-17 |
 
 ## The document model's questions
@@ -299,6 +433,8 @@ max rebuild stays above 6 ms there, lower the parse budget, which is 5 ms now.
   recursive `list` and a folder rename meet their budgets without it.
 - **`page_size = 8192`.** Not tried in the app, because it needs a migration. With the
   current `WITHOUT ROWID` table it would make the database larger (2.60 times; see above).
+  P1-15c made new databases 16 KB pages with a rowid chunk table, with no migration (see
+  below).
 
 ## How to reproduce
 
@@ -314,6 +450,8 @@ max rebuild stays above 6 ms there, lower the parse budget, which is 5 ms now.
 | The same, keeping the seeded profile for later runs | `cd apps/web && pnpm build && PERF_PROFILE=/tmp/robsidian-perf node e2e/perf-5000.mjs` |
 | Live preview budgets | `cd apps/web && pnpm build && node e2e/live-preview-perf.mjs` |
 | Database size by table layout | `perf_browser` reports it; the page-size table above came from a Python `sqlite3` script over the synthetic vault, inserting each file in 256 KB chunks |
+| Export throughput, the worker's reads | `perf_browser` ("export read of ... files") |
+| Export throughput, click to download | `pnpm --filter web perf` ("export as zip") |
 
 `perf-5000.mjs` fills the vault through the app's own `createNote`, which takes about five
 minutes at today's `create_note` cost. With `PERF_PROFILE` the fill happens once.
@@ -341,7 +479,9 @@ minutes at today's `create_note` cost. With `PERF_PROFILE` the fill happens once
   - a read under 20 ms
   - a write under 100 ms
   - a folder rename under 100 ms
-  - streaming peaks under 64 MB for writes and 16 MB for reads
-  - a database under 2 times its files
+- and in every build, since neither depends on the machine's speed (P1-15c):
+  - storage.md's budgets for streaming a 32 MB attachment: at most 4 MB above a warm page
+    cache, writing and reading
+  - storage.md's budget for the database: at most 1.3 times its files
 - `index_browser` and the native `five_thousand` tests keep the index budgets as they
   were.

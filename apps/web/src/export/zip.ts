@@ -9,8 +9,8 @@ export type ZipSource =
   | { kind: "dir"; path: string; modified: number }
   | { kind: "file"; path: string; modified: number; read: (offset: number, len: number) => Promise<Uint8Array> };
 
-/** The size of one read from the core. */
-export const RANGE_BYTES = 4 * 1024 * 1024;
+/** The size of one read from the core: 2 MB, so the worker holds at most about that much of a file at a time (P1-15c, storage.md's attachment memory budget). */
+export const RANGE_BYTES = 2 * 1024 * 1024;
 
 /** Formats that are compressed already: stored, not deflated again. */
 const STORED = /\.(png|jpe?g|gif|webp|avif|heic|mp3|m4a|ogg|opus|flac|aac|mp4|m4v|mov|webm|mkv|zip|gz|7z|rar|pdf)$/i;
