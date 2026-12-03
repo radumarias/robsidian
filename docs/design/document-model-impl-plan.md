@@ -1227,3 +1227,175 @@ The advisor's second review, of the diff, found nothing that blocks; it agreed o
 |---|---|---|
 | S1 | R3's envelope hint is in memory only: a crash between the commit and the shared note's first write leaves that file with `\n` and no BOM, the copy keeping the user's envelope | Known limit 16 of the note; nothing is lost |
 | S2 | Step 3 pairs two unmatched notes with one unique non-null genesis even when neither side recorded a rename: two notes from one template text become one | Known limit 17 of the note; a later row decides |
+
+## Attachments: change wins over delete (P1-02h)
+
+Row P1-02h ([#225](https://github.com/radumarias/robsidian/issues/225)). It needs P1-02d,
+merged.
+
+> **Done when** (docs/plan/tasks-v1.md): A unit test of a permanent delete racing an
+> attachment change on two devices keeps the changed bytes, P1-02c's random runs (with
+> attachments) pass, and Known limit 15 is gone from the note.
+
+The design is rule 6 of the note's [Attachments](document-model.md#attachments), the
+extended rule 3, the resurrection paragraph of [The view](document-model.md#the-view), the
+two rows of [Deletion and tombstones](document-model.md#deletion-and-tombstones), E34a to
+E34c, and [Changes made by P1-02h](document-model.md#changes-made-by-p1-02h). This section
+is the plan, written for the advisor's review before the code.
+
+### The rule, and the two cases it has
+
+Before this row, an attachment's delete was confirmed on every device that found its
+own disk record unchanged. The device that had just written new bytes finds exactly
+that, so a permanent delete that raced the change removed the only copy of them (E34a).
+The rule has two halves, one for the view and one for the disk:
+
+1. **The view.** An entry held as bytes (a `blob` register: an attachment, or a note held
+   as bytes) that is trashed or deleted with a `gone` that is not its `blob` hash was
+   changed by a write the delete had not seen. The view counts it as live. It is decided
+   from the vault document alone, so every device computes the same view, whether it holds
+   the bytes or not. It is written back as `state ["live"]` by the repair task, as a note's
+   resurrection is, with a `resurrected` warning.
+2. **The disk.** A file held as bytes is trashed or removed only when its disk record's
+   hash is the `blob` register's hash or in its `seen`. Otherwise its bytes lost the
+   register to a write that had not seen them (E34's test), and they become a conflict
+   copy, whatever the state of the entry they belonged to (E34b), and also when they
+   belonged to a twin member whose keeper is trashed or deleted (E34c).
+
+Together: when an entry leaves the view because of a delete, its `blob` hash equals the
+`gone` the delete wrote (else the view would keep it). A record with that hash holds
+bytes the delete saw; a record whose hash is in `seen` holds bytes a change the delete saw
+had replaced; any other record holds bytes no other device has seen, and is copied. So
+no device removes or trashes bytes that exist nowhere else, and the view and the disk side
+never act on one file with different answers: the disk side acts only on files whose
+entry left the view, and only after confirming the file still holds its record's bytes.
+
+`gone` for an entry held as bytes is always the hash its `blob` register holds on the
+deleting device. `delete` and `delete_folder` (`ops::gone_of`) and `write_file`'s E22 (b)
+already wrote that; the scan's outside delete (`scan::gone_here`) and E22 (b) by an
+outside change (`outside::bytes_changed`) wrote the disk record's hash, which differs from
+the register's on a device whose bytes are stale (a newer version not fetched yet). With
+rule 1 that would bring the entry back at once, undoing the user's delete; both move to
+the register's hash. The record's hash stays the fallback for an entry with no `blob`.
+
+### In the code
+
+| Where | Change |
+|---|---|
+| `model/view.rs` | `compute` resurrects, next to `facts.past_gone` and before the fixed point, every file of the snapshot that is not a member of a written group, whose `state` is `Trashed(gone)` or `Deleted(gone)`, and whose `blob` is present with `hash.0 != gone` (byte comparison; a `gone` of another length differs): `state` live in the working copy and `Repair::Resurrect(id)`. No new `LocalFacts` field; `past_gone` stays notes only. The join's planned views (`plan_join`'s `view::compute` calls) get the rule with no change, as the joiner's after-change step would apply it anyway |
+| `vault/after.rs` | None. `report` already sends `resurrected` once per resurrection, and `write_repairs` writes `Repair::Resurrect` (`try_update` of `["live"]`) after the jitter |
+| `vault/attachments.rs` | `copies` also takes every file with a record (path set, not suspended) and no document whose entry is trashed or deleted in the snapshot, is not in the view, and is not a twin group's member in the view (`view.merged_into`); members stay `files::leave`'s, checked against their keeper's `blob`. `copy_rows(m, id, beside)` places the copy at `beside`'s view path when `beside` is visible, as now; otherwise in the folder `beside`'s `parent` register names (through `view.folder_into`), under `conflict_name` of its `name` register. `taken` is the names of the visible entries in that folder (none when the folder is not visible: a hidden folder has no visible child). The warning's path is that folder's view path, or its path from the snapshot's names (`path_in`, moved from `model::join` to `model::view` and shared) for a folder not visible. A parent chain that does not resolve (a folder not arrived yet) puts the copy at the root |
+| `vault/files.rs` | None in `leave`: `copies` runs in the same pass before files follow the view, so a trashed or deleted entry's lost record has already moved to its copy. The member branch's `attachments::copy(m, id, keeper)` now succeeds for a keeper that is not visible (E34c), where it returned `false` and the member's file was removed |
+| `vault/scan.rs` | `gone_here`: for an entry with no document, the `blob` register's hash, else the record's |
+| `vault/outside.rs` | `bytes_changed`'s E22 (b): `gone` is the `blob` register's hash, else the record's, as in `ops::write_file` |
+| `api/error.rs` | `Resurrected`'s doc: a change made at the same time as an attachment's delete brings it back too |
+
+### Crash windows
+
+| Window | What happens |
+|---|---|
+| The changer, between its storage write and the `Write` row's end (`write_file`) | Recovery at open, before the after-change step, merges the file as an outside change of the old bytes, which writes the `blob`; the step then computes the view with it. A delete received before the crash cannot be of the entry the write changed: `write_file` holds the lock, and a deleted entry is not visible, so a write after the delete makes a new entry |
+| The changer, whose change is an outside change not merged when the delete arrives | `leave` confirms the file first: the stat differs, the change is merged (`bytes_changed` writes the `blob`), and the pass runs again with the entry back in the view. A crash before that merge's commit changes nothing; at open the after-change step, which runs before the scan, does the same |
+| The disk side's copy (E34b, E34c) | One commit: the copy's entry and its `blob`, the record moved from the original to the copy. A crash before it: the next after-change step decides again. After it: the original has no record, so nothing trashes or removes the file, and files following the view move it to the copy's path through the op log (`Rename`), recovered as any move |
+| The resurrection, decided and not written yet | The view keeps the entry on every device from the vault document alone, so no file is removed while the `live` write waits for its jitter; a crash before the write means the next open computes it again and arms the task again |
+| The deleter, between its delete's commit and the removal of its own file | At open, the after-change step removes it when the entry is still deleted, or keeps it, as stale bytes in `seen` until P4-09's fetch, when a change came in meanwhile |
+| A `Remove` row in flight | Recovery at open runs before any remote update is applied, so the removal it completes was decided on the state the device still has; mid-session, `heal` recovers an open row before the next flow applies anything |
+
+### Random runs
+
+`vault/tests/random.rs` gains attachment changes; permanent deletes of attachments are
+`Kind::Delete`'s (one in three is permanent), which now meets attachments often:
+
+| Op | Weight | What it does |
+|---|---|---|
+| `Kind::AttachWrite` | 5 | On a device: two in three times, when a visible attachment exists, `write_file` onto it with `overwrite: true`; otherwise `write_file` of a new attachment (`p.png` or `q.png`, in the root or a visible folder) with `overwrite: false`. Bytes are unique per run (`bin <n>` and `0xFF`, as `OutCreate`'s) |
+| `Kind::OutAttach` | 2 | On a device with outside writers: overwrite an attachment's file in storage with new unique bytes, merged at once with `check_path` three times in four, else left for a later scan |
+
+The oracle, beside the existing checks: each attachment version (its unique bytes) is
+recorded with the device that wrote it and a state: `Live` when the call succeeded,
+`Lazy` when written outside and left for a scan, `Maybe` when its op crashed or failed.
+Every snapshot the run sees (after each op, and after a restart) adds each trashed or
+deleted entry's `gone` to a set of hashes some delete saw. A version is excused when its
+hash was ever such a `gone`, when it is in some entry's `seen` in the final vault document
+(a change that saw it replaced it), or when it was removed or overwritten outside on its
+device (`OutRemove`, `OutAttach`). At the end, every `Live` or `Lazy` version not excused
+must be the bytes of one of its device's visible files: at its entry's path, or in a
+conflict copy. Before this row's fix, E34a and E34b fail it.
+
+The harness has no fetch (P4-09), so the existing check that a visible attachment's file
+holds the register's hash is relaxed to "the register's hash or one in its `seen`": a
+device keeps the version it had until the fetch. A file whose hash is neither is a lost
+record the after-change step should have copied, and still fails. Statistics count the
+resurrections (`resurrected` warnings on attachments), the attachment copies, and the
+versions checked and excused, so that a run of 10,000 shows the races happen.
+
+Weights change the cases every seed generates; the replayed regression cases are literal
+op lists, whose kinds keep their meaning.
+
+### Tests
+
+`vault/tests/attachments.rs`, on two devices from `plot` (`plot.png` with `H0` on both):
+
+| Test | Checks |
+|---|---|
+| `e34a_a_permanent_delete_racing_a_change_keeps_the_changed_bytes` | The row's "Done when". A writes `H1` with `write_file`; B deletes for good; exchanged in both orders (A hears of the delete first, or B of the change first). On both: `plot.png` visible with `blob` `H1`, `state ["live"]` written once the repair task ran, one `resurrected` warning each; A's `plot.png` holds `H1`; B has no file. The same with a delete to the trash: B's file is back from `.trash/` with `H0`. Fails before the fix: A removes `H1` |
+| `e34a_an_outside_change_not_merged_brings_it_back` | A's `H1` written outside and not scanned when B's delete arrives: merged before the file would be removed; the entry comes back with `H1` on A |
+| `a_delete_that_saw_the_change_stands` | B received `H1` before deleting: `gone` is `H1`, the entry stays deleted on both, A removes its file, no `resurrected` |
+| `e34b_a_change_that_lost_and_a_delete_keep_its_bytes` | A writes `H1`; B writes `H2` and deletes for good. Over seeds until both winners have been seen: if B's write wins, the entry stays deleted and A holds `H1` in `plot (conflict 2026-12-02).png`, with one `conflictCopy`; if A's wins, the entry is back with `H1` on A. `H2` is in no file, since B deleted it. Fails before the fix when B's write wins |
+| `e34c_a_twin_members_bytes_survive_its_keepers_delete` | E35's merge written by A; A deletes the keeper for good; B changes its member to `H2` before it hears of either: B holds `H2` in `img (conflict 2026-12-02).png` at the root, visible on both, and `img.png` is gone. Fails before the fix |
+| `a_copy_of_a_deleted_entry_brings_its_folder_back` | E34b in a folder `x` that B deletes with `delete_folder` (for good): A's copy is `x/plot (conflict 2026-12-02).png`, and `x` shows again on both (E12) |
+| `a_stale_device_deletes_the_version_its_register_names` | A writes `H1`; B receives the register but keeps `H0` (no fetch); B deletes: `gone` is `H1`, the delete stands. Again with B's file removed outside and rescanned: trashed with `gone` `H1`, stays trashed, and A's `H1` goes to A's `.trash/`. Before the fix of `gone_here`, the outside delete came back at once |
+| `e22b_over_stale_bytes_stays_trashed` | A note held as bytes changed on A to other bytes that are not UTF-8; B, stale, gets its file saved as UTF-8 outside: the old entry is trashed with the register's hash and stays trashed; the new note keeps `old.md` on both |
+| `crash_sweep_delete_racing_an_attachment_change` | `crash_sweep_by` on A, the op delivering B's delete: after every crash point and a restart, A's `plot.png` holds `H1`, the entry is visible, and no op-log row is left |
+| `crash_sweep_copy_of_a_deleted_entry` | The same for E34b, on a seed where B's write wins: A's `H1` is always in a file, at the end in the copy |
+
+`model::view` unit test `a_byte_entry_changed_since_its_delete_comes_back`: `Deleted(h0)`
+and `Trashed(h0)` with `blob` `h1` give `Repair::Resurrect`; `Deleted(h1)` with `blob`
+`h1` does not; a member of a written group does not; a note with no `blob` does not; a
+`gone` that is not 32 bytes does.
+
+### Changes to other files
+
+| File | Change |
+|---|---|
+| `docs/design/document-model.md` | Decision 11, the `state` register's `gone`, The view's resurrection paragraph and its written-back list, the deletion table and the paragraph after it, Attachments rules 3 and 6, E34a to E34c, Known limit 15 removed, the P1-02c and P4-09 requirement rows, [Changes made by P1-02h](document-model.md#changes-made-by-p1-02h) |
+| `docs/design/core-api.md` | `resurrected`: "An edit past a delete brought the note back, or a change made at the same time as an attachment's delete brought it back; once per delete" |
+| `docs/plan/tasks-v1.md` | P4-09's row gains "E34's check also runs for trashed and deleted entries (P1-02h)"; its issue body edit is prepared for the owner, not applied |
+
+### Checks
+
+```sh
+cargo test -p robsidian-core --lib -- vault::tests::attachments model::view
+cargo test -p robsidian-core --lib
+ROBSIDIAN_PROP_RUNS=10000 cargo test --release -p robsidian-core --lib random_runs_converge
+ROBSIDIAN_PROP_STRICT=1 ROBSIDIAN_PROP_RUNS=20000 ROBSIDIAN_PROP_START=0 cargo test --release -p robsidian-core --lib random_runs_converge
+cargo fmt --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo build -p robsidian-core -p robsidian-core-wasm --target wasm32-unknown-unknown
+```
+
+### Questions for the advisor
+
+1. `gone` is the `blob` register's hash on the deleting device, not its disk record's. A
+   device whose bytes are stale then deletes a version its user never saw, as a note's
+   `gone` holds edits the editor may not have drawn yet. The other way, every delete on a
+   stale device comes back at once, and the device cannot delete the entry until P4-09
+   brings its bytes. Agreed?
+2. The resurrection is written back (`state ["live"]`, any device after the jitter), as
+   for notes, although the view alone already decides it. Keep the write?
+3. A copy of a trashed or deleted entry's bytes goes in the folder its `parent` register
+   names, bringing a deleted folder back as E12 does; the alternatives are the file's
+   folder on this device, or the root. Agreed?
+4. E34b (a change that lost the register to a write the delete saw) and E34c (a twin
+   member changed while its keeper is deleted) are in this row: they are the same race
+   seen from the register's loser and from a member, they lose the same bytes, and the
+   random runs find E34b with two devices. Within the row?
+5. A member's changed bytes against its keeper's delete become a copy, and do not bring
+   the group back, as P1-02d's point 12 does for a live keeper; a member's note edits
+   would bring the keeper back. Keep the difference?
+6. E22 (b) racing a byte change elsewhere: the old entry comes back, and as the older entry
+   it keeps the path, so the new text note is renamed `old 1.md` by the clash rule.
+   Nothing is lost. Acceptable?
+7. The oracle's excuses (ever a `gone`, in a final `seen`, removed or overwritten outside
+   on the writer), and the relaxed file check (the register's hash or in its `seen`, since
+   the harness has no fetch). Strong enough?
