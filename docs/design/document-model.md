@@ -61,7 +61,8 @@ and [Changes this note asks of storage.md](#changes-this-note-asks-of-storagemd)
    written survive.
 9. The genesis rule: the first device to attach a vault to sync uploads its history as
    it is. A device that attaches later never uploads its earlier vault document. It
-   matches its files to the shared ones by path, then by genesis. For each matched note
+   matches its files to the shared ones by path, then by genesis, except two notes that
+   the registers show were created at two different paths (P1-02i). For each matched note
    it keeps its own history only when that history holds nothing but the shared
    genesis; it takes the shared document when the texts are equal; it merges the two
    texts by hunks when they have a known common base (the first text, or one side's
@@ -110,6 +111,7 @@ and [Changes this note asks of storage.md](#changes-this-note-asks-of-storagemd)
 | Genesis id | The 53-bit client id of that insert, derived from the text |
 | First text | The text a note's genesis inserted |
 | At its genesis | A note document whose state vector holds only its genesis id and whose delete set is empty: nothing has happened to it since its genesis |
+| First path | The path a file was created at. It is **known** when the file's `name` and `parent`, and the `name` and `parent` of every folder its `parent` chain names, still hold the values they were created with (each `base` 0), and the view shows the file at the path they give: it is that path. A rename or move of the file or of a folder above it, by a user or by a repair, written or only decided by the view, leaves it unknown (P1-02i) |
 | Lineage | A random id for one local Yjs history of a note, sent to the editor (core-api.md) |
 | Merge base | The note document's state, as one update v1, from which both the file and the document descend: normally the document as of the last moment its text equalled the file's. "Base" below |
 | Tail | The updates committed to a note document since its base. The document is its base plus its tail; it is **dirty** when the tail is not empty |
@@ -938,10 +940,14 @@ matched shared note's document has not arrived.
 2. Match each local file to the visible shared file at the same path (exact, then by key).
    Only visible entries are matched, so a twin group meets the join through its keeper.
 3. Among the files still unmatched on both sides, match a local note to a shared note
-   with the same non-null genesis when each is the only one with it on its side. This
-   finds a note renamed on one side before attaching (E32), and also pairs two notes made
-   from one text that no one renamed (Known limit 17). For its `name` and `parent`
-   registers, one at a time:
+   with the same non-null genesis when each is the only one with it on its side, unless
+   both [first paths](#words-used-here) are known and differ (by key). Two notes created
+   at two paths are two notes, even when they started from one text, as notes made from
+   one template do (E32b). A rename or move on either side, of the note or of a folder
+   above it, leaves that side's first path unknown, and the pair is matched: this finds a
+   note renamed or moved on one side before attaching, or on both (E32, E32a, E32c).
+   [Why step 3 compares first paths](#why-step-3-compares-first-paths) says what this
+   gives up. For its `name` and `parent` registers, one at a time:
    - local `base` 0 (the joiner never changed it): adopt the shared value; the joiner's
      file moves (E32a);
    - local `base` above 0 and shared `base` 0 (only the joiner changed it): write the
@@ -1001,6 +1007,57 @@ world!\n`. B's two-way diff against the shared text removes `brave ` (checked: t
 is `"Hello world!\n"`). R2 with the first text as base keeps both (checked: `"Hello brave
 world!\n"`). The two-way diff is correct only when the shared text is the joiner's first
 text, which is one case of R2.
+
+### Why step 3 compares first paths
+
+Two devices that import one vault create each note at the same path from the same text,
+and step 2 matches them there. Step 3 is for notes whose paths differ at the join. When
+the two are one note, a side has usually renamed or moved it, or a folder above it, and
+its registers show that. When neither was renamed or moved, they were created at two
+paths and are two notes: most often two notes made from one template on two devices, each
+under its own name (E32b). Before P1-02i step 3 paired those too: the joiner's file moved
+to the shared note's name, R0 or R2 made one note of the two, and a note was gone
+although no text was.
+
+The rule is the twin merge's `base` 0 condition read the other way
+([When a clash is merged](#when-a-clash-is-merged)). There, `base` 0 on both notes shows
+that both were created at the path they share, and only then are they merged. Here,
+`base` 0 along both notes' paths shows that they were created at two paths, and only then
+are they kept apart. Where either side renamed or moved, its registers no longer say
+where it was created, and step 3 pairs as before. A repair counts as a move, whether it
+is written or the view has only decided it: a clash renames an entry, a cycle break moves
+a folder and everything under it, and a folder merge can show a folder's files under the
+other folder's name. So a first path is known only where the
+view shows the file at the path its registers give, and the decision does not depend on
+whether a repair was written before the join. Two notes whose first paths are known and
+equal by key are paired: they were created at one path.
+
+What it gives up is a rename that the registers did not record:
+
+- **Made outside the app before a device imported the file.** That device created the
+  note at the new name, as a template's note is created under its own. If the other side
+  holds it at the old name, unrenamed, both names show after the join.
+- **Made outside the app after the import, when the scan reads it as a delete and a
+  create**: until P2-04 matches moves by file identity or content, and where that cannot
+  pair the files (two vanished files with one content). The entry at the old path is
+  trashed and a new one is created at the new path, at its first path (E32d). The join
+  treats them as the delete and the create they were recorded as. On the joiner, step 6
+  finds the tombstone: a shared note at its genesis is trashed and the rename stands
+  (before P1-02i the joiner's file moved back to the old name); an edited one stays, as
+  an edit wins over a delete, and both names show. On the creator, the shared entry at
+  the old path is a tombstone, and the joiner's copy joins as a note of its own (Known
+  limit 14), where step 3 used to pair it with the new entry.
+
+No text is lost in either case: the user sees the note twice and deletes one. Two notes
+from one template where one of them was renamed or moved, or a folder above it, are
+still paired (Known limit 22).
+
+**Crash windows.** None is added. Step 3 reads the registers and the views of the two
+vault documents. A rename or move commits its registers with its op-log rows before any
+file moves, and recovery at open finishes the moves, so no file is at a new path while
+its registers still hold the old one. The plan is pure and is committed in one
+transaction, as before: a crash before the commit plans again from the same state and
+decides the same, and after it step 3 does not run again.
 
 ### When a `FileId` is replaced
 
@@ -1738,6 +1795,50 @@ moves its file to `Ideas 2025.md` and writes nothing to the entry. Writing B's n
 have undone A's rename. Had both renamed it, the shared name would stay and B's file
 would move to it.
 
+**E32b. Two notes from one template under different names.** [P1-02i]
+Before: A imported `Meeting Ana.md` and B imported `Meeting Bob.md`, both holding the
+template text `# Meeting\n## Notes\n` (genesis `g3`). No other note has `g3` on either
+side, and neither note was renamed or moved: both first paths are known.
+Operation: A attaches; B attaches.
+After: no path match. Step 3 finds `g3` once on each side, but the first paths `Meeting
+Ana.md` and `Meeting Bob.md` are known and differ, so the notes are not matched. Step 5
+adds B's note to the shared vault with its own id: no alias, no `FileIdReplaced`, and B's
+file stays where it is. Both devices show both notes, each with the template text. Had A
+added `- Ana\n` and B `- Bob\n` before attaching, each note would keep its own line.
+Before P1-02i, B's file moved to `Meeting Ana.md` and the two became one note: by R0, or
+by R2 with both lines in it (Known limit 17).
+
+**E32c. A folder renamed on one side before attaching.** [P1-02i]
+Before: A and B imported `Projects/Ideas.md` (genesis `g1`). A renamed the folder
+`Projects` to `Work` (the folder's `name` base is above 0); the note's own registers are
+untouched on both sides.
+Operation: A attaches; B attaches.
+After: B's folder `Projects` does not match the shared `Work` by path, and joins as a
+folder of its own (step 4); the note does not match by path either. Step 3: A's first
+path is not known, since a folder above the note was renamed, so the notes are matched.
+The note's registers are `base` 0 on both sides, so B adopts the shared ones and its file
+moves to `Work/Ideas.md`. One note, as before P1-02i. B's `Projects` is left empty on
+both devices (Known limit 23). Had B renamed the folder instead, the notes would be
+matched too, and B's file would move back to `Projects/Ideas.md`, leaving B's `Work`
+empty (Known limit 23).
+
+**E32d. A rename outside the app read as a delete and a create.** [P1-02i]
+Before: A and B imported `Ideas.md` (genesis `g1`). On B, the file was renamed to `Ideas
+2025.md` outside the app, and B's scan read that as a delete and a create, as it does
+until P2-04 matches moves by file identity or content, and after it where that matching
+cannot pair the files: it trashed `Ideas.md` and created `Ideas 2025.md` with a new id,
+its registers at `base` 0, genesis `g1`.
+Operation: A attaches; B attaches.
+After: step 3 finds `g1` once on each side, at the known first paths `Ideas 2025.md` and
+`Ideas.md`: no match. Step 6 matches B's tombstone to A's `Ideas.md` by path and genesis;
+that document is at its genesis, so B trashes it (E33). B's `Ideas 2025.md` joins as a
+new note. Both devices show one note, at `Ideas 2025.md`. Had A edited `Ideas.md`, it
+would stay and both names would show. Had the rename been made on A instead, A's
+`Ideas.md` would be a tombstone, and B's `Ideas.md` would join as a note of its own beside
+A's `Ideas 2025.md` (Known limit 14). Before P1-02i, step 3 matched the two live notes: in
+the first case B's file moved back to `Ideas.md`, undoing the rename; in the last the
+note showed once, at `Ideas 2025.md`.
+
 **E33. A note deleted on one side before attaching.** [P1-02d]
 Before: shared `f:o {name ["Old.md", ...], genesis g2}`, whose document is at its genesis.
 B deleted its copy (genesis `g2`) while provisional.
@@ -1938,7 +2039,10 @@ not reused.
 14. A note the creator deleted before attaching, which a joiner still holds unchanged,
     comes back: the shared entry is a tombstone, so the joiner's file matches nothing and
     joins the vault as a new note, which then appears on the creator. Nothing is lost.
-    Step 6 of [Matching](#matching) handles only the other direction.
+    Step 6 of [Matching](#matching) handles only the other direction. So does a note the
+    creator renamed outside the app when its scan read the rename as a delete and a
+    create: the joiner's copy at the old name joins beside the creator's note at the new
+    one (E32d).
 
 Known limit 15 (an attachment changed and deleted at once, where a permanent delete could
 remove the only copy of the changed bytes) was fixed by P1-02h ([Attachments](#attachments),
@@ -1960,11 +2064,12 @@ rule 6, and [Changes made by P1-02h](#changes-made-by-p1-02h)); the number is no
     the write that uses it, which [What is stored where](#what-is-stored-where) does not
     have: a change of the state's layout, for a window of one crash that loses no text.
     A later row can add it.
-17. Step 3 of [Matching](#matching) pairs two unmatched notes with the same non-null
-    genesis, each the only one with it on its side, even when neither side recorded a
-    rename. Two unrelated notes made from the same template text under different names
-    then become one note: no text is lost, but a note is. A later row decides whether
-    step 3 needs a rename on one side.
+
+Known limit 17 (step 3 of [Matching](#matching) paired two notes made from one template
+text under different names into one note) was fixed by P1-02i
+([Why step 3 compares first paths](#why-step-3-compares-first-paths)); the number is not
+reused. What remains, when one of the two was renamed or moved, is Known limit 22.
+
 18. A note whose file became bytes that are not UTF-8 has its record suspended with those
     bytes' hash. A remote permanent delete of the note then finds the record unchanged and
     removes the file: those bytes were never in the vault document, and are lost. Found by
@@ -2001,6 +2106,20 @@ rule 6, and [Changes made by P1-02h](#changes-made-by-p1-02h)); the number is no
     before it deletes. A fix keeps every delete's `gone`, not only the register's winner,
     for the rule to read: a change of the vault document's schema. Found by P1-02h's
     random runs and its second review; left to a later row.
+22. Step 3 of [Matching](#matching) still pairs two notes made from one template text,
+    each the only one with that text on its side, when one of them was renamed or moved
+    before attaching, or a folder above it was: its first path is not known, so nothing
+    shows that the two were created apart. They become one note, by R0 or R2; no text is
+    lost. Keeping each entry's first path in the vault document would decide every case,
+    and is a change of its schema. Found by P1-02i; left to a later row.
+23. Step 4 of [Matching](#matching) matches folders by path only. A folder renamed or
+    moved on one side before attaching does not match, and the joiner's folder joins as
+    a folder of its own (E32c). When the creator renamed it, step 3 matches the notes in
+    it and the joiner's files move to the new folder, leaving the old one empty on every
+    device. When the joiner renamed it, the notes' own registers are `base` 0, so step 3's
+    matches adopt the shared values: the joiner's files move back to the old folder, and
+    the folder it renamed is left empty. Nothing is lost, but the joiner's rename is
+    undone. Found by P1-02i; it predates that row, and is left to a later row.
 
 ## Changes this note asks of core-api.md
 
@@ -2049,7 +2168,7 @@ rule 6, and [Changes made by P1-02h](#changes-made-by-p1-02h)); the number is no
 
 | Row | Needs from this note |
 |---|---|
-| P1-01a, P1-01b, P2-04 | `WriteCondition::Unchanged`; case-only renames on storage that ignores case; `StorageCaps::case_insensitive`; `FileStat` version token and file identity; watch coalescing; streamed SHA-256 for large attachments; cloud placeholders reported as present; the `Write` op-log rules above; on the web, files and private state in one SQLite transaction; device-local substitute names for names the OS cannot hold |
+| P1-01a, P1-01b, P2-04 | `WriteCondition::Unchanged`; case-only renames on storage that ignores case; `StorageCaps::case_insensitive`; `FileStat` version token and file identity; a move matched by identity or content written to the entry's `name` and `parent` registers, as a rename in the app is, since step 3 of [Matching](#matching) reads them (P1-02i); watch coalescing; streamed SHA-256 for large attachments; cloud placeholders reported as present; the `Write` op-log rules above; on the web, files and private state in one SQLite transaction; device-local substitute names for names the OS cannot hold |
 | P1-04a | Link resolution through the view, case-insensitive as in Obsidian; unresolved links reported, including links left by L4 and by three-way renames |
 | P1-05a | Apply core updates with the `CORE` symbol origin, never `null`; leave CodeMirror's `history()` out; handle `Reset` by lineage; keep the `Y.Text` free of `\r` |
 | P1-08a | L1 to L4: segment-only rewrites replaced whole, `rw` ranges in the register, trashed and deleted notes skipped, the journal with the produced path, the L3 trigger on a changed path, each note's rewrite committed with its progress mark. Built: L1, L2, L4, `rw`, E7a, one commit for the rename and its rewrites; the journal and L3 (E37, E38) are left to P1-08c |
@@ -2294,6 +2413,37 @@ Considered and not used:
   Obsidian writes new files; a note with no line break that another tool wrote would need
   the same rule, and E21 would then depend on the file's history, not its bytes.
 
+## Changes made by P1-02i
+
+P1-02i ([#226](https://github.com/radumarias/robsidian/issues/226)) decides step 3 of
+[Matching](#matching) for notes made from one template, which was Known limit 17.
+Proposed before the code for the advisor's review; the
+[implementation plan](document-model-impl-plan.md#join-matching-notes-from-one-template-p1-02i)
+says where each point goes.
+
+| # | Was | Now | Why |
+|---|---|---|---|
+| 1 | Step 3 matched any two unmatched notes with one non-null genesis, each the only one with it on its side | Not when both [first paths](#words-used-here) are known and differ by key. A first path is known when the note's `name` and `parent`, and those of every folder above it, are `base` 0 and the view shows the note at the path they give | Two notes made from one template under different names became one note (E32b). A rename or move on either side, of the note or of a folder above it, still matches (E32, E32a, E32c) |
+| 2 | A rename made outside the app and read by the scan as a delete and a create: step 3 matched the new entry with the other side's note | The join treats it as the delete and the create it was recorded as. On the joiner, step 6 trashes a shared note at its genesis and the rename stands; on the creator, the joiner's copy joins as a note of its own (Known limit 14) | The registers cannot tell that entry from a template's note. P2-04's matching by file identity or content records most such moves as renames, which step 3 matches (E32d) |
+| 3 | - | Known limit 22: a template's note renamed or moved on one side is still matched. Known limit 23: a folder renamed on one side before a join; it predates this row | What the rule cannot decide, and what deciding it showed |
+
+Considered and not used:
+
+- **The note's own `name` and `parent` alone**, as first suggested: match only when one
+  of them has `base` above 0 on one side. A folder renamed or moved above a note changes
+  its path without touching those registers, so every note in a folder renamed on one
+  side would have shown twice (E32c). And a repair the view had decided but nobody had
+  written would have counted or not as the join came before or after its write.
+- **Users' writes only, not repairs.** A repair moves a note as a rename does: a cycle
+  break moves a folder and everything under it, and a clash repair after a user's rename
+  leaves `by: "repair"` on the register. Not counting it would show such notes twice.
+- **The joiner's first paths kept in private state**, as its first texts are. That would
+  decide the joiner's side of Known limit 22 only: the creator's first paths are not in
+  the shared vault document.
+- **Matching a rename the creator's scan read as a delete and a create through its
+  tombstone** (a shared tombstone with the same genesis at the joiner's path). It cannot
+  tell that rename from a note deleted and another made from the same template.
+
 ## Advisor review
 
 The advisor reviewed the first version of this note. Each point, and what was done.
@@ -2396,7 +2546,7 @@ withdrew "always the same text". Two points were recorded:
 | # | Point | What was done |
 |---|---|---|
 | S1 | R3's envelope for the shared note's file is kept in memory only: a crash between the commit and the file's first write leaves it with `\n` and no BOM, while the copy keeps the user's envelope. Nothing is lost | Known limit 16 |
-| S2 | Step 3 pairs any two unmatched notes with one unique non-null genesis, even when neither side recorded a rename: two unrelated notes from one template text under different names become one note | Known limit 17; a later row decides |
+| S2 | Step 3 pairs any two unmatched notes with one unique non-null genesis, even when neither side recorded a rename: two unrelated notes from one template text under different names become one note | Known limit 17; a later row decides (P1-02i, which fixed it) |
 
 Nothing was rejected.
 
