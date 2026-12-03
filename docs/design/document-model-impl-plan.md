@@ -1871,7 +1871,8 @@ merged.
 
 The design is [Changes made by P1-02p](document-model.md#changes-made-by-p1-02p). This
 section was written for the advisor's review before the code, and revised after it
-([Advisor review (P1-02p)](document-model.md#advisor-review-p1-02p)).
+([Advisor review (P1-02p)](document-model.md#advisor-review-p1-02p)) and after its review
+of the code ([Advisor review 2 (P1-02p)](document-model.md#advisor-review-2-p1-02p)).
 
 ### The rule
 
@@ -1894,12 +1895,13 @@ value, so it is dropped in that write's commit.
 | Where | Change |
 |---|---|
 | `model/vaultdoc.rs` | `Entry { File(FileId), Folder(FolderId) }`, `Field { Name, Parent }`, and `Remembered = BTreeMap<(Entry, Field), Any>`, each register as the document stores it. `remembered_bytes` and `remembered_of`: one `Any::Map` keyed `file:<id>:name` and the like, with `Any::encode`; each entry is decoded on its own, one that does not decode is skipped, and `remembered_of` says whether one was. `VaultDoc::snapshot_remembering(txn, last) -> (Snapshot, Remembered)`: `registers` reads an absent `name` or `parent` as `last(entry, field)`, with a probe "absent name or parent read as remembered", and `Regs::decode` raises its `base` to 1; with none, the entry goes to `Snapshot.left_out`, not `bad`. `snapshot(txn)` is it with no `last`, for the join's documents and the tests. `Snapshot::register_any(entry, field)` gives a register as stored (`name_any`, `parent_any`), the source of `last` from the previous snapshot. `deletes_of(map, txn)` reads the deletes and the `blob` alone, for `delete_file`, `restore_file` and `settle`, through `covered` and `settled`, which replace `FileRec::covered_by` and `settled_by`. `untouched_since` reads the entry as stored (`stored_file`) |
-| `vault/model.rs` | `VaultDocState.remembered`. `Model::read_vault()` reads the snapshot after `change_vault` and `receive_vault`, with `last` taking the remembered registers first and then the previous snapshot, and returns their bytes when they changed; the commit carries them. `load_vault(env, stored, remembered)` reads the stored ones only. `reload` reads the document and the row in one `state.read`. `remembered_of` warns once with `corrupt` (`Tracking.remembered_warned`) when the row holds an entry that does not decode. Tests only: `check_left_out`, after each read, at open and after a reload (the advisor's B1) |
-| `vault/persist.rs` | `Commit.remembered: Option<Vec<u8>>`, set only on a commit of the vault document that changed them. `append_update` writes the `dm_meta` row `remembered`, or deletes it when there are none. `ReplaceDoc` of the vault document deletes it. `load` returns it, and `load_remembered(conn)` serves `reload` |
-| `vault/open.rs`, `vault/join.rs` | The stored registers go to `load_vault`; after a join, none |
+| `vault/model.rs` | `VaultDocState.remembered`. `Model::read_vault()` reads the snapshot after `change_vault` and `receive_vault`, with `last` taking the remembered registers first and then the previous snapshot, and returns their bytes when they changed; the commit carries them. `load_vault(env, stored, remembered)` reads the stored ones only. `reload` reads the document and the row in one `state.read`. `decode_remembered` warns once with `corrupt` (`Tracking.remembered_warned`) when the row holds an entry that does not decode, and says so to open. Tests only: `check_left_out`, after each read, at open and after a reload (the advisor's B1) |
+| `vault/persist.rs` | `Commit.remembered: Option<Vec<u8>>`, set only on a commit of the vault document that changed them. `append_update` writes the `dm_meta` row `remembered`, or deletes it when there are none. `ReplaceDoc` of the vault document deletes it. `Row::SetRemembered(bytes)` writes it whole, or deletes it. `load` returns it, and `load_remembered(conn)` serves `reload` |
+| `vault/open.rs`, `vault/join.rs` | The stored registers go to `load_vault`; after a join, none. When an entry of the row did not decode, open writes the row again without it, unless the vault is read-only, so the next open does not warn (review 2's F1) |
 | `vault/testkit.rs` | `Device::remembered()`, in memory and in state. `Device::restart` checks, when the device had not crashed and memory was not ahead of state, that memory remembers what the stored document and row read back (the advisor's N5). The check polls its read once, so that no task runs, and loads the document with an env of its own, so that the run's random draws stay as they were |
 
-No change to the view, the repairs, the API, events, warnings, the index or the op log.
+No change to the view, the repairs, the API, events, the index or the op log. The one new
+warning is the `corrupt` of a row with an entry that does not decode.
 
 ### Crash windows
 
@@ -1909,6 +1911,7 @@ No change to the view, the repairs, the API, events, warnings, the index or the 
 | A failed commit | `reload` loads the vault document and the map from state, in one read, which agree (tested both ways, the advisor's B2) |
 | A local write to a remembered key | The write and the map without that key are one commit |
 | A join | `ReplaceDoc` and the map's removal are one transaction |
+| The rewrite at open | One row in one transaction. A crash before it leaves the old row, and the next open warns and writes it again |
 
 ### Random runs
 
@@ -1949,7 +1952,8 @@ course.
 | `vault/tests/path_map.rs` `remembered_registers_survive_a_crash` | A crash sweep over B's `apply_remote` of the delete set alone: after each crash point and a restart, B holds the old document with nothing remembered, or the new one with the register, never the new one without it, and the note keeps its path |
 | `vault/tests/path_map.rs` `a_failed_commit_reloads_the_remembered_registers` | The advisor's B2, with no restart. The commit of the delete set fails: the key is present again and nothing is remembered; applying it again remembers it. The commit of the write fails: the registers come back from state with the document, and after a rescan the note is still at `a.md`. It fails with a `reload` that loads the document alone (checked) |
 | `vault/tests/path_map.rs` `two_vault_items_in_one_call_leave_nothing_remembered` | The advisor's N2: the delete set alone and the write in one `apply_remote` call; nothing remembered, in memory or in state |
-| `vault/tests/path_map.rs` `a_pending_rename_keeps_a_note_at_its_path` | The advisor's N3. After an unrelated vault write X, the rename made against A's state after X arrives whole: `yrs` 0.28 integrates a struct out of order when the items it depends on are here. With X an earlier rename of the same note, the second rename's struct waits for X's item while its delete set applies: the note keeps its path, also after a restart, until X arrives, and then nothing is remembered |
+| `vault/tests/path_map.rs` `a_pending_rename_keeps_a_note_at_its_path` | The advisor's N3. After an unrelated vault write X, the rename made against A's state after X arrives whole: `yrs` 0.28 integrates a struct out of order when the items it depends on are here. With X an earlier rename of the same note, the second rename's struct waits for X's item while its delete set applies: the note keeps its path, also after a restart, until X arrives, and then nothing is remembered. After the unrelated X, the next send brings `p.md` and the devices agree, so the hole is still asked for (review 2's F2) |
+| `vault/tests/path_map.rs` `undecodable_remembered_registers_are_rewritten_at_open` | Review 2's F1. B's row holds the register it remembers and an entry whose key does not decode; A's row is not a map. The first open of each warns and writes the row again, the second does not warn; B keeps its register and its note's path, and A's row is gone. It fails without the rewrite (checked) |
 | `model/vaultdoc.rs` `absent_name_and_parent_read_as_remembered` | The pure rule, beside `absent_state_reads_as_live`: a file and a folder each renamed and moved, the delete set alone applied to a second document. `snapshot` leaves them out, in `left_out`, and puts nothing in `bad`. `snapshot_remembering` with the old registers gives each back with its value, `rev`, `by` and `rw`, `base` raised to 1 (a `base` above 0 stays), and returns the map, which reads the same alone; with only the parents, both are left out and the parents kept. Once the writes arrive: their registers, and an empty map |
 | `model/vaultdoc.rs` `deletes_of_an_entry_with_an_absent_name` | On an entry whose `name` is absent: `settle` takes away the settled deletes, `delete_file` those it covers, `restore_file` every one |
 | `model/vaultdoc.rs` `remembered_round_trips` | The map's bytes read back; no bytes are an empty map; bytes that do not decode read as an empty map, flagged; an entry whose key or register does not decode is skipped and the others kept, flagged |
@@ -1958,7 +1962,7 @@ course.
 
 | File | Change |
 |---|---|
-| `docs/design/document-model.md` | The remembered register in [Words used here](document-model.md#words-used-here); [Absent registers](document-model.md#absent-registers); the places table of [What is stored where](document-model.md#what-is-stored-where); Known limit 24 removed with the convention; P1-02c's and P4-08's requirement rows; [Changes made by P1-02p](document-model.md#changes-made-by-p1-02p); [Advisor review (P1-02p)](document-model.md#advisor-review-p1-02p) |
+| `docs/design/document-model.md` | The remembered register in [Words used here](document-model.md#words-used-here); [Absent registers](document-model.md#absent-registers); the places table of [What is stored where](document-model.md#what-is-stored-where); Known limit 24 removed with the convention; P1-02c's and P4-08's requirement rows; [Changes made by P1-02p](document-model.md#changes-made-by-p1-02p); [Advisor review (P1-02p)](document-model.md#advisor-review-p1-02p) and [Advisor review 2 (P1-02p)](document-model.md#advisor-review-2-p1-02p) |
 
 The row is not changed: it is built from the last snapshot, one of its two sources.
 

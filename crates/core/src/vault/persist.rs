@@ -249,6 +249,9 @@ pub(crate) enum Row {
     JoinCopies(Vec<(FileId, VaultPath)>),
     /// Forgets the join's conflict copies.
     AckJoin,
+    /// The vault document's remembered registers, rewritten whole: at open, when some of
+    /// the stored ones did not decode (P1-02p). No bytes removes the row.
+    SetRemembered(Vec<u8>),
     /// The colocated note write: the file in the same transaction as its record.
     WriteFile {
         files: SqliteStorage,
@@ -288,23 +291,27 @@ pub(crate) fn append_update(tx: &Transaction<'_>, commit: &Commit) -> Result<i64
             params![key, first],
         )?;
     }
-    match &commit.remembered {
-        None => {}
-        Some(bytes) if bytes.is_empty() => {
-            tx.execute("DELETE FROM dm_meta WHERE key = ?1", [REMEMBERED])?;
-        }
-        Some(bytes) => {
-            tx.execute(
-                "INSERT OR REPLACE INTO dm_meta (key, value) VALUES (?1, ?2)",
-                params![REMEMBERED, bytes],
-            )?;
-        }
+    if let Some(bytes) = &commit.remembered {
+        set_remembered(tx, bytes)?;
     }
     tx.execute(
         "INSERT INTO dm_tail (doc, data) VALUES (?1, ?2)",
         params![key, commit.update],
     )?;
     Ok(tx.last_insert_rowid())
+}
+
+/// Stores the vault document's remembered registers; no bytes removes the row.
+fn set_remembered(tx: &Transaction<'_>, bytes: &[u8]) -> Result<()> {
+    if bytes.is_empty() {
+        tx.execute("DELETE FROM dm_meta WHERE key = ?1", [REMEMBERED])?;
+    } else {
+        tx.execute(
+            "INSERT OR REPLACE INTO dm_meta (key, value) VALUES (?1, ?2)",
+            params![REMEMBERED, bytes],
+        )?;
+    }
+    Ok(())
 }
 
 fn opt_bytes(b: Option<&[u8]>) -> Option<Vec<u8>> {
@@ -489,6 +496,7 @@ pub(crate) fn run(tx: &Transaction<'_>, rows: Vec<Row>) -> Result<Done> {
             | Row::PutAlias(..)
             | Row::JoinCopies(_)
             | Row::AckJoin) => run_join_row(tx, row)?,
+            Row::SetRemembered(bytes) => set_remembered(tx, &bytes)?,
             Row::OpBegin(op) => done.ops.push(op_begin(tx, &op)?),
             Row::OpEnd(seq) => {
                 tx.execute("DELETE FROM op_log WHERE seq = ?1", [seq])?;

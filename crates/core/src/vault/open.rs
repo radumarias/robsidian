@@ -26,7 +26,7 @@ pub(crate) async fn open(config: VaultConfig) -> Result<Vault> {
     let caps = config.files.caps();
     let env = Arc::clone(&config.env);
     let mut track = model::Tracking::default();
-    let remembered = model::decode_remembered(&mut track, &loaded.remembered);
+    let (remembered, undecodable) = model::decode_remembered(&mut track, &loaded.remembered);
     let vault = model::load_vault(&*env, loaded.vault.as_ref(), &remembered).map_err(|_| {
         Error::Corrupt {
             code: ErrorCode::PathMap,
@@ -80,6 +80,12 @@ pub(crate) async fn open(config: VaultConfig) -> Result<Vault> {
         .run(move |cx| async move {
             let mut m = cx.lock_model().await;
             if !(cx.config.options.read_only || m.read_only) {
+                if undecodable {
+                    // Warned about once, and kept no longer: the next open does not warn
+                    // again (the advisor's F1 on P1-02p).
+                    let bytes = crate::model::vaultdoc::remembered_bytes(&m.vault.remembered);
+                    m.commit(vec![persist::Row::SetRemembered(bytes)]).await?;
+                }
                 super::oplog::recover(&cx, &mut m, ops).await?;
             }
             super::after::after_change(&cx, &mut m, Origin::Disk).await

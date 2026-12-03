@@ -758,7 +758,8 @@ fn two_vault_items_in_one_call_leave_nothing_remembered() {
 /// The advisor's N3 on P1-02p: an update of a client that arrives before the one before
 /// it. yrs 0.28 integrates a struct sent out of order at once, with a skip for the hole,
 /// when the items it depends on are here: after a vault write X that the rename does not
-/// touch (A creates `p.md`), the rename arrives whole and nothing is remembered. It holds a
+/// touch (A creates `p.md`), the rename arrives whole and nothing is remembered, and `p.md`
+/// arrives with the next send, so the hole is still asked for. It holds a
 /// struct as pending only when an item it depends on is missing: with X an earlier rename
 /// of the same note (`a.md` to `c.md`), the second rename's struct waits for X's item, and
 /// the delete set deletes `a.md` at once. The note keeps `a.md` on B, also after a restart
@@ -771,19 +772,28 @@ fn a_pending_rename_keeps_a_note_at_its_path() {
         let (a, mut b) = pair(&env, Backend::Memory);
         let n = a.create("a.md", "a\n");
         exchange(&a, &b);
-        if related {
+        let p = if related {
             rename(&a, n, "c.md");
+            None
         } else {
-            a.create("p.md", "p\n");
-        }
+            Some(a.create("p.md", "p\n"))
+        };
         let after_x = a.run(a.vault.replica_state()).unwrap();
         rename(&a, n, "b.md");
         let mut items = a.run(a.vault.export_since(after_x)).unwrap();
         items.retain(|i| matches!(i, SyncItem::Vault(_)));
         b.run(b.vault.apply_remote(items)).unwrap();
         b.settle();
-        if !related {
+        if let Some(p) = p {
             assert_eq!(b.view(), BTreeMap::from([(n, "b.md".to_owned())]));
+            assert!(remembered(&b).is_empty());
+            // The hole behind the skip is still asked for: `p.md` arrives with the next
+            // send, and the devices agree.
+            send(&a, &b, false);
+            let both = BTreeMap::from([(n, "b.md".to_owned()), (p, "p.md".to_owned())]);
+            assert_eq!(b.view(), both);
+            assert_eq!(a.view(), both);
+            assert_eq!(names(&b), vec!["b.md", "p.md"]);
             assert!(remembered(&b).is_empty());
             continue;
         }
@@ -828,4 +838,54 @@ fn remembered_registers_survive_a_crash() {
         &[],
         |d| (super::extra::outcome(d), remembered(d)),
     );
+}
+
+/// The advisor's F1 on P1-02p: a stored row of remembered registers with an entry that
+/// does not decode. Open leaves that entry out, warns once, and writes the row again
+/// without it, so the next open does not warn. On B the row also holds a register that
+/// decodes, which stays; on A the row is not a map at all, and is removed.
+#[test]
+fn undecodable_remembered_registers_are_rewritten_at_open() {
+    fn put_row(d: &Device, bytes: Vec<u8>) {
+        d.run(d.state.write(move |tx| -> crate::error::Result<()> {
+            tx.execute(
+                "INSERT OR REPLACE INTO dm_meta (key, value) VALUES ('remembered', ?1)",
+                [bytes],
+            )?;
+            Ok(())
+        }))
+        .unwrap();
+    }
+    fn warned(d: &Device) -> bool {
+        d.run(async { d.vault.inner().model.lock().await.track.remembered_warned })
+    }
+    let env = env(249);
+    let (mut a, mut b) = pair(&env, Backend::Memory);
+    let n = a.create("a.md", "a\n");
+    exchange(&a, &b);
+    rename(&a, n, "b.md");
+    delete_set_alone(&a, &b).unwrap();
+    let kept = BTreeSet::from([(Entry::File(n), Field::Name)]);
+    assert_eq!(remembered(&b), kept);
+    let (memory, _) = b.remembered();
+    let mut entries: std::collections::HashMap<String, yrs::Any> = memory
+        .into_values()
+        .map(|any| (format!("file:{n}:name"), any))
+        .collect();
+    entries.insert("file:junk:name".to_owned(), yrs::Any::Null);
+    let mut bytes = Vec::new();
+    yrs::Any::Map(std::sync::Arc::new(entries)).encode(&mut bytes);
+    put_row(&b, bytes);
+    put_row(&a, vec![0xFF]);
+    for (d, kept) in [(&mut b, kept), (&mut a, BTreeSet::new())] {
+        d.restart();
+        assert!(warned(d));
+        assert_eq!(remembered(d), kept);
+        d.restart();
+        assert!(!warned(d));
+        assert_eq!(remembered(d), kept);
+    }
+    assert_eq!(b.view(), BTreeMap::from([(n, "a.md".to_owned())]));
+    let row = a.run(a.state.read(crate::vault::persist::load_remembered));
+    assert_eq!(row.unwrap(), Vec::<u8>::new());
 }

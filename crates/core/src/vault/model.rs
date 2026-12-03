@@ -183,9 +183,10 @@ pub(crate) fn load_vault(
     })
 }
 
-/// The registers private state remembers, from their stored bytes. Entries that do not
-/// decode are left out, and warned about once, as `corrupt`.
-pub(crate) fn decode_remembered(track: &mut Tracking, bytes: &[u8]) -> Remembered {
+/// The registers private state remembers, from their stored bytes, and whether some did
+/// not decode. Those are left out, and warned about once, as `corrupt`; open writes the
+/// row again without them.
+pub(crate) fn decode_remembered(track: &mut Tracking, bytes: &[u8]) -> (Remembered, bool) {
     let (remembered, bad) = vaultdoc::remembered_of(bytes);
     if bad && !track.remembered_warned {
         track.remembered_warned = true;
@@ -195,7 +196,7 @@ pub(crate) fn decode_remembered(track: &mut Tracking, bytes: &[u8]) -> Remembere
             source: None,
         });
     }
-    remembered
+    (remembered, bad)
 }
 
 impl Model {
@@ -621,7 +622,7 @@ impl Model {
                         })
                         .await
                         .and_then(|(stored, bytes)| {
-                            let remembered = decode_remembered(&mut self.track, &bytes);
+                            let (remembered, _) = decode_remembered(&mut self.track, &bytes);
                             load_vault(&*self.env, stored.as_ref(), &remembered)
                         });
                     match loaded {
@@ -856,6 +857,7 @@ impl Mirror {
             Row::ReplaceDoc { .. }
             | Row::JoinCopies(_)
             | Row::AckJoin
+            | Row::SetRemembered(_)
             | Row::EnsureDoc { .. }
             | Row::SetCandidate { .. }
             | Row::OpBegin(_)

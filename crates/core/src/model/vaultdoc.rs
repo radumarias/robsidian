@@ -921,6 +921,11 @@ fn registers<T: ReadTxn>(
             }
         }
     };
+    // A bad `name` returns here, before `parent` is read. A remembered `parent` of this
+    // entry is then not kept, and the map drops it. The entry is corrupt and out of the
+    // view either way. If a later write mends `name` while `parent` is still absent, the
+    // entry is left out until `parent` arrives. Reading both fields first would keep it;
+    // the advisor's F3 on P1-02p judged a corrupt entry not worth that.
     let (name, name_kept) = read(Field::Name)?;
     let (parent, parent_kept) = read(Field::Parent)?;
     if left_out {
