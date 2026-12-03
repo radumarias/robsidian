@@ -169,7 +169,7 @@ The metadata in `name` and `parent`:
 | Item | Meaning |
 |---|---|
 | `rev` | A Lamport counter: one more than the highest `rev` of any register the writer had seen |
-| `base` | The `rev` this register held when the writer replaced it; 0 at creation. `base` 0 means the register was never written after the entry was created. One create writes another: a join adds a note whose first path the joiner did not know with its `name` at `base` 1, as if renamed ([Matching](#matching), step 5; P1-02i) |
+| `base` | The `rev` this register held when the writer replaced it; 0 at creation. `base` 0 means the register was never written after the entry was created. One create writes another: a join adds a note whose first path the joiner did not know with `base` 1 on the register the joiner changed, its `name` or its `parent`, as if renamed or moved ([Matching](#matching), step 5; P1-02i) |
 | `by` | `"user"` or `"repair"` |
 | `rw` | The link rewrites made with this rename or move (P1-08a): a map from each rewritten note's `FileId` to `[client, from, to]`, the core's client id in that note's document and the clock range its rewrite used |
 
@@ -209,8 +209,9 @@ Rules for writing it:
    a `FileId` is not a mark; a value that does not decode is a mark whose `born` values
    are unknown, ordered after every known one. Both `born` values are the `rev` the
    entries were created at: every create writes `name` and `parent` at one `rev` with
-   `base` 0 (a join's note added with its `name` at `base` 1 is never untouched, so it is
-   never merged), every later write of either has `base` 1 or more, a merge is decided only
+   `base` 0 (a join's note added with its `name` or `parent` at `base` 1 is never
+   untouched, so it is never merged), every later write of either has `base` 1 or more, a
+   merge is decided only
    while both entries are untouched, and a repair earlier in the same fixed point makes
    an entry touched. The core asserts this at the write in debug builds.
 
@@ -956,10 +957,13 @@ matched shared note's document has not arrived.
    - both above 0: the shared value stays, and the joiner's file moves.
 4. Match folders by path. Local folders not found are created.
 5. Local files still unmatched are added as new shared entries with their own ids. A note
-   among them whose first path the joiner does not know (renamed or moved here, or under a
-   folder renamed here after it was made) is added with its `name` at `base` 1, so that a
-   later joiner does not take its path for the one it was created at (P1-02i). Shared
-   files not matched are written to local storage.
+   among them whose first path the joiner does not know is added with `base` 1 on the
+   register the joiner changed: its `name` when the joiner renamed it, its `parent` when
+   the joiner moved it, and its `parent` when neither changed and a folder above it
+   renamed after it was made, a repair or the view moved it. So a later joiner does not
+   take its path for the one it was created at (P1-02i). The other register stays at
+   `base` 0, so that a later joiner's rename or move of the note is still written there
+   (step 3). Shared files not matched are written to local storage.
 6. A note the joiner deleted while provisional is matched to a shared note by the path it
    had and its genesis. If that shared note's document is at its genesis, the joiner
    trashes it in the shared vault (E33). If the shared note was edited, the delete is
@@ -1051,12 +1055,22 @@ where it was created, and step 3 pairs as before. In detail:
 - **Notes the join adds.** The join adds a joiner's unmatched notes to the shared vault as
   new entries, created there at the join (step 5). A note the joiner had renamed or moved
   would then show a first path it was not created at, and a later joiner holding it
-  unrenamed would keep the two apart. So such a note is added with its `name` at `base`
-  1, as if renamed, and its first path stays unknown for every later joiner. The cost:
-  two joiners that add one renamed note at one path at the same time no longer have
-  their two entries merged as twins (the merge needs `base` 0); the newer one is renamed
-  `Name 1.md` instead. Folders are added as they are: a note under a folder renamed
-  after the note was made carries the mark itself.
+  unrenamed would keep the two apart. So such a note is added with `base` 1 on the
+  register the joiner changed, as if changed again: its `name` when the joiner renamed it,
+  its `parent` when the joiner moved it, and its `parent` when neither changed and a
+  folder above it, a repair or the view moved it. Its first path stays unknown for every
+  later joiner. Only the register that changed is marked: a later joiner that renamed the
+  note the first joiner moved writes its name onto the shared `name`, still at `base` 0,
+  and the note shows under the later joiner's name in the first joiner's folder. A mark on
+  the `name` every time would drop that rename. Folders are added as they are: a note
+  under a folder renamed after the note was made carries the mark itself, on its `parent`
+  unless its `name` has one. The cost: a marked entry is not untouched, so it is never
+  merged as a twin ([When a clash is merged](#when-a-clash-is-merged)), and a clash with
+  an entry of the same genesis renames the newer one `Name 1.md` instead. That happens
+  when two joiners add one renamed note at one path at the same time, and inside a single
+  join when two of the joiner's notes whose paths are equal by key face one shared note:
+  step 2 matches one, and the other, if it carries the mark, is added beside it and
+  renamed.
 
 What it gives up is a rename that the registers did not record. A note renamed or moved
 that way has a known first path at its new place on one side and at its old place on the
@@ -2468,7 +2482,7 @@ says where each point goes.
 | # | Was | Now | Why |
 |---|---|---|---|
 | 1 | Step 3 matched any two unmatched notes with one non-null genesis, each the only one with it on its side | Not when both [first paths](#words-used-here) are known and differ by key. A first path is known when the note's `name` and `parent` are `base` 0, no folder above it was renamed or moved at or after the note's `rev`, and the view shows the note at exactly the path its registers give | Two notes made from one template under different names became one note (E32b). A rename or move on either side, of the note or of a folder above it since the note was made, by a user or a repair, still matches (E32, E32a, E32c) |
-| 2 | Step 5 added every unmatched local note with its `name` and `parent` at `base` 0 | A note whose first path the joiner does not know is added with its `name` at `base` 1 | Otherwise a later joiner reads the first joiner's renamed note as created at its new path and keeps its own unrenamed copy apart: the note shows twice on that device (the advisor's blocking point). Two joiners adding one renamed note at once get `Name 1.md` instead of a twin merge |
+| 2 | Step 5 added every unmatched local note with its `name` and `parent` at `base` 0 | A note whose first path the joiner does not know is added with `base` 1 on the register the joiner changed: `name` when it renamed the note, `parent` when it moved it, or when neither changed and a folder, a repair or the view did | Otherwise a later joiner reads the first joiner's renamed note as created at its new path and keeps its own unrenamed copy apart: the note shows twice on that device (the advisor's blocking point). Marking only the register that changed keeps a later joiner's rename of a note the first joiner moved, and the other way round ([advisor review 2](#advisor-review-2-p1-02i)). A marked entry is never merged as a twin: a clash with it gives `Name 1.md` |
 | 3 | A rename made outside the app and read by the scan as a delete and a create: step 3 matched the new entry with the other side's note | The join treats it as the delete and the create it was recorded as. On the joiner, step 6 trashes a shared note at its genesis and the rename stands; on the creator, the joiner's copy joins as a note of its own (Known limit 14) | The registers cannot tell that entry from a template's note. P2-04's matching by file identity or content records most such moves as renames, which step 3 matches (E32d) |
 | 4 | - | Known limit 22: a template's note renamed or moved on one side is still matched. Known limit 23: a folder renamed on one side before a join; it predates this row | What the rule cannot decide, and what deciding it showed |
 
@@ -2672,3 +2686,17 @@ one blocking hole. Each point, and what was done.
 | Q4 | Known limit 22 acceptable for v1, worded as point 3 says | Done |
 | Q5 | Record Known limit 23; the coordinator proposes a row | Recorded; not fixed here |
 | Q6 | The random joins' check is not enough: it tests only the no-rename runs, and has no oracle for matching | The random joins keep their own record of each side (each note's first text, and whether it or a folder above it was renamed after it was made), add a folder rename and a note made after it, expect B's alias exactly as step 3 should give it (a path match, or one first text on each side among the unmatched and a rename on one side) and check both directions against the join's aliases; with no rename, the paths after the join are both sides' paths and the copies, less step 6's trash; and both outcomes are counted, each reached in 64 runs |
+
+## Advisor review 2 (P1-02i)
+
+The advisor reviewed P1-02i's code: the first blocking point is closed, with a new one in
+its fix. Each point, and what was done.
+
+| # | Point | What was done |
+|---|---|---|
+| B1 | Blocking: step 5's mark always goes on `name`. When the first joiner moved the note (or a folder above it) and a later joiner renamed its copy, step 3's registers find the shared `name` above `base` 0 and drop the later joiner's rename: the note keeps the first joiner's name | Step 5 marks only the register the joiner changed: `name` when its `name` is above `base` 0, `parent` when its `parent` is, or when neither is and the first path is unknown another way (a folder, a repair, the view). [Matching](#matching) step 5, the "Notes the join adds" item, rule 6 and changes point 2. Tests of both reproductions: a folder renamed by B and the note renamed by C gives `Work/Plan.md`; the note moved by B and renamed by C gives C's name in B's folder. The unit test of the marks has a note of each kind |
+| 1 | Add a fourth joiner D to the three-device test, and a run in the order C, B, D for both variants | D holds the note unrenamed and joins last. Every variant runs in the order B, C, D, and the note and folder variants also in the order C, B, D: one note on all four devices each time. When C joins first, B's folder rename is the one Known limit 23 describes: the note stays at `Projects/Ideas.md` |
+| 2 | Say that a marked entry is not untouched, so a clash gives `Name 1.md` instead of a merge, also inside a single join when two local notes whose paths are equal by key face one shared note | Said in the "Notes the join adds" item and changes point 2 |
+| 3 | The `rev` bound is correct | No change |
+| 4 | The random joins' oracle: say that step 2 is modelled by the exact path; record a note made anew by an outside change instead of skipping it; let a third device join in a quarter of the runs | Done. No run makes a note anew today; the record keeps a later change to the runs from dropping one. The third device's aliases are checked against the shared vault as the test saw it, except for a note B matched into A's and a copy, and the three devices must agree with no marker lost. In 2,000 runs, 491 have a third device and 4 of its notes are matched through step 5's mark; with the mark removed, run 468 fails |
+| 5 | Put the Known limit 17 convention in the pull request text | The coordinator does |

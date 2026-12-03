@@ -737,68 +737,191 @@ fn e32d_a_rename_outside_read_as_delete_and_create() {
     }
 }
 
+/// What a joiner of the later-joiner tests did before attaching.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Before {
+    /// Nothing: it holds the note where it was imported.
+    Nothing,
+    /// Renamed the note.
+    Renamed,
+    /// Renamed the folder above the note.
+    FolderRenamed,
+    /// Moved the note into another folder.
+    Moved,
+}
+
+/// A device that imported `path` and then did `before`.
+fn later_joiner(env: &Arc<ManualEnv>, path: &str, before: Before, to: &str) -> Device {
+    let d = Device::new(env, Backend::Memory);
+    d.import(path, b"ideas\n");
+    let id = d.id(path);
+    match before {
+        Before::Nothing => {}
+        Before::Renamed | Before::Moved => {
+            d.run(
+                d.vault
+                    .rename(id, Device::path(to), RenameOptions::default()),
+            )
+            .unwrap();
+        }
+        Before::FolderRenamed => {
+            let (from, to) = (
+                path.split('/').next().unwrap(),
+                to.split('/').next().unwrap(),
+            );
+            d.run(d.vault.rename_folder(
+                Device::path(from),
+                Device::path(to),
+                RenameOptions::default(),
+            ))
+            .unwrap();
+        }
+    }
+    d.settle();
+    d
+}
+
+/// Joins each of `joiners` in turn to the vault `a` created, `a` taking each join's
+/// updates before the next; then exchanges among all until they agree. Returns each
+/// join's report.
+fn join_in_turn(a: &Device, joiners: &[&Device]) -> Vec<JoinReport> {
+    let mut reports = Vec::new();
+    for (i, d) in joiners.iter().enumerate() {
+        reports.push(d.join(a));
+        for _ in 0..2 {
+            for e in &joiners[..=i] {
+                exchange(a, e);
+            }
+        }
+    }
+    for _ in 0..2 {
+        for (i, p) in joiners.iter().enumerate() {
+            exchange(a, p);
+            for q in &joiners[i + 1..] {
+                exchange(p, q);
+            }
+        }
+    }
+    for d in joiners {
+        assert_converged(a, d);
+    }
+    reports
+}
+
+/// The notes whose path holds `stem`, on `d`.
+fn notes_named(d: &Device, stem: &str) -> BTreeSet<String> {
+    paths(d).into_iter().filter(|p| p.contains(stem)).collect()
+}
+
 /// The advisor's blocking point: a rename the first joiner made in the app must still be
 /// read as one by a later joiner. A attaches without the note; B renamed it (or the folder
-/// above it) and joins, so the note enters the shared vault through step 5; C holds it
-/// unrenamed and joins: one note. With the folder: also when B's folder matches a folder
-/// A already had.
+/// above it, also into a folder A already had) and joins, so the note enters the shared
+/// vault through step 5; C and D hold it unrenamed and join: one note, at B's path. In the
+/// order C, B, D, C's note enters the shared vault at its first path and B's is matched to
+/// it, as in E32 (the note takes B's name) and E32c with the joiner's folder rename
+/// (Known limit 23: the note stays in `Projects`).
 #[test]
 fn a_later_joiner_still_reads_the_first_joiners_rename() {
-    for (folder, a_has_work) in [(false, false), (true, false), (true, true)] {
+    for (folder, a_has_work, b_first) in [
+        (false, false, true),
+        (true, false, true),
+        (true, true, true),
+        (false, false, false),
+        (true, false, false),
+    ] {
+        let what = format!("folder {folder}, A has Work {a_has_work}, B first {b_first}");
         let env = env_at(0x0D32E);
         let a = Device::new(&env, Backend::Memory);
-        let b = Device::new(&env, Backend::Memory);
-        let c = Device::new(&env, Backend::Memory);
         a.import("Other.md", b"other\n");
         if a_has_work {
             a.import("Work/Plan.md", b"plan\n");
         }
-        let (old, new) = if folder {
-            ("Projects/Ideas.md", "Work/Ideas.md")
+        let (old, new, before) = if folder {
+            ("Projects/Ideas.md", "Work/Ideas.md", Before::FolderRenamed)
         } else {
-            ("Ideas.md", "Ideas 2025.md")
+            ("Ideas.md", "Ideas 2025.md", Before::Renamed)
         };
-        b.import(old, b"ideas\n");
-        let fb = b.id(old);
-        if folder {
-            b.run(b.vault.rename_folder(
-                Device::path("Projects"),
-                Device::path("Work"),
-                RenameOptions::default(),
-            ))
-            .unwrap();
-        } else {
-            b.run(
-                b.vault
-                    .rename(fb, Device::path(new), RenameOptions::default()),
-            )
-            .unwrap();
-        }
-        b.settle();
+        let b = later_joiner(&env, old, before, new);
+        let c = later_joiner(&env, old, Before::Nothing, old);
+        let d = later_joiner(&env, old, Before::Nothing, old);
+        let (fb, fc, fd) = (b.id(new), c.id(old), d.id(old));
         attach(&a);
-        let report = b.join(&a);
-        assert!(report.aliases.is_empty(), "{:?}", report.aliases);
-        converge(&a, &b);
-        let name = &a.snapshot().0.files[&fb].name;
-        assert!(name.base > 0, "the first path stays unknown: {name:?}");
-        c.import(old, b"ideas\n");
-        let fc = c.id(old);
-        let report = c.join(&a);
-        assert_eq!(report.aliases.get(&fc), Some(&fb), "folder {folder}");
-        for _ in 0..2 {
-            for (p, q) in [(&a, &b), (&b, &c), (&a, &c)] {
-                exchange(p, q);
-            }
+        let order = if b_first { [&b, &c, &d] } else { [&c, &b, &d] };
+        let reports = join_in_turn(&a, &order);
+        let (first, others) = if b_first {
+            (fb, [fc, fd])
+        } else {
+            (fc, [fb, fd])
+        };
+        assert!(
+            reports[0].aliases.is_empty(),
+            "{what}: {:?}",
+            reports[0].aliases
+        );
+        for (report, id) in reports[1..].iter().zip(others) {
+            assert_eq!(report.aliases.get(&id), Some(&first), "{what}");
         }
-        assert_converged(&a, &b);
-        assert_converged(&a, &c);
+        if b_first {
+            let rec = &a.snapshot().0.files[&fb];
+            assert!(
+                rec.name.base > 0 || rec.parent.base > 0,
+                "{what}: the first path stays unknown: {rec:?}"
+            );
+        }
+        let at = match (b_first, folder) {
+            (true, _) | (false, false) => new,
+            (false, true) => old,
+        };
+        for dev in [&a, &b, &c, &d] {
+            assert_eq!(
+                notes_named(dev, "Ideas"),
+                BTreeSet::from([at.to_owned()]),
+                "{what}"
+            );
+            assert_eq!(dev.file(at).as_deref(), Some("ideas\n"), "{what}");
+        }
+    }
+}
+
+/// The advisor's second blocking point: step 5 marks only the register the first joiner
+/// changed, so a later joiner's own rename still goes onto the shared entry. B renamed the
+/// folder above the note, or moved the note into another folder; C renamed the note: the
+/// note ends under B's folder with C's name.
+#[test]
+fn a_later_joiners_rename_is_kept_over_the_first_joiners_move() {
+    for before in [Before::FolderRenamed, Before::Moved] {
+        let env = env_at(0x0D32F);
+        let a = Device::new(&env, Backend::Memory);
+        a.import("Other.md", b"other\n");
+        let (old, b_path, c_path, want) = if before == Before::Moved {
+            ("Ideas.md", "Work/Ideas.md", "Plan.md", "Work/Plan.md")
+        } else {
+            (
+                "Projects/Ideas.md",
+                "Work/Ideas.md",
+                "Projects/Plan.md",
+                "Work/Plan.md",
+            )
+        };
+        let b = later_joiner(&env, old, before, b_path);
+        let c = later_joiner(&env, old, Before::Renamed, c_path);
+        let (fb, fc) = (b.id(b_path), c.id(c_path));
+        attach(&a);
+        let reports = join_in_turn(&a, &[&b, &c]);
+        let rec = a.snapshot().0.files[&fb].clone();
+        assert_eq!(rec.name.value, "Plan.md", "{before:?}");
+        assert!(rec.name.base > 0, "{before:?}: C's rename written");
+        assert_eq!(reports[1].aliases.get(&fc), Some(&fb), "{before:?}");
         for d in [&a, &b, &c] {
-            let notes: BTreeSet<String> = paths(d)
-                .into_iter()
-                .filter(|p| p.contains("Ideas"))
-                .collect();
-            assert_eq!(notes, BTreeSet::from([new.to_owned()]), "folder {folder}");
-            assert_eq!(d.file(new).as_deref(), Some("ideas\n"));
+            assert_eq!(
+                notes_named(d, ".md")
+                    .into_iter()
+                    .filter(|p| p != "Other.md")
+                    .collect::<BTreeSet<_>>(),
+                BTreeSet::from([want.to_owned()]),
+                "{before:?}"
+            );
+            assert_eq!(d.file(want).as_deref(), Some("ideas\n"));
         }
     }
 }
@@ -1278,18 +1401,22 @@ const BYTES: [&[u8]; 3] = [b"\x89one", b"\x89two", b"\x89three"];
 /// What one side's history did to one note, as the test saw it (P1-02i's model of step 3).
 struct Born {
     /// Its first text.
-    first: &'static str,
+    first: String,
     /// Renamed or moved in the app, or under a folder renamed after it was made: its first
     /// path is not known.
     moved: bool,
 }
 
-/// One side's provisional history, as the test saw it.
+/// One side's history, as the test saw it.
 #[derive(Default)]
 struct Side {
     notes: BTreeMap<FileId, Born>,
     /// A rename of a note or a folder succeeded.
     renamed: bool,
+    /// Notes whose first path the test does not model: in the shared vault, a note a joiner
+    /// matched into the creator's (which side's registers stay depends on how each moved
+    /// it), and a conflict copy. A pair with one of them is not checked.
+    unsure: BTreeSet<FileId>,
 }
 
 /// One device's provisional history of one random run: imports, edits with unique
@@ -1309,7 +1436,7 @@ fn random_side(d: &Device, rng: &mut Rng, tag: char, next: &mut u32) -> Side {
         side.notes.insert(
             id,
             Born {
-                first,
+                first: first.to_owned(),
                 moved: false,
             },
         );
@@ -1354,6 +1481,7 @@ fn random_side(d: &Device, rng: &mut Rng, tag: char, next: &mut u32) -> Side {
             }
         }
     }
+    record_unrecorded(d, &mut side);
     // A folder renamed: the notes in it were made before, so their first paths are not
     // known; a note made in it afterwards has a known one.
     if folder_rng.chance(25)
@@ -1379,13 +1507,33 @@ fn random_side(d: &Device, rng: &mut Rng, tag: char, next: &mut u32) -> Side {
             side.notes.insert(
                 d.id("f/n5.md"),
                 Born {
+                    first: first.to_owned(),
+                    moved: false,
+                },
+            );
+        }
+    }
+    record_unrecorded(d, &mut side);
+    side
+}
+
+/// Records the notes `d` shows that `side` lacks, as made where they are, with the first
+/// text `d` stored for each (none stored means the note is at its genesis, and its text is
+/// it). An outside change read as a delete and a create makes a note anew; none of the runs
+/// makes one today, and this keeps a change to the runs from leaving one out of the model.
+fn record_unrecorded(d: &Device, side: &mut Side) {
+    for (id, path) in d.view() {
+        if is_note(&path) && !side.notes.contains_key(&id) {
+            let first = d.first_text(id).unwrap_or_else(|| d.doc_text(id));
+            side.notes.insert(
+                id,
+                Born {
                     first,
                     moved: false,
                 },
             );
         }
     }
-    side
 }
 
 fn is_note(path: &str) -> bool {
@@ -1413,7 +1561,7 @@ fn markers(d: &Device) -> Vec<String> {
         for line in d.text(id).lines() {
             let line = line.trim_start_matches(|c: char| !c.is_ascii_uppercase());
             if line.len() > 1
-                && line.starts_with(['A', 'B'])
+                && line.starts_with(['A', 'B', 'C'])
                 && line.ends_with('x')
                 && line[1..line.len() - 1].chars().all(|c| c.is_ascii_digit())
             {
@@ -1434,12 +1582,19 @@ struct JoinStats {
     kept_apart: usize,
     /// Pairs step 3 matched through a rename or move on one side.
     matched_by_rename: usize,
+    /// Runs where a third device joined after B.
+    third: usize,
+    /// Notes of the third device step 3 matched to a note B added and had renamed or moved,
+    /// with the third device's note where it was made: matched through step 5's mark.
+    matched_by_mark: usize,
 }
 
 /// The aliases the test expects for B's visible notes, from its own record of both sides
-/// (P1-02i): a note at a path A also shows is matched there (step 2); otherwise a note
-/// whose first text no other unmatched note on either side has is matched to A's note
-/// with that text exactly when one of the two was renamed or moved (step 3).
+/// (P1-02i): a note at a path A also shows is matched there (step 2, modelled by the exact
+/// path: no two names in the runs are equal by key only); otherwise a note whose first text
+/// no other unmatched note on either side has is matched to A's note with that text exactly
+/// when one of the two was renamed or moved (step 3). A pair with a note in `unsure` is
+/// left out.
 fn expected_aliases(
     a: (&Side, &BTreeMap<FileId, String>),
     b: (&Side, &BTreeMap<FileId, String>),
@@ -1460,7 +1615,7 @@ fn expected_aliases(
         } else {
             out.insert(*id, None);
             if !born.first.is_empty() {
-                by_first.entry(born.first).or_default().1.push(*id);
+                by_first.entry(born.first.as_str()).or_default().1.push(*id);
             }
         }
     }
@@ -1469,12 +1624,14 @@ fn expected_aliases(
             && !at_b.contains(path)
             && !born.first.is_empty()
         {
-            by_first.entry(born.first).or_default().0.push(*id);
+            by_first.entry(born.first.as_str()).or_default().0.push(*id);
         }
     }
     for (ids_a, ids_b) in by_first.values() {
         if let ([fa], [fb]) = (ids_a.as_slice(), ids_b.as_slice()) {
-            if side_a.notes[fa].moved || side_b.notes[fb].moved {
+            if side_a.unsure.contains(fa) {
+                out.remove(fb);
+            } else if side_a.notes[fa].moved || side_b.notes[fb].moved {
                 out.insert(*fb, Some(*fa));
                 stats.matched_by_rename += 1;
             } else {
@@ -1483,6 +1640,39 @@ fn expected_aliases(
         }
     }
     out
+}
+
+/// The vault A and B share after B joined, as the test saw it: A's notes B matched nothing
+/// into, and the notes B added (step 5), keep their records; the others are `unsure`.
+fn shared_side(a: &Device, side_a: &Side, side_b: &Side, report: &JoinReport) -> Side {
+    let into: BTreeSet<&FileId> = report.aliases.values().collect();
+    let mut shared = Side::default();
+    for (id, path) in a.view() {
+        if !is_note(&path) {
+            continue;
+        }
+        let kept = (!into.contains(&id))
+            .then(|| side_a.notes.get(&id).or_else(|| side_b.notes.get(&id)))
+            .flatten();
+        let born = if let Some(born) = kept {
+            Born {
+                first: born.first.clone(),
+                moved: born.moved,
+            }
+        } else {
+            // Matched into: A's genesis stays. A copy: its text is its genesis.
+            shared.unsure.insert(id);
+            Born {
+                first: side_a
+                    .notes
+                    .get(&id)
+                    .map_or_else(|| a.text(id), |born| born.first.clone()),
+                moved: false,
+            }
+        };
+        shared.notes.insert(id, born);
+    }
+    shared
 }
 
 /// One random join; returns its statistics.
@@ -1498,8 +1688,8 @@ fn join_run(seed: u64) -> JoinStats {
     let mut next = 0;
     let side_a = random_side(&a, &mut rng, 'A', &mut next);
     let side_b = random_side(&b, &mut rng, 'B', &mut next);
-    let live: BTreeSet<String> = markers(&a).into_iter().chain(markers(&b)).collect();
-    let bytes = [attachment_bytes(&a), attachment_bytes(&b)];
+    let mut live: BTreeSet<String> = markers(&a).into_iter().chain(markers(&b)).collect();
+    let mut own = vec![(&a, attachment_bytes(&a)), (&b, attachment_bytes(&b))];
     let (view_a, view_b) = (a.view(), b.view());
     let mut stats = JoinStats {
         markers: live.len(),
@@ -1533,8 +1723,49 @@ fn join_run(seed: u64) -> JoinStats {
             assert_eq!(paths(d), want, "seed {seed}");
         }
     }
+    // In a quarter of the runs a third device joins once A and B agree: the random cover of
+    // step 5's mark, which keeps unknown the first path of a note B renamed or moved.
+    let mut third_rng = Rng(seed ^ 0x7C1D_0000_0000);
+    let c = third_rng.chance(25).then(|| Device::new(&env, backend));
+    if let Some(c) = &c {
+        let side_c = random_side(c, &mut third_rng, 'C', &mut next);
+        live.extend(markers(c));
+        own.push((c, attachment_bytes(c)));
+        let shared = shared_side(&a, &side_a, &side_b, &report);
+        let (view_s, view_c) = (a.view(), c.view());
+        let expected = expected_aliases(
+            (&shared, &view_s),
+            (&side_c, &view_c),
+            &mut JoinStats::default(),
+        );
+        let report = c.join(&a);
+        for (id, to) in &expected {
+            assert_eq!(
+                report.aliases.get(id),
+                to.as_ref(),
+                "seed {seed}: C's {} ({:?})",
+                view_c[id],
+                side_c.notes[id].first
+            );
+            if let Some(to) = to
+                && view_s[to] != view_c[id]
+                && !side_c.notes[id].moved
+                && side_b.notes.get(to).is_some_and(|born| born.moved)
+            {
+                stats.matched_by_mark += 1;
+            }
+        }
+        for _ in 0..3 {
+            exchange(&a, &b);
+            exchange(&a, c);
+        }
+        assert_converged(&a, &b);
+        assert_converged(&a, c);
+        assert_eq!(c.op_rows(), 0, "seed {seed}");
+        stats.third += 1;
+    }
     // Each device keeps the bytes it had (another device's come with P4-09).
-    for (d, own) in [&a, &b].into_iter().zip(bytes) {
+    for (d, own) in own {
         let tree: BTreeSet<Vec<u8>> = d.tree().into_values().collect();
         for kept in own {
             assert!(tree.contains(&kept), "seed {seed}: {kept:?} lost");
@@ -1564,10 +1795,18 @@ fn join_random_runs() {
         all.rules.extend(one.rules);
         all.kept_apart += one.kept_apart;
         all.matched_by_rename += one.matched_by_rename;
+        all.third += one.third;
+        all.matched_by_mark += one.matched_by_mark;
     }
     eprintln!(
-        "{runs} joins: {} markers, rules {:?}, {} pairs kept apart, {} matched by a rename",
-        all.markers, all.rules, all.kept_apart, all.matched_by_rename
+        "{runs} joins: {} markers, rules {:?}, {} pairs kept apart, {} matched by a rename; \
+         {} third joins, {} notes matched through a mark",
+        all.markers,
+        all.rules,
+        all.kept_apart,
+        all.matched_by_rename,
+        all.third,
+        all.matched_by_mark
     );
     if runs >= 64 {
         // The runs reach every rule, with text to lose, and both outcomes of step 3.
