@@ -910,7 +910,8 @@ to a conflict copy.
 The file write follows storage.md's op log, with P1-02a's records:
 
 1. If the text, encoded with the envelope, has the disk record's SHA-256, there is
-   nothing to write: commit a new base (the document's state) and an empty tail.
+   nothing to write: commit a new base (the document's state) and an empty tail, and the
+   envelope the bytes decode with into the disk record.
 2. Encode it with the envelope.
 3. **Op log step 1**, one private-state transaction: the `FileOp::Write { file_id, path,
    old_hash, new_hash }` entry (`old_hash` from the disk record), and the candidate: the
@@ -926,7 +927,7 @@ The file write follows storage.md's op log, with P1-02a's records:
    took that file for the note's own write changed outside.
 5. **Op log step 3**, in memory as soon as step 2 returns, committed with the next
    private-state transaction: the new disk record (the returned `FileStat`, `new_hash`,
-   the envelope), the candidate as the new base, the tail updates it covers dropped, the
+   the envelope the written bytes decode with), the candidate as the new base, the tail updates it covers dropped, the
    entry and the candidate removed.
 
 Recovery at open, for a `Write` entry left over (storage.md's table, with P1-02a's
@@ -1275,7 +1276,10 @@ merges an outside change of its file first, so its `gone` names the bytes the us
 A note's file whose record is suspended (not UTF-8 any more) holds bytes no document has,
 so a delete for good from another device makes it a copy held as bytes rather than
 removing it; `delete` and `delete_folder` remove it after their commit when the delete is
-made on this device and the file still matches its record (E22a, P1-02m).
+made on this device and the file still matches its record (E22a, P1-02m). A twin group's
+member whose record is suspended is kept the same way when it leaves the view: its text is
+in the keeper, but those bytes are not, so its file becomes a copy held as bytes beside the
+keeper instead of being removed (P1-02r).
 
 In v1 tombstones are never removed from the vault document, and a device keeps the note
 document of a trashed note so that it can be restored. A device may drop the document of
@@ -2232,7 +2236,8 @@ not reused.
     decides whether L3 mends it.
 13. On a device where a twin group's keeper is trashed and has no file, a member's file
     stands for nothing: it is removed, not moved into `.trash/`, as before P1-02e. Its
-    text is in the keeper's document, and a restore writes the keeper's file from it.
+    text is in the keeper's document, and a restore writes the keeper's file from it. A
+    member whose record is suspended becomes a copy held as bytes instead (P1-02r).
 14. A note the creator deleted before attaching, which a joiner still holds unchanged,
     comes back: the shared entry is a tombstone, so the joiner's file matches nothing and
     joins the vault as a new note, which then appears on the creator. Nothing is lost.
@@ -2323,19 +2328,19 @@ file stayed, so a note created at that path took the old note's text) was fixed 
     with the next change of bytes; P1-02l takes away only the deletes a change settles,
     since taking away one that waits for the change it saw (E34d) would undo it. Nothing is
     lost. Found by P1-02l's review (N1). P4-02's row decides when its key may be dropped.
-26. After the core writes a note's file, the disk record keeps the envelope of the file
-    as it was before the write, not the envelope of the bytes written (`write_note` in
-    `vault/flush.rs`). For a file with mixed line endings, the exceptions then name the
-    old lines: when the write added or removed lines above an exception, the base's text
-    encoded with the record's envelope no longer has the record's hash, so step 6 of
-    [Merging a change](#merging-a-change) finds the base changed, and a conflicting
-    outside change becomes a conflict copy instead of a scratch merge. Nothing is lost.
-    Found by P1-02j; left to row P1-02q.
-27. A twin group's member whose record is suspended (its file became bytes that are not
-    UTF-8) loses those bytes on a device where the keeper has its own file: the member's
-    text is in the keeper, so its file is removed as before P1-02m, though the bytes are in
-    no document ([Changes made by P1-02m](#changes-made-by-p1-02m)). Found by P1-02m;
-    left to row P1-02r, which lands before P4-08.
+
+Known limit 26 (after a write, the disk record kept the envelope of the file as it was
+before the write, so a conflicting outside change to a file with mixed line endings
+became a conflict copy instead of a scratch merge) was fixed by P1-02q
+([Writing the file](#writing-the-file) and
+[Changes made by P1-02q](#changes-made-by-p1-02q)); the number is not reused.
+
+Known limit 27 (a twin group's member whose record is suspended, its file bytes that are
+not UTF-8, lost those bytes on a device where the keeper had its own file: its text was in
+the keeper, so its file was removed, though the bytes were in no document) was fixed by
+P1-02r ([Deletion and tombstones](#deletion-and-tombstones) and
+[Changes made by P1-02r](#changes-made-by-p1-02r)); the number is not reused.
+
 28. A note renamed in the app on one device, and carried under its new name by another
     tool (a folder-sync tool, or a copy of the vault) to a second device before that
     device imported it, was created at two paths: its first path is the old name on the
@@ -2702,7 +2707,7 @@ What does not change: a delete to the trash moves the file into `.trash/`, which
 bytes; a file changed again since its record is merged first, so text past `gone` brings
 the note back (E7). A twin group's member is not looked at: once its text is in a keeper
 that has its own file here, its file is removed as before, a suspended one included
-(Known limit 27, left to row P1-02r).
+(Known limit 27, since fixed by P1-02r).
 
 Considered and not used:
 
@@ -2952,6 +2957,50 @@ Considered and not used:
   a later row.
 - **The joiner's first paths in private state**, as P1-02i considered: they cover only the
   joiner's side, and a later joiner needs the first joiner's.
+
+## Changes made by P1-02q
+
+P1-02q ([#244](https://github.com/radumarias/robsidian/issues/244)) fixes Known limit 26.
+
+| # | Was | Now | Why |
+|---|---|---|---|
+| 1 | After a write, the disk record kept the envelope the bytes were encoded with: that of the file before the write | The record keeps the envelope the written bytes decode with, on both write paths, and also when the bytes are the file's already ([Writing the file](#writing-the-file), steps 1 and 5) | The exceptions name breaks by index. A line added or removed above an exception moves it, and the old envelope then names the wrong break. Step 6 of [Merging a change](#merging-a-change) checks that the base, encoded with the record's envelope, has the record's hash. With the old envelope it did not, and a conflicting outside change became a conflict copy |
+
+The envelope used to encode the bytes is unchanged: it is still read from the file as it
+is at each write. Only the record changes. Recovery of a write cut off by a crash already
+read the envelope from the bytes. The layout of private state is unchanged.
+
+`known_limit_26_record_keeps_envelope_of_bytes_written` runs on both backends. A note
+with mixed line endings gets a line added above its exception, then removed, each written
+and followed by an in-app edit and a conflicting outside change. Each time it checks the
+scratch merge and no conflict copy, and after every write that the record's envelope is
+the one the file's bytes decode with. Before the fix it made a conflict copy.
+
+## Changes made by P1-02r
+
+P1-02r ([#245](https://github.com/radumarias/robsidian/issues/245)) fixes Known limit 27:
+a twin group's member whose record is suspended (its file became bytes that are not UTF-8)
+lost those bytes when it left the view on a device where the keeper had its own file.
+
+| # | Was | Now | Why |
+|---|---|---|---|
+| 1 | A member whose text is in the keeper, and whose file cannot stand for the keeper, had its file removed, a suspended one included | A suspended member's file becomes a conflict copy beside the keeper, a note held as bytes, with a `conflictCopy` warning, as E22a's copy is made. A file whose copy cannot be written stays where it is | The member's text is in the keeper, but those bytes are in no document and on no other device |
+
+The check sits where the member's file would be removed: after it was confirmed, and after
+it could not stand for the keeper or give its record to it. So it also covers a member that
+cannot stand in because another member holds the keeper's path, or because the keeper is
+trashed or deleted and has no file here (Known limit 13). The copy is placed as E34c's copy
+of an attachment member: beside the keeper, whatever the keeper's state.
+
+What does not change: a member whose file can stand for the keeper still does, a suspended
+one included; its record then becomes the keeper's, and the bytes stay in that file (E5a).
+Random runs make no file that is not UTF-8, so they do not reach this path. Two tests do:
+`a_suspended_members_bytes_are_kept_when_its_keeper_has_a_file_here` (the row's case) and
+`a_suspended_members_bytes_are_kept_when_its_keeper_is_trashed` (Known limit 13's case).
+
+Considered and not used: **the copy beside the member's own entry.** The member shows
+nowhere, and its `name` may be a rename the group dropped (Known limit 10). The keeper's
+path is where the user sees the note.
 
 ## Changes made by P1-02p
 
