@@ -627,7 +627,7 @@ fn e33_a_note_deleted_on_one_side() {
             for d in [&a, &b] {
                 assert!(paths(d).is_empty());
                 assert!(matches!(
-                    d.snapshot().0.files[&fa].state,
+                    d.snapshot().0.files[&fa].state(),
                     FileState::Trashed(_)
                 ));
             }

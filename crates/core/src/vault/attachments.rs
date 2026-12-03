@@ -14,7 +14,7 @@ use super::persist::{Row, Source};
 use crate::api::{ErrorCode, FileId, VaultPath};
 use crate::error::{Error, Result, Target};
 use crate::model::date::conflict_suffix;
-use crate::model::vaultdoc::{Blob, FileRec, FileState, Parent, Reg};
+use crate::model::vaultdoc::{Blob, FileRec, Parent, Reg};
 use crate::model::view::{conflict_name, free_name, name_key, path_in};
 
 /// Whether the bytes `record` holds lost to the register `blob`.
@@ -85,7 +85,7 @@ fn copy_rows(m: &mut Model, id: FileId, beside: FileId) -> Result<Option<(VaultP
         kind: rec.kind,
         name: Reg::user(name, rev, 0),
         parent: Reg::user(parent, rev, 0),
-        state: FileState::Live,
+        deletes: std::collections::BTreeMap::new(),
         genesis: None,
         blob: Some(Blob {
             hash: record.hash,

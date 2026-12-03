@@ -21,7 +21,7 @@ use crate::model::client::{self, text_of};
 use crate::model::envelope::Envelope;
 use crate::model::envelope::{self, Decoded};
 use crate::model::text::grapheme_distance;
-use crate::model::vaultdoc::FileState;
+use crate::model::vaultdoc::Delete;
 use crate::model::{FolderId, Hash};
 use crate::storage::{EntryKind, FileStat, StorageErrorKind};
 
@@ -245,14 +245,17 @@ async fn bytes_write(
         return Ok(());
     }
     let mut rows = vec![Row::OpEnd(seq)];
-    let unbacked = m.vault.snapshot.files.get(&id).is_some_and(|rec| {
-        matches!(rec.state, FileState::Live)
-            && rec.blob.as_ref().is_some_and(|b| b.hash == new_hash)
+    let unbacked = m.vault.snapshot.files.get(&id).and_then(|rec| {
+        let live = !rec.has_deletes() || m.vault.view.revived.contains(&id);
+        rec.blob.clone().filter(|b| live && b.hash == new_hash)
     });
-    if created && unbacked && !m.files.contains_key(&id) {
-        let gone = new_hash.0.to_vec();
+    if created
+        && let Some(blob) = unbacked
+        && !m.files.contains_key(&id)
+    {
+        let del = Delete::of_bytes(true, Some(&blob), new_hash);
         let commit = m.change_vault(Source::Recovery, |vd, txn| {
-            vd.set_file_state(txn, id, &FileState::Deleted(gone));
+            vd.delete_file(txn, id, &del);
         });
         rows.extend(commit.map(Row::Commit));
     }

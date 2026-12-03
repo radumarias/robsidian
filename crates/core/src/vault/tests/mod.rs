@@ -8,6 +8,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "tests")]
 
 mod attachments;
+mod deletes;
 mod extra;
 mod index;
 mod join;

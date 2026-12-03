@@ -22,10 +22,13 @@ const FOLDERS: &str = "folders";
 const META: &str = "meta";
 /// The vault document format this core writes. A higher one opens the vault read-only;
 /// a lower one is raised with the first local transaction. Format 2 (P1-02e) keeps file
-/// merges as marks, not in `state`.
-pub(crate) const FORMAT: i64 = 2;
+/// merges as marks, not in `state`; format 3 (P1-02l) keeps every delete under a key of
+/// its own, `del:<client>`.
+pub(crate) const FORMAT: i64 = 3;
 /// The prefix of a mark's key: `merged:<keeper FileId>`.
 const MARK: &str = "merged:";
+/// The prefix of a delete's key: `del:<client id of the writer's vault document>`.
+const DEL: &str = "del:";
 /// At most this many hashes in a `blob` register's `seen` list.
 pub(crate) const SEEN_MAX: usize = 8;
 
@@ -140,14 +143,108 @@ pub(crate) enum Parent {
     Folder(FolderId),
 }
 
-/// A file entry's `state`. `gone` is the note document's state vector (`encode_v1`) or,
-/// for an attachment or a note held as bytes, its hash. A merge is not a state: it is a
-/// [`Mark`].
+/// A file entry's state as one value, read from its deletes by [`FileRec::state`]: `Live`
+/// when it has none, else `Deleted` with the `gone` of its first delete for good, else
+/// `Trashed` with the `gone` of its first trash. It says nothing of whether a delete still
+/// applies: the view decides that (`View.revived`, `View.dead`). A merge is not a state: it
+/// is a [`Mark`].
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) enum FileState {
     Live,
     Trashed(Vec<u8>),
     Deleted(Vec<u8>),
+}
+
+/// Where a delete is kept: the format-2 `state` register, or a `del:<client>` key.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub(crate) enum DelKey {
+    State,
+    Client(u64),
+}
+
+/// One delete (P1-02l): its mode and `gone`, the note document's state vector (`encode_v1`)
+/// or, for an entry held as bytes, its `blob` hash; with `seen`, the `blob`'s `seen` with
+/// it, so that the two name one version. A format-2 delete has no `seen` and names its
+/// version by the hash alone.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct Delete {
+    pub(crate) permanent: bool,
+    pub(crate) gone: Vec<u8>,
+    pub(crate) seen: Option<Vec<Hash>>,
+}
+
+impl Delete {
+    /// A delete of a note, or of an entry with no `blob`: `gone` alone.
+    pub(crate) fn new(permanent: bool, gone: Vec<u8>) -> Self {
+        Self {
+            permanent,
+            gone,
+            seen: None,
+        }
+    }
+
+    /// A delete of an entry held as bytes: the version its `blob` register holds, hash and
+    /// `seen` from that one register; with no `blob`, `hash` (its disk record's) alone.
+    pub(crate) fn of_bytes(permanent: bool, blob: Option<&Blob>, hash: Hash) -> Self {
+        match blob {
+            Some(b) => Self {
+                permanent,
+                gone: b.hash.0.to_vec(),
+                seen: Some(b.seen.clone()),
+            },
+            None => Self::new(permanent, hash.0.to_vec()),
+        }
+    }
+
+    /// A delete in `state`'s old form: its mode and `gone`, with no `seen`.
+    pub(crate) fn of_state(state: &FileState) -> Option<Self> {
+        match state {
+            FileState::Live => None,
+            FileState::Trashed(gone) => Some(Self {
+                permanent: false,
+                gone: gone.clone(),
+                seen: None,
+            }),
+            FileState::Deleted(gone) => Some(Self {
+                permanent: true,
+                gone: gone.clone(),
+                seen: None,
+            }),
+        }
+    }
+
+    /// Whether `blob` is the version this delete names: the same hash, and the same `seen`
+    /// when the delete has one.
+    pub(crate) fn names(&self, blob: &Blob) -> bool {
+        Hash::from_slice(&self.gone) == Some(blob.hash)
+            && self.seen.as_ref().is_none_or(|s| *s == blob.seen)
+    }
+
+    /// Whether `blob` is a version that descends from the one this delete names, so that
+    /// the delete can never apply again (the note's "settled"). With `seen`, the `blob`'s
+    /// `seen` must prove it: from some place where it holds `gone`, it is the delete's
+    /// chain (`gone` and its `seen`, deduplicated as [`Blob::after`] does) to its end, or
+    /// as far as a `seen` cut at [`SEEN_MAX`] goes. A `seen` that ends early proves
+    /// nothing. Without `seen` (format 2), `gone` in the `blob`'s `seen` is enough, as
+    /// P1-02h read it.
+    pub(crate) fn settled_by(&self, blob: &Blob) -> bool {
+        let Some(gone) = Hash::from_slice(&self.gone) else {
+            return false;
+        };
+        let Some(seen) = &self.seen else {
+            return blob.seen.contains(&gone);
+        };
+        let mut chain = vec![gone];
+        chain.extend(seen.iter().copied());
+        chain.dedup();
+        let cut = blob.seen.len() >= SEEN_MAX;
+        (0..blob.seen.len()).any(|i| {
+            let tail = &blob.seen[i..];
+            tail.len() <= chain.len()
+                && *tail == chain[..tail.len()]
+                && (tail.len() == chain.len() || cut)
+        })
+    }
 }
 
 /// A twin merge's mark, `merged:<keeper> [born, keeper born]`: the `rev` each of the two
@@ -219,7 +316,8 @@ pub(crate) struct FileRec {
     pub(crate) kind: FileKind,
     pub(crate) name: Reg<String>,
     pub(crate) parent: Reg<Parent>,
-    pub(crate) state: FileState,
+    /// Every delete not taken away yet (P1-02l). Empty for a live entry.
+    pub(crate) deletes: BTreeMap<DelKey, Delete>,
     pub(crate) genesis: Option<u64>,
     pub(crate) blob: Option<Blob>,
     /// The marks this entry carries, by the keeper each names.
@@ -230,6 +328,77 @@ impl FileRec {
     /// The entry's `rev`: the larger of its `name` and `parent` revs.
     pub(crate) fn rev(&self) -> u64 {
         self.name.rev.max(self.parent.rev)
+    }
+
+    /// Its deletes as one value ([`FileState`]): whether it has any, and of which mode.
+    /// Whether one of them still applies is the view's. For tests.
+    #[cfg(test)]
+    pub(crate) fn state(&self) -> FileState {
+        let first = |permanent: bool| {
+            self.deletes
+                .values()
+                .find(|d| d.permanent == permanent)
+                .map(|d| d.gone.clone())
+        };
+        if let Some(gone) = first(true) {
+            FileState::Deleted(gone)
+        } else if let Some(gone) = first(false) {
+            FileState::Trashed(gone)
+        } else {
+            FileState::Live
+        }
+    }
+
+    /// Whether it has a delete not taken away yet.
+    pub(crate) fn has_deletes(&self) -> bool {
+        !self.deletes.is_empty()
+    }
+
+    /// Replaces its deletes with the one `state` names, under a key of client 0: for
+    /// entries that tests make.
+    #[cfg(test)]
+    pub(crate) fn set_state(&mut self, state: FileState) {
+        self.deletes.clear();
+        let d = match state {
+            FileState::Live => return,
+            FileState::Trashed(gone) => Delete::new(false, gone),
+            FileState::Deleted(gone) => Delete::new(true, gone),
+        };
+        self.deletes.insert(DelKey::Client(0), d);
+    }
+
+    /// The deletes a new delete `new` covers, and so takes away (the note's P1-02l, change
+    /// 4): for an entry held as bytes, those that name the version it names or one that
+    /// version settles; for a note, those whose `gone` its own contains; else those with its
+    /// `gone`.
+    pub(crate) fn covered_by(&self, new: &Delete) -> Vec<DelKey> {
+        let new_sv = super::client::sv_of(&new.gone);
+        self.deletes
+            .iter()
+            .filter(|(_, d)| {
+                if d.gone == new.gone && d.seen == new.seen {
+                    return true;
+                }
+                if let Some(blob) = &self.blob {
+                    return d.names(blob) || d.settled_by(blob);
+                }
+                match (&new_sv, super::client::sv_of(&d.gone)) {
+                    (Some(new), Some(old)) => super::client::covers_except(new, &old, &[]),
+                    _ => false,
+                }
+            })
+            .map(|(k, _)| *k)
+            .collect()
+    }
+
+    /// The deletes the version `blob` settles: what a change of bytes to it takes away
+    /// (change 5).
+    pub(crate) fn settled_by(&self, blob: &Blob) -> Vec<DelKey> {
+        self.deletes
+            .iter()
+            .filter(|(_, d)| d.settled_by(blob))
+            .map(|(k, _)| *k)
+            .collect()
     }
 }
 
@@ -290,8 +459,10 @@ pub(crate) enum Repair {
         keeper: FileId,
         mark: Mark,
     },
-    /// An edit past `gone` brought a deleted note back.
-    Resurrect(FileId),
+    /// Deletes that can never apply again (settled), taken away: a note edited past their
+    /// `gone` here, or an entry held as bytes whose version descends from theirs. The entry
+    /// may stay hidden by another delete.
+    Undelete(FileId, Vec<DelKey>),
 }
 
 /// The three roots of a vault document.
@@ -382,13 +553,47 @@ fn decode_parent(any: &Any) -> Option<Parent> {
     }
 }
 
-fn file_state_any(state: &FileState) -> Any {
-    let items: Vec<Any> = match state {
-        FileState::Live => vec![Any::from("live")],
-        FileState::Trashed(gone) => vec![Any::from("trashed"), Any::from(gone.clone())],
-        FileState::Deleted(gone) => vec![Any::from("deleted"), Any::from(gone.clone())],
-    };
+fn live_any() -> Any {
+    Any::Array(vec![Any::from("live")].into())
+}
+
+fn delete_any(d: &Delete) -> Any {
+    let mode = if d.permanent { "deleted" } else { "trashed" };
+    let mut items = vec![Any::from(mode), Any::from(d.gone.clone())];
+    if let Some(seen) = &d.seen {
+        let seen: Vec<Any> = seen.iter().map(|h| Any::from(h.0.to_vec())).collect();
+        items.push(Any::Array(seen.into()));
+    }
     Any::Array(items.into())
+}
+
+/// A `del:` key's value. `None` where it does not decode: such a key is not a delete, so
+/// the entry errs toward showing.
+fn decode_delete(any: &Any) -> Option<Delete> {
+    let Any::Array(items) = any else { return None };
+    let permanent = match as_str(items.first()?)? {
+        "deleted" => true,
+        "trashed" => false,
+        _ => return None,
+    };
+    let seen = match items.get(2) {
+        None => None,
+        Some(Any::Array(seen)) => Some(
+            seen.iter()
+                .map(|h| as_buf(h).and_then(Hash::from_slice))
+                .collect::<Option<Vec<_>>>()?,
+        ),
+        Some(_) => return None,
+    };
+    Some(Delete {
+        permanent,
+        gone: as_buf(items.get(1)?)?.to_vec(),
+        seen,
+    })
+}
+
+fn del_key(client: u64) -> String {
+    format!("{DEL}{client}")
 }
 
 fn mark_any(mark: &Mark) -> Any {
@@ -501,9 +706,23 @@ fn decode_file<T: ReadTxn>(map: &MapRef, txn: &T) -> Option<FileRec> {
         Some(any) => Some(decode_blob(&any)?),
     };
     let (state, legacy) = decode_file_state(&get_any(map, txn, "state")?)?;
+    let mut deletes = BTreeMap::new();
+    // A format-2 delete, in `state`.
+    if let Some(d) = Delete::of_state(&state) {
+        deletes.insert(DelKey::State, d);
+    }
     // Every `merged:<FileId>` key is a mark; a key whose suffix is not a `FileId` is not.
+    // Every `del:<client>` key whose value decodes is a delete.
     let mut marks = BTreeMap::new();
     for (key, out) in map.iter(txn) {
+        if let Some(client) = key.strip_prefix(DEL).and_then(|k| k.parse::<u64>().ok()) {
+            if let Out::Any(any) = &out
+                && let Some(d) = decode_delete(any)
+            {
+                deletes.insert(DelKey::Client(client), d);
+            }
+            continue;
+        }
         let Some(keeper) = key.strip_prefix(MARK).and_then(|k| FileId::parse(k).ok()) else {
             continue;
         };
@@ -522,7 +741,7 @@ fn decode_file<T: ReadTxn>(map: &MapRef, txn: &T) -> Option<FileRec> {
             as_str(a).map(str::to_owned)
         })?,
         parent: decode_reg(&get_any(map, txn, "parent")?, decode_parent)?,
-        state,
+        deletes,
         genesis,
         blob,
         marks,
@@ -598,9 +817,24 @@ impl VaultDoc {
             ("kind", Any::from(kind_str(rec.kind))),
             ("name", name_any(&rec.name)),
             ("parent", parent_any(&rec.parent)),
-            ("state", file_state_any(&rec.state)),
+            ("state", live_any()),
             ("genesis", rec.genesis.map_or(Any::Null, num)),
         ];
+        // Only entries that tests make are inserted with deletes: every flow inserts a
+        // live entry.
+        debug_assert!(
+            cfg!(test) || rec.deletes.is_empty(),
+            "an entry is inserted live"
+        );
+        let deletes: Vec<(String, Any)> = rec
+            .deletes
+            .iter()
+            .filter_map(|(k, d)| match k {
+                DelKey::Client(c) => Some((del_key(*c), delete_any(d))),
+                DelKey::State => None,
+            })
+            .collect();
+        fields.extend(deletes.iter().map(|(k, v)| (k.as_str(), v.clone())));
         if let Some(blob) = &rec.blob {
             fields.push(("blob", blob_any(blob)));
         }
@@ -675,13 +909,61 @@ impl VaultDoc {
         Self::set(self.file_map(txn, id), txn, "parent", parent_any(reg));
     }
 
-    pub(crate) fn set_file_state(
+    /// Writes a delete of `id` under this document's client id, and takes away the deletes
+    /// it covers ([`FileRec::covered_by`]), read from this transaction. The key is always
+    /// inserted, never `try_update`d: an equal value would write no new item, and a removal
+    /// of the old item made at once would then take this delete away too.
+    pub(crate) fn delete_file(&self, txn: &mut TransactionMut<'_>, id: FileId, del: &Delete) {
+        let Some(map) = self.file_map(txn, id) else {
+            return;
+        };
+        if let Some(rec) = decode_file(&map, txn) {
+            let covered = rec.covered_by(del);
+            self.undelete(txn, id, &covered);
+        }
+        let client = txn.doc().client_id();
+        map.insert(txn, del_key(client.get()), delete_any(del));
+    }
+
+    /// Takes away the deletes `keys` names: a `del:` key is removed, which removes only the
+    /// item this replica holds for it; a format-2 delete writes `state ["live"]`. Returns
+    /// whether anything was written.
+    pub(crate) fn undelete(
         &self,
         txn: &mut TransactionMut<'_>,
         id: FileId,
-        state: &FileState,
-    ) {
-        Self::set(self.file_map(txn, id), txn, "state", file_state_any(state));
+        keys: &[DelKey],
+    ) -> bool {
+        let Some(map) = self.file_map(txn, id) else {
+            return false;
+        };
+        let mut wrote = false;
+        for key in keys {
+            wrote |= match key {
+                DelKey::State => map.try_update(txn, Arc::<str>::from("state"), live_any()),
+                DelKey::Client(c) => map.remove(txn, &del_key(*c)).is_some(),
+            };
+        }
+        wrote
+    }
+
+    /// Takes away every delete of `id` this replica holds: a restore.
+    pub(crate) fn restore_file(&self, txn: &mut TransactionMut<'_>, id: FileId) -> bool {
+        let keys: Vec<DelKey> = self
+            .file_map(txn, id)
+            .and_then(|map| decode_file(&map, txn))
+            .map_or_else(Vec::new, |rec| rec.deletes.keys().copied().collect());
+        self.undelete(txn, id, &keys)
+    }
+
+    /// Takes away the deletes of `id` that the version `blob` settles: what a change of
+    /// bytes writes with its `blob`.
+    pub(crate) fn settle(&self, txn: &mut TransactionMut<'_>, id: FileId, blob: &Blob) -> bool {
+        let keys = self
+            .file_map(txn, id)
+            .and_then(|map| decode_file(&map, txn))
+            .map_or_else(Vec::new, |rec| rec.settled_by(blob));
+        self.undelete(txn, id, &keys)
     }
 
     pub(crate) fn set_blob(&self, txn: &mut TransactionMut<'_>, id: FileId, blob: &Blob) {
@@ -774,12 +1056,7 @@ impl VaultDoc {
                 map.insert(txn, key, mark_any(mark));
                 true
             }
-            Repair::Resurrect(id) => Self::try_set(
-                self.file_map(txn, *id),
-                txn,
-                "state",
-                file_state_any(&FileState::Live),
-            ),
+            Repair::Undelete(id, keys) => self.undelete(txn, *id, keys),
         }
     }
 }
@@ -796,7 +1073,7 @@ mod tests {
             kind: FileKind::Note,
             name: Reg::user(name.to_owned(), rev, 0),
             parent: Reg::user(Parent::Root, rev, 0),
-            state: FileState::Live,
+            deletes: BTreeMap::new(),
             genesis: Some(1_921_648_015_257_371),
             blob: None,
             marks: BTreeMap::new(),
@@ -873,9 +1150,10 @@ mod tests {
         let ovd = VaultDoc::new(&other);
         {
             let mut txn = other.transact_mut();
-            ovd.set_file_state(&mut txn, x, &FileState::Trashed(vec![1]));
+            let trash = Delete::of_state(&FileState::Trashed(vec![1])).unwrap();
+            ovd.delete_file(&mut txn, x, &trash);
         }
-        ovd.set_file_state(&mut other.transact_mut(), x, &FileState::Live);
+        assert!(ovd.restore_file(&mut other.transact_mut(), x));
         assert!(vd.repair(&mut doc.transact_mut(), &merge));
         let other_mark = Repair::NoteMerge {
             loser: x,
@@ -890,7 +1168,7 @@ mod tests {
         apply(&other, &full_state(&doc), "sync").unwrap();
         for d in [&doc, &other] {
             let rec = &VaultDoc::new(d).snapshot(&d.transact()).files[&x];
-            assert_eq!(rec.state, FileState::Live);
+            assert_eq!(rec.state(), FileState::Live);
             assert_eq!(rec.marks, BTreeMap::from([(y, Mark::new(1, 1))]));
         }
     }
@@ -927,7 +1205,7 @@ mod tests {
             let snap = vd.snapshot(&doc.transact());
             assert_eq!(snap.format, Some(1));
             assert_eq!(snap.bad, Vec::<String>::new());
-            assert_eq!(snap.files[&x].state, FileState::Live);
+            assert_eq!(snap.files[&x].state(), FileState::Live);
             assert_eq!(snap.files[&x].marks, BTreeMap::from([(y, Mark::LEGACY)]));
             assert_eq!(snap.files[&y].marks, BTreeMap::from([(x, Mark::UNKNOWN)]));
             assert_eq!(
@@ -940,5 +1218,147 @@ mod tests {
             assert_eq!(snap.format, Some(FORMAT));
             assert_eq!(snap.files[&x].marks, BTreeMap::from([(y, Mark::LEGACY)]));
         }
+    }
+
+    /// P1-02l: a removal takes away only the item it saw. B removes A's first delete (it
+    /// settled) while A, which has not seen that, deletes again under the same key: A's new
+    /// delete stands on both, whichever order the updates arrive in. N3: the key is always
+    /// inserted, so an equal value is a new item too.
+    #[test]
+    fn a_removal_keeps_a_new_delete_of_the_same_client() {
+        for equal in [false, true] {
+            for b_first in [false, true] {
+                let env = ManualEnv::new(11);
+                let a = load(&env, "v", []).unwrap();
+                let avd = VaultDoc::new(&a);
+                let x = FileId::generate(&env);
+                {
+                    let mut txn = a.transact_mut();
+                    avd.ensure_format(&mut txn);
+                    avd.insert_file(&mut txn, x, &note("x.md", 1));
+                }
+                avd.delete_file(&mut a.transact_mut(), x, &Delete::new(true, vec![1]));
+                let b = load(&env, "v", [full_state(&a).as_slice()]).unwrap();
+                let bvd = VaultDoc::new(&b);
+                let keys: Vec<DelKey> = bvd.snapshot(&b.transact()).files[&x]
+                    .deletes
+                    .keys()
+                    .copied()
+                    .collect();
+                assert_eq!(keys.len(), 1);
+                assert!(bvd.undelete(&mut b.transact_mut(), x, &keys));
+                assert!(
+                    !bvd.undelete(&mut b.transact_mut(), x, &keys),
+                    "N4: nothing left"
+                );
+                let second = Delete::new(true, if equal { vec![1] } else { vec![2] });
+                avd.delete_file(&mut a.transact_mut(), x, &second);
+                if b_first {
+                    apply(&a, &full_state(&b), "sync").unwrap();
+                    apply(&b, &full_state(&a), "sync").unwrap();
+                } else {
+                    apply(&b, &full_state(&a), "sync").unwrap();
+                    apply(&a, &full_state(&b), "sync").unwrap();
+                }
+                for (d, vd) in [(&a, &avd), (&b, &bvd)] {
+                    let rec = &vd.snapshot(&d.transact()).files[&x];
+                    assert_eq!(
+                        rec.deletes.values().collect::<Vec<_>>(),
+                        vec![&second],
+                        "equal {equal}, b first {b_first}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// A `del:` key whose value does not decode, or whose suffix is not a number, is not a
+    /// delete: the entry errs toward showing. `insert_file` writes an entry's deletes (for
+    /// tests), and they read back.
+    #[test]
+    fn deletes_round_trip_and_a_bad_one_is_none() {
+        let env = ManualEnv::new(12);
+        let doc = load(&env, "v", []).unwrap();
+        let vd = VaultDoc::new(&doc);
+        let x = FileId::generate(&env);
+        let mut rec = note("x.png", 1);
+        rec.blob = Some(Blob::after(None, Hash::of(b"x"), 1));
+        rec.deletes.insert(
+            DelKey::Client(5),
+            Delete::of_bytes(false, rec.blob.as_ref(), Hash::of(b"x")),
+        );
+        rec.deletes
+            .insert(DelKey::Client(6), Delete::new(true, vec![3]));
+        {
+            let mut txn = doc.transact_mut();
+            vd.insert_file(&mut txn, x, &rec);
+        }
+        assert_eq!(vd.snapshot(&doc.transact()).files[&x], rec);
+        {
+            let mut txn = doc.transact_mut();
+            let map = vd.file_map(&txn, x).unwrap();
+            map.insert(&mut txn, "del:7", Any::from("nonsense"));
+            map.insert(&mut txn, "del:x", delete_any(&Delete::new(true, vec![1])));
+            map.insert(
+                &mut txn,
+                "del:8",
+                Any::Array(vec![Any::from("deleted"), Any::from(vec![1u8]), Any::from(1)].into()),
+            );
+        }
+        assert_eq!(vd.snapshot(&doc.transact()).files[&x].deletes, rec.deletes);
+    }
+
+    /// A format-2 delete (`state ["deleted", gone]`, a hash) is read as the delete under
+    /// `state`, named by its hash alone. A change it did not see settles it: taking it away
+    /// writes `state ["live"]`, and the first local transaction raises the format to 3.
+    #[test]
+    fn a_format_2_delete_is_read_and_taken_away() {
+        let env = ManualEnv::new(13);
+        let doc = load(&env, "v", []).unwrap();
+        let vd = VaultDoc::new(&doc);
+        let x = FileId::generate(&env);
+        let (h0, h1) = (Hash::of(b"h0"), Hash::of(b"h1"));
+        let mut rec = note("x.png", 1);
+        rec.kind = FileKind::Attachment;
+        rec.blob = Some(Blob::after(Some(&Blob::after(None, h0, 1)), h1, 1));
+        {
+            let mut txn = doc.transact_mut();
+            vd.meta
+                .insert(&mut txn, "format", Any::Number(Number::Int(2)));
+            vd.insert_file(&mut txn, x, &rec);
+            let map = vd.file_map(&txn, x).unwrap();
+            map.insert(
+                &mut txn,
+                "state",
+                Any::Array(vec![Any::from("deleted"), Any::from(h0.0.to_vec())].into()),
+            );
+        }
+        let snap = vd.snapshot(&doc.transact());
+        assert_eq!(snap.format, Some(2));
+        let d = &snap.files[&x].deletes;
+        assert_eq!(
+            d,
+            &BTreeMap::from([(DelKey::State, Delete::new(true, h0.0.to_vec()))])
+        );
+        assert!(d[&DelKey::State].settled_by(rec.blob.as_ref().unwrap()));
+        let facts = crate::model::view::LocalFacts {
+            case: crate::model::view::CaseMode::Exact,
+            past_gone: std::collections::BTreeSet::new(),
+        };
+        let (view, repairs) = crate::model::view::compute(&snap, &facts);
+        assert!(view.revived.contains(&x));
+        assert_eq!(repairs, vec![Repair::Undelete(x, vec![DelKey::State])]);
+        {
+            let mut txn = doc.transact_mut();
+            vd.ensure_format(&mut txn);
+            assert!(vd.repair(&mut txn, &repairs[0]));
+        }
+        let snap = vd.snapshot(&doc.transact());
+        assert_eq!(snap.format, Some(FORMAT));
+        assert_eq!(snap.files[&x].state(), FileState::Live);
+        assert!(
+            !vd.repair(&mut doc.transact_mut(), &repairs[0]),
+            "written once"
+        );
     }
 }

@@ -69,7 +69,7 @@ use super::*;
 use crate::api::{DeleteMode, ErrorKind, Event, FileId, FileKind};
 use crate::model::Hash;
 use crate::model::envelope::{self, Decoded};
-use crate::model::vaultdoc::FileState;
+use crate::model::vaultdoc::{DelKey, Delete, FileState};
 use crate::vault::Subscription;
 use crate::vault::replica::{ReplicaState, SyncItem};
 
@@ -537,10 +537,14 @@ struct World {
     /// Polls of the devices' states so far.
     polls: u64,
     /// Each device's last `state` of each entry.
-    states_seen: BTreeMap<(usize, FileId), FileState>,
+    states_seen: BTreeMap<(usize, FileId, DelKey), Delete>,
     /// The last poll at which each device saw an entry enter a trashed (`false`) or deleted
     /// (`true`) state naming a hash: `(device, entry, hash, deleted)`.
     gone_seen: BTreeMap<(usize, FileId, Hash, bool), u64>,
+    /// Entries restored while the restoring device held a delete for good of them, with the
+    /// hash that delete named: a restore brings back bytes that may be in no file (P4-09
+    /// fetches them).
+    restored_deleted: BTreeSet<(FileId, Hash)>,
     /// The last poll at which each device's `blob` register of an entry named a hash in its
     /// `seen` under another hash: `(device, entry, hash)`.
     replaced_seen: BTreeMap<(usize, FileId, Hash), u64>,
@@ -606,6 +610,7 @@ impl World {
             polls: 0,
             states_seen: BTreeMap::new(),
             gone_seen: BTreeMap::new(),
+            restored_deleted: BTreeSet::new(),
             replaced_seen: BTreeMap::new(),
             removed_outside: BTreeSet::new(),
             trace: Vec::new(),
@@ -660,22 +665,23 @@ impl World {
                         self.replaced_seen.insert((d, *id, *h), self.polls);
                     }
                 }
-                let new = self.states_seen.get(&(d, *id)) != Some(&rec.state);
-                if new {
-                    self.states_seen.insert((d, *id), rec.state.clone());
-                }
-                let (gone, deleted) = match &rec.state {
-                    FileState::Deleted(g) => (g, true),
-                    FileState::Trashed(g) => (g, false),
-                    FileState::Live => continue,
-                };
-                if let Ok(h) = <[u8; 32]>::try_from(gone.as_slice()) {
-                    if !deleted {
-                        self.trashed_gones.insert((*id, Hash(h)));
-                    }
+                // Every delete the device holds, each on its own (P1-02l). A key taken away
+                // and written again is a new delete.
+                self.states_seen
+                    .retain(|(sd, sid, k), _| *sd != d || sid != id || rec.deletes.contains_key(k));
+                for (key, del) in &rec.deletes {
+                    let new = self.states_seen.get(&(d, *id, *key)) != Some(del);
                     if new {
-                        self.gone_seen
-                            .insert((d, *id, Hash(h), deleted), self.polls);
+                        self.states_seen.insert((d, *id, *key), del.clone());
+                    }
+                    if let Ok(h) = <[u8; 32]>::try_from(del.gone.as_slice()) {
+                        if !del.permanent {
+                            self.trashed_gones.insert((*id, Hash(h)));
+                        }
+                        if new {
+                            self.gone_seen
+                                .insert((d, *id, Hash(h), del.permanent), self.polls);
+                        }
                     }
                 }
             }
@@ -1270,7 +1276,7 @@ impl World {
                     .files
                     .iter()
                     .filter(|(_, f)| {
-                        matches!(f.state, FileState::Trashed(_) | FileState::Deleted(_))
+                        matches!(f.state(), FileState::Trashed(_) | FileState::Deleted(_))
                     })
                     .map(|(id, _)| *id)
                     .collect();
@@ -1278,11 +1284,20 @@ impl World {
                     return Ok(());
                 };
                 let name = snapshot.files[&id].name.value.clone();
+                let deleted: Vec<Hash> = snapshot.files[&id]
+                    .deletes
+                    .values()
+                    .filter(|del| del.permanent)
+                    .filter_map(|del| Hash::from_slice(&del.gone))
+                    .collect();
                 self.log(format!("#{i} d{d} restore {name} ({id}){tag}"));
                 self.arm(d, crash);
                 let res = self.devs[d].run(self.devs[d].vault.restore(id));
                 if let Some(entry) = self.outcome(d, "restore", res)? {
                     self.ids.insert(entry.id);
+                    for h in deleted {
+                        self.restored_deleted.insert((entry.id, h));
+                    }
                 }
             }
             Kind::MkFolder => {
@@ -2638,10 +2653,10 @@ impl World {
             return Err(format!("doubled: attachment bytes {h:?} in {paths:?}"));
         }
         // Every attachment shown has its bytes in a visible file of some device, unless they
-        // went for good: a permanent delete of the entry named them (a restore of a deleted
-        // entry, or Known limit 21: the `state` register kept another delete's `gone`), or
-        // the user removed or overwrote them outside the app; or a twin's are in a trash
-        // (Known limit 20). This does not read the version excuses above.
+        // went for good: the entry was restored while a delete for good of it named them (a
+        // restore brings back bytes P4-09 fetches), or the user removed or overwrote them
+        // outside the app; or a twin's are in a trash (Known limit 20). This does not read
+        // the version excuses above. Known limit 21's excuse is gone (P1-02l).
         let shown: BTreeSet<Hash> = (0..n)
             .flat_map(|d| self.stored_files(d).into_values())
             .map(|b| Hash::of(&b))
@@ -2651,12 +2666,13 @@ impl World {
             if snapshot.files[id].kind != FileKind::Attachment || shown.contains(&b.hash) {
                 continue;
             }
-            let deleted = self.gone_seen.keys().any(|(_, e, h, deleted)| {
-                *deleted && *h == b.hash && (*e == *id || view.resolve(*e) == *id)
-            });
-            if deleted {
+            let restored = self
+                .restored_deleted
+                .iter()
+                .any(|(e, h)| *h == b.hash && (*e == *id || view.resolve(*e) == *id));
+            if restored {
                 self.stats
-                    .bump("shown after a permanent delete named its bytes (or limit 21)");
+                    .bump("shown after a restore over a delete for good of its bytes");
                 continue;
             }
             if self.removed_outside.contains(&b.hash) {
@@ -2744,9 +2760,11 @@ fn run_strict(case: &Case, trace: bool, strict: bool) -> (Result<(), Fail>, Stat
     (result, stats, lines)
 }
 
-/// Paths of P1-02h that a run of at least [`REACHED_RUNS`] must take: the races the
-/// attachment oracle is about happened, not only passed.
-const REACHED: [&str; 6] = [
+/// Paths of P1-02h and P1-02l that a run of at least [`REACHED_RUNS`] must take: the races
+/// the attachment oracle is about happened, not only passed.
+const REACHED: [&str; 8] = [
+    "core: settled delete taken away while another hides the entry",
+    "core: delete of an entry brought back",
     "core: attachment resurrected",
     "core: attachment shown, not written back",
     "core: copy of a trashed or deleted entry",
@@ -3279,7 +3297,7 @@ fn twin_mark_overwritten_by_a_delete_still_carries_deletes() {
         crate::vault::testkit::assert_converged(&a, &b);
         crate::vault::testkit::assert_converged(&a, &c);
         let (snapshot, view) = c.snapshot();
-        if matches!(snapshot.files[&x].state, FileState::Deleted(_))
+        if matches!(snapshot.files[&x].state(), FileState::Deleted(_))
             && view.files.keys().any(|id| *id != x)
         {
             overwritten += 1;
@@ -4251,13 +4269,14 @@ fn attachment_member_changed_while_its_keeper_is_trashed() {
     );
 }
 
-/// Known limit 21, found by the 10,000 runs once a delete counted only when the writer saw
-/// it after the write (seed 0x44805950558191a7, shrunk): d1 changes `q.png` to h1; d2,
-/// which has only h0, removes its file outside; d0, which has the register's h1 and no
-/// bytes, deletes it for good. In the final sync d1 applies d0's delete first and removes
-/// h1, which that delete named; then d2's delete wins the `state` register, its `gone` is
-/// h0, and the entry comes back on every device. The oracle sees d1 hold the delete of h1
-/// between two steps of the sync.
+/// Known limit 21 until P1-02l, found by the 10,000 runs once a delete counted only when the
+/// writer saw it after the write (seed 0x44805950558191a7, shrunk): d1 changes `q.png` to
+/// h1; d2, which has only h0, removes its file outside; d0, which has the register's h1 and
+/// no bytes, deletes it for good. In the final sync d1 applies d0's delete first and
+/// removes h1, which that delete named. Before P1-02l d2's delete then won the `state`
+/// register, its `gone` h0, and the entry came back on every device with its bytes in no
+/// file. Now both deletes are kept: d2's is settled and taken away, d0's applies, and the
+/// entry stays deleted, with no excuse left for it in the oracle.
 #[test]
 fn attachment_two_deletes_one_before_the_change() {
     check_reaching(
@@ -4310,8 +4329,7 @@ fn attachment_two_deletes_one_before_the_change() {
         },
         &[
             "attachment version deleted",
-            "core: attachment resurrected",
-            "shown after a permanent delete named its bytes (or limit 21)",
+            "core: settled delete taken away while another hides the entry",
         ],
     );
 }
@@ -4394,6 +4412,8 @@ fn op(kind: Kind, dev: usize, r: [u64; 3]) -> Op {
 /// the entry back, and before the `live` write runs d0 writes h0 again (a change back).
 /// Without `live` in the same write, the blob is h0 again, equal to `gone`: the entry left
 /// the view and d0 removed the file for good, bytes written after the delete was seen.
+/// Since P1-02l the change back is a version of its own, `(h0, [h1, h0])`, which the delete
+/// (`(h0, [])`) does not name, and its write takes the delete away (it settles it).
 #[test]
 fn attachment_change_back_before_its_live_write() {
     check_reaching(
@@ -4412,7 +4432,7 @@ fn attachment_change_back_before_its_live_write() {
                 op(Kind::AttachWrite, 0, [0, 2, 0]),
             ],
         },
-        &["core: change of a brought-back entry writes live"],
+        &["core: change of bytes settles a delete"],
     );
 }
 

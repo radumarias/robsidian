@@ -12,14 +12,14 @@ use crate::model::Hash;
 use crate::model::vaultdoc::FileState;
 use crate::vault::testkit::{assert_converged, exchange, send, try_send};
 
-const H0: &[u8] = b"\x89plot 0";
-const H1: &[u8] = b"\x89plot 1";
-const H2: &[u8] = b"\x89plot 2";
+pub(super) const H0: &[u8] = b"\x89plot 0";
+pub(super) const H1: &[u8] = b"\x89plot 1";
+pub(super) const H2: &[u8] = b"\x89plot 2";
 const H3: &[u8] = b"\x89plot 3";
 
-const COPY: &str = "plot (conflict 2026-12-02).png";
+pub(super) const COPY: &str = "plot (conflict 2026-12-02).png";
 
-fn set(items: &[&str]) -> BTreeSet<String> {
+pub(super) fn set(items: &[&str]) -> BTreeSet<String> {
     items.iter().map(|s| (*s).to_owned()).collect()
 }
 
@@ -46,7 +46,7 @@ fn plot(seed: u64) -> (Device, Device, FileId) {
 }
 
 /// `n` attached devices that hold `path` with the bytes `H0` under one id.
-fn plot_on(seed: u64, n: usize, path: &str) -> (Vec<Device>, FileId) {
+pub(super) fn plot_on(seed: u64, n: usize, path: &str) -> (Vec<Device>, FileId) {
     let env = env_at(seed);
     let all: Vec<Device> = (0..n).map(|_| Device::new(&env, Backend::Memory)).collect();
     for d in &all {
@@ -64,7 +64,7 @@ fn plot_on(seed: u64, n: usize, path: &str) -> (Vec<Device>, FileId) {
 }
 
 /// `write_file` over `path` in the app.
-fn write(d: &Device, path: &str, bytes: &[u8]) {
+pub(super) fn write(d: &Device, path: &str, bytes: &[u8]) {
     d.run(
         d.vault
             .write_file(Device::path(path), bytes.to_vec(), true, None),
@@ -72,15 +72,15 @@ fn write(d: &Device, path: &str, bytes: &[u8]) {
     .unwrap();
 }
 
-fn delete(d: &Device, id: FileId, mode: DeleteMode) {
+pub(super) fn delete(d: &Device, id: FileId, mode: DeleteMode) {
     d.run(d.vault.delete(id, mode)).unwrap();
 }
 
 fn state(d: &Device, id: FileId) -> FileState {
-    d.snapshot().0.files[&id].state.clone()
+    d.snapshot().0.files[&id].state()
 }
 
-fn blob(d: &Device, id: FileId) -> (Hash, Vec<Hash>) {
+pub(super) fn blob(d: &Device, id: FileId) -> (Hash, Vec<Hash>) {
     let b = d.snapshot().0.files[&id].blob.clone().unwrap();
     (b.hash, b.seen)
 }
@@ -91,7 +91,7 @@ fn gone(bytes: &[u8]) -> Vec<u8> {
 
 /// Applies to `to` what `from` holds that `like` lacks: an update whose sender had seen
 /// `like`'s state, so that it leaves out what `like` holds.
-fn send_as_if(from: &Device, like: &Device, to: &Device) {
+pub(super) fn send_as_if(from: &Device, like: &Device, to: &Device) {
     let since = like.run(like.vault.replica_state()).unwrap();
     let items = from.run(from.vault.export_since(since)).unwrap();
     to.run(to.vault.apply_remote(items)).unwrap();

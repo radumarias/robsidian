@@ -25,7 +25,7 @@ fn e01_create_note_in_new_folder() {
         });
         assert_eq!(rec.name.value, "Idea.md");
         assert_eq!((rec.name.rev, rec.name.base), (1, 0));
-        assert_eq!(rec.state, FileState::Live);
+        assert_eq!(rec.state(), FileState::Live);
         assert_eq!(rec.genesis, genesis_id("# Idea\n"));
         assert_eq!(folder.name.value, "Inbox");
         assert_eq!((folder.name.rev, folder.parent.value), (1, Parent::Root));
@@ -227,7 +227,7 @@ fn e05_daily_note_twins_merge() {
             assert_eq!(d.text(da), MERGED);
             assert_eq!(d.file("Daily/2026-12-02.md").as_deref(), Some(MERGED));
             assert_eq!(names(d), vec!["Daily/2026-12-02.md"]);
-            assert_eq!(rec(d, db).state, FileState::Live);
+            assert_eq!(rec(d, db).state(), FileState::Live);
             assert_eq!(
                 rec(d, db).marks,
                 std::collections::BTreeMap::from([(
@@ -302,7 +302,7 @@ fn e06_delete_wins_over_rename() {
     assert_converged(&a, &b);
     let r = rec(&a, id);
     assert_eq!(r.name.value, "New.md");
-    assert!(matches!(r.state, FileState::Trashed(_)));
+    assert!(matches!(r.state(), FileState::Trashed(_)));
     assert_eq!(names(&a), vec![".trash/New.md"]);
     assert_eq!(names(&b), vec![".trash/Old.md"]);
     // A restore brings it back as New.md, its file out of the trash.
@@ -331,7 +331,7 @@ fn e07_edit_brings_a_deleted_note_back() {
         "{events:?}"
     );
     a.settle();
-    assert_eq!(rec(&a, id).state, FileState::Live);
+    assert_eq!(rec(&a, id).state(), FileState::Live);
     exchange(&a, &b);
     exchange(&a, &b);
     assert_converged(&a, &b);

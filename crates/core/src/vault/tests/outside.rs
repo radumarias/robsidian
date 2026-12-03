@@ -308,7 +308,7 @@ fn e22_non_utf8_held_as_bytes_then_replaced() {
         )
     });
     assert_eq!(
-        old_rec.state,
+        old_rec.state(),
         FileState::Trashed(Hash::of(latin1).0.to_vec())
     );
     assert_eq!(new_rec.genesis, genesis_id("café\n"));

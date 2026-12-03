@@ -95,6 +95,27 @@ pub(crate) fn text_of(doc: &Doc) -> String {
     text.get_string(&txn)
 }
 
+/// A `gone` read as a state vector, or `None` when it is not one: a whole number of
+/// `(client, clock)` pairs with every client id below 2^53. `StateVector::decode_v1`
+/// asserts the second in debug builds, and a `gone` can be a hash (an entry with no
+/// document on the deleting device).
+pub(crate) fn sv_of(bytes: &[u8]) -> Option<StateVector> {
+    use yrs::encoding::read::{Cursor, Read};
+    let mut cursor = Cursor::new(bytes);
+    let len: u64 = cursor.read_var().ok()?;
+    for _ in 0..len {
+        let client: u64 = cursor.read_var().ok()?;
+        let _clock: u64 = cursor.read_var().ok()?;
+        if client >= 1 << 53 {
+            return None;
+        }
+    }
+    if cursor.has_content() {
+        return None;
+    }
+    StateVector::decode_v1(bytes).ok()
+}
+
 /// Whether `a` holds everything `b` holds apart from the clock ranges in `except`
 /// (`(client, from, to)`, `to` exclusive): what a deleted note's `gone` must cover of its
 /// state vector, the ranges a link rewrite listed in `rw` aside (E7a).

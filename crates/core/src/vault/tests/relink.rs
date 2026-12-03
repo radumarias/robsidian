@@ -193,9 +193,9 @@ fn e7a_a_link_rewrite_and_a_delete_at_once() {
         let rec =
             d.run(async { d.vault.inner().model.lock().await.vault.snapshot.files[&x].clone() });
         assert!(
-            matches!(rec.state, FileState::Trashed(_)),
+            matches!(rec.state(), FileState::Trashed(_)),
             "{:?}",
-            rec.state
+            rec.state()
         );
         assert!(!d.view().contains_key(&x));
         assert_eq!(d.view()[&foo], "Bar.md");

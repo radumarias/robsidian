@@ -24,7 +24,7 @@ use crate::model::client::text_of;
 use crate::model::envelope::{self, Decoded, Envelope};
 use crate::model::genesis::{genesis_id, genesis_update};
 use crate::model::vaultdoc::{
-    Blob, FileRec, FileState, FolderRec, FolderState, Parent, Reg, VaultDoc,
+    Blob, Delete, FileRec, FolderRec, FolderState, Parent, Reg, VaultDoc,
 };
 use crate::model::view::name_key;
 use crate::model::{FolderId, Hash};
@@ -177,7 +177,7 @@ pub(crate) fn new_note_rows(
         kind: FileKind::Note,
         name: Reg::user(path.file_name().to_owned(), rev, 0),
         parent: Reg::user(parent, rev, 0),
-        state: FileState::Live,
+        deletes: std::collections::BTreeMap::new(),
         genesis: genesis_id(text),
         blob: None,
         marks: std::collections::BTreeMap::new(),
@@ -210,7 +210,7 @@ pub(crate) fn new_note_at(
         kind: FileKind::Note,
         name: Reg::user(old.name.value.clone(), rev, 0),
         parent: Reg::user(old.parent.value, rev, 0),
-        state: FileState::Live,
+        deletes: std::collections::BTreeMap::new(),
         genesis: genesis_id(text),
         blob: None,
         marks: std::collections::BTreeMap::new(),
@@ -564,9 +564,9 @@ async fn overwrite_entry(
     let wrote = write_bytes(cx, m, job, Vec::new(), |m, record| {
         if let Some((text, envelope)) = note_text {
             // E22 (b) by the API: the bytes-held note is trashed, a new note made.
-            let gone = rec.blob.as_ref().map_or(hash, |b| b.hash).0.to_vec();
+            let del = Delete::of_bytes(false, rec.blob.as_ref(), hash);
             let (new_id, mut rows) = new_note_at(m, &rec, &text, Source::Local, |vd, txn| {
-                vd.set_file_state(txn, id, &FileState::Trashed(gone));
+                vd.delete_file(txn, id, &del);
             });
             rows.push(Row::DeleteFile(id));
             rows.push(Row::PutFile(
@@ -582,13 +582,11 @@ async fn overwrite_entry(
         let blob = Blob::after(rec.blob.as_ref(), hash, size);
         let commit = m.change_vault(Source::Local, |vd, txn| {
             vd.set_blob(txn, id, &blob);
-            // An entry the view brought back and nobody wrote back yet: a change of its
-            // bytes is past its delete whatever bytes it writes (the note's Attachments,
-            // rule 6).
-            if rec.state != FileState::Live {
+            // An entry the view brought back and nobody took its deletes away yet: the
+            // change takes away those its new version settles (P1-02l, change 5).
+            if vd.settle(txn, id, &blob) {
                 #[cfg(test)]
-                super::testkit::probe("change of a brought-back entry writes live");
-                vd.set_file_state(txn, id, &FileState::Live);
+                super::testkit::probe("change of bytes settles a delete");
             }
         });
         let mut rows: Vec<Row> = commit.into_iter().map(Row::Commit).collect();
@@ -634,7 +632,7 @@ async fn new_bytes_entry(
         },
         name: Reg::user(path.file_name().to_owned(), rev, 0),
         parent: Reg::user(parent, rev, 0),
-        state: FileState::Live,
+        deletes: std::collections::BTreeMap::new(),
         genesis: None,
         blob: Some(Blob::after(
             None,
@@ -677,7 +675,7 @@ async fn new_bytes_entry(
     // Not there when the opening commit itself failed (the vault document was reloaded).
     if m.vault.snapshot.files.contains_key(&id) {
         let undo = m.change_vault(Source::Local, |vd, txn| {
-            vd.set_file_state(txn, id, &FileState::Deleted(hash.0.to_vec()));
+            vd.delete_file(txn, id, &Delete::of_bytes(true, rec.blob.as_ref(), hash));
             for (f, _, _) in &new {
                 vd.set_folder_state(txn, *f, FolderState::Deleted);
             }
@@ -758,15 +756,16 @@ pub(crate) async fn rename(
 
 /// `gone` for a delete: the note document's state vector, or the hash of an attachment
 /// or a note held as bytes. A note whose document has not arrived cannot be deleted yet.
-async fn gone_of(m: &mut Model, id: FileId, rec: &FileRec) -> Result<Vec<u8>> {
+async fn gone_of(m: &mut Model, id: FileId, rec: &FileRec, mode: DeleteMode) -> Result<Delete> {
+    let permanent = mode == DeleteMode::Permanent;
     if rec.kind == FileKind::Note && m.stored.contains(&id) {
-        return Ok(m.note_sv(id).await?.encode_v1());
+        return Ok(Delete::new(permanent, m.note_sv(id).await?.encode_v1()));
     }
     if let Some(blob) = &rec.blob {
-        return Ok(blob.hash.0.to_vec());
+        return Ok(Delete::of_bytes(permanent, Some(blob), blob.hash));
     }
     if let Some(record) = m.files.get(&id) {
-        return Ok(record.hash.0.to_vec());
+        return Ok(Delete::new(permanent, record.hash.0.to_vec()));
     }
     // Retryable: the document arrives with sync (P4-12 gives it its own code).
     Err(Error::Busy)
@@ -807,12 +806,12 @@ pub(crate) async fn delete(
     if mode == DeleteMode::Trash && m.dirty.contains(&id) {
         flush::flush_note(cx, m, id).await?;
     }
-    let gone = gone_of(m, id, &rec).await?;
-    let state = match mode {
-        DeleteMode::Permanent => FileState::Deleted(gone),
-        _ => FileState::Trashed(gone),
-    };
-    let commit = m.change_vault(Source::Local, |vd, txn| vd.set_file_state(txn, id, &state));
+    let del = gone_of(m, id, &rec, mode).await?;
+    #[cfg(test)]
+    if rec.has_deletes() {
+        super::testkit::probe("delete of an entry brought back");
+    }
+    let commit = m.change_vault(Source::Local, |vd, txn| vd.delete_file(txn, id, &del));
     m.commit(commit.into_iter().map(Row::Commit).collect())
         .await?;
     if mode == DeleteMode::Permanent {
@@ -835,7 +834,8 @@ pub(crate) async fn restore(cx: &Arc<VaultInner>, m: &mut Model, id: FileId) -> 
         .get(&id)
         .cloned()
         .ok_or_else(|| not_found(id))?;
-    if !matches!(rec.state, FileState::Trashed(_) | FileState::Deleted(_)) {
+    // Only an entry a delete still hides: one the view brought back is live already.
+    if !m.vault.view.dead.contains_key(&id) {
         return Err(not_found(id));
     }
     let parent = match rec.parent.value {
@@ -851,7 +851,7 @@ pub(crate) async fn restore(cx: &Arc<VaultInner>, m: &mut Model, id: FileId) -> 
     };
     check_free(m, parent.as_ref(), &rec.name.value, Except::File(id))?;
     let commit = m.change_vault(Source::Local, |vd, txn| {
-        vd.set_file_state(txn, id, &FileState::Live);
+        vd.restore_file(txn, id);
     });
     m.commit(commit.into_iter().map(Row::Commit).collect())
         .await?;
@@ -986,22 +986,15 @@ pub(crate) async fn delete_folder(
             .get(&file)
             .cloned()
             .ok_or_else(|| not_found(file))?;
-        let gone = gone_of(m, file, &rec).await?;
-        states.push((
-            file,
-            match mode {
-                DeleteMode::Permanent => FileState::Deleted(gone),
-                _ => FileState::Trashed(gone),
-            },
-        ));
+        states.push((file, gone_of(m, file, &rec, mode).await?));
     }
     let commit = m.change_vault(Source::Local, |vd, txn| {
         vd.set_folder_state(txn, id, FolderState::Deleted);
         for f in &folders {
             vd.set_folder_state(txn, *f, FolderState::Deleted);
         }
-        for (file, state) in &states {
-            vd.set_file_state(txn, *file, state);
+        for (file, del) in &states {
+            vd.delete_file(txn, *file, del);
         }
     });
     m.commit(commit.into_iter().map(Row::Commit).collect())
@@ -1047,7 +1040,7 @@ pub(crate) async fn apply_local_update(
         .snapshot
         .files
         .get(&id)
-        .is_some_and(|r| matches!(r.state, FileState::Trashed(_) | FileState::Deleted(_)));
+        .is_some_and(FileRec::has_deletes);
     if gone || m.vault.view.merged_into.contains_key(&id) {
         after::after_change(cx, m, Origin::Local).await?;
     } else if let Err(error) = super::indexing::sync(cx, m).await {

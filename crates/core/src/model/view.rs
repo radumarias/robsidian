@@ -4,8 +4,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::vaultdoc::{FileRec, FileState, FolderState, Mark, Parent, Reg, Repair, Snapshot};
-use super::{FolderId, Hash};
+use super::FolderId;
+use super::vaultdoc::{DelKey, Delete, FileRec, FolderState, Mark, Parent, Reg, Repair, Snapshot};
+use crate::api::DeleteMode;
 use crate::api::{FileId, FileKind, StorageCaps, VaultPath};
 
 /// How names clash on this device's storage.
@@ -31,8 +32,8 @@ impl CaseMode {
 #[derive(Clone, Debug)]
 pub(crate) struct LocalFacts {
     pub(crate) case: CaseMode,
-    /// Trashed or deleted notes whose stored document has edits past `gone`.
-    pub(crate) past_gone: BTreeSet<FileId>,
+    /// Deletes of notes whose stored document has edits past that delete's `gone`.
+    pub(crate) past_gone: BTreeSet<(FileId, DelKey)>,
 }
 
 /// Paths of the visible entries, and where merged entries went.
@@ -52,6 +53,9 @@ pub(crate) struct View {
     /// not: they keep their files even while they show nowhere (their folder has not
     /// arrived).
     pub(crate) revived: BTreeSet<FileId>,
+    /// Each entry that a delete still hides (not a twin group's member), with its mode:
+    /// for good when one of the deletes that apply is for good, else to the trash.
+    pub(crate) dead: BTreeMap<FileId, DeleteMode>,
 }
 
 impl View {
@@ -301,12 +305,12 @@ fn visible(s: &Snapshot) -> Visible {
             mark(&all, &mut folders);
         }
     }
-    // A member's own `state`, `name` and `parent` are not read: its group shows as its
+    // A member's own deletes, `name` and `parent` are not read: its group shows as its
     // keeper.
     let members = groups(s);
     let mut files = BTreeMap::new();
     for (id, rec) in &s.files {
-        if rec.state == FileState::Live
+        if !rec.has_deletes()
             && !members.contains_key(id)
             && let Some(up) = chain(s, rec.parent.value)
         {
@@ -476,45 +480,37 @@ pub(crate) fn apply(s: &mut Snapshot, repair: &Repair) {
                 rec.marks.entry(*keeper).or_insert(*mark);
             }
         }
-        Repair::Resurrect(id) => {
+        Repair::Undelete(id, keys) => {
             if let Some(rec) = s.files.get_mut(id) {
-                rec.state = FileState::Live;
+                for k in keys {
+                    rec.deletes.remove(k);
+                }
             }
         }
     }
 }
 
-/// Whether an entry held as bytes was changed by a write its delete did not see: its
-/// `blob` hash is not the hash its `gone` names (the note's Attachments, rule 6). A `gone`
-/// that is not a hash names none, so such an entry shows and is never written back
-/// (`final_return` needs a hash). No flow writes one: `gone_of` and `gone_here` take the
-/// `blob` register's hash first; only a corrupt or foreign replica could.
-pub(crate) fn brought_back(rec: &FileRec) -> bool {
-    let (FileState::Trashed(gone) | FileState::Deleted(gone)) = &rec.state else {
-        return false;
-    };
-    rec.blob
-        .as_ref()
-        .is_some_and(|b| Hash::from_slice(gone) != Some(b.hash))
+/// Whether delete `key` of entry `id` still deletes it (the note's "applies"): for an entry
+/// held as bytes, its `blob` is the version the delete names (a `gone` that is not a hash
+/// names none, so the entry errs toward showing; no flow writes one); for a note, this
+/// device's document has no item past its `gone` (`facts.past_gone`).
+fn applies(id: FileId, rec: &FileRec, key: DelKey, d: &Delete, facts: &LocalFacts) -> bool {
+    match &rec.blob {
+        Some(blob) => d.names(blob),
+        None => !facts.past_gone.contains(&(id, key)),
+    }
 }
 
-/// Whether a resurrection of an entry held as bytes is final, and so written back: its
-/// change descends from the version the delete named (`gone` is in the `blob`'s `seen`).
-/// No write that saw the delete can then make the entry deleted again, since a change of
-/// bytes on an entry that is not live writes `live` with it. A device that has the change
-/// and not the delete can still change the bytes back to the version the delete named;
-/// the entry then ends live or deleted as the `live` was written first or not (Known limit
-/// 21). Otherwise the change the delete saw may not be here yet (E34d). After more than
-/// `SEEN_MAX` changes past the delete, `gone` has left `seen`: the entry shows and is
-/// written back only with its next change of bytes.
-fn final_return(rec: &FileRec) -> bool {
-    let (FileState::Trashed(gone) | FileState::Deleted(gone)) = &rec.state else {
-        return false;
-    };
-    let gone = Hash::from_slice(gone);
-    rec.blob
-        .as_ref()
-        .is_some_and(|b| gone.is_some_and(|g| b.seen.contains(&g)))
+/// Whether delete `key` can never apply again, and so is taken away: a note's as soon as
+/// it does not apply (items never leave a state vector); an entry held as bytes' when its
+/// `blob` proves it descends from the version the delete names ([`Delete::settled_by`]).
+/// A delete that waits for the change it saw (E34d), or names a version that lost the
+/// `blob` register, never settles and stays.
+fn settled(id: FileId, rec: &FileRec, key: DelKey, d: &Delete, facts: &LocalFacts) -> bool {
+    match &rec.blob {
+        Some(blob) => d.settled_by(blob),
+        None => facts.past_gone.contains(&(id, key)),
+    }
 }
 
 /// The path an entry's `name` and `parent` give, through its folders whatever their
@@ -557,24 +553,41 @@ pub(crate) fn compute(snapshot: &Snapshot, facts: &LocalFacts) -> (View, Vec<Rep
     let mut repairs = Vec::new();
     let written = groups(snapshot);
     let mut revived = BTreeSet::new();
+    let mut dead = BTreeMap::new();
     for (id, rec) in &mut s.files {
-        // A member's `state` is not read, so none is written for it: its edits go to its
-        // keeper, whose own `gone` decides.
-        if written.contains_key(id)
-            || !matches!(rec.state, FileState::Trashed(_) | FileState::Deleted(_))
-        {
+        // A member's deletes are not read, so none is taken away for it: its edits go to
+        // its keeper, whose own deletes decide.
+        if written.contains_key(id) || !rec.has_deletes() {
             continue;
         }
-        // A note edited past its delete on this device, and an entry held as bytes
-        // changed by a write its delete did not see; the second is written back only
-        // once final.
-        let note = facts.past_gone.contains(id);
-        if note || brought_back(rec) {
-            if note || final_return(rec) {
-                repairs.push(Repair::Resurrect(*id));
-            }
-            rec.state = FileState::Live;
+        // Each delete is read on its own (P1-02l): the settled ones are taken away, also
+        // while another delete keeps the entry hidden; the entry comes back when none of
+        // them applies.
+        let settled: Vec<DelKey> = rec
+            .deletes
+            .iter()
+            .filter(|(k, d)| settled(*id, rec, **k, d, facts))
+            .map(|(k, _)| *k)
+            .collect();
+        if !settled.is_empty() {
+            repairs.push(Repair::Undelete(*id, settled));
+        }
+        let applying: Vec<bool> = rec
+            .deletes
+            .iter()
+            .filter(|(k, d)| applies(*id, rec, **k, d, facts))
+            .map(|(_, d)| d.permanent)
+            .collect();
+        if applying.is_empty() {
+            rec.deletes.clear();
             revived.insert(*id);
+        } else {
+            let mode = if applying.contains(&true) {
+                DeleteMode::Permanent
+            } else {
+                DeleteMode::Trash
+            };
+            dead.insert(*id, mode);
         }
     }
     for _ in 0..256 {
@@ -610,6 +623,7 @@ pub(crate) fn compute(snapshot: &Snapshot, facts: &LocalFacts) -> (View, Vec<Rep
     view.merged_into = groups(&s);
     view.written_into = written;
     view.revived = revived;
+    view.dead = dead;
     (view, repairs)
 }
 
@@ -617,7 +631,7 @@ pub(crate) fn compute(snapshot: &Snapshot, facts: &LocalFacts) -> (View, Vec<Rep
 mod tests {
     use super::*;
     use crate::model::Hash;
-    use crate::model::vaultdoc::{Blob, FolderRec};
+    use crate::model::vaultdoc::{Blob, FileState, FolderRec};
 
     fn fid(n: u8) -> FileId {
         FileId::parse(&format!("00000000-0000-4000-8000-0000000000{n:02x}")).unwrap()
@@ -636,7 +650,7 @@ mod tests {
             },
             name: Reg::user(name.into(), rev, base),
             parent: Reg::user(parent, rev, 0),
-            state: FileState::Live,
+            deletes: BTreeMap::new(),
             genesis: Some(rev * 1000 + 7),
             blob: None,
             marks: BTreeMap::new(),
@@ -769,7 +783,7 @@ mod tests {
         s.folders.insert(w, folder("Work", Parent::Root, 1));
         s.folders.get_mut(&w).unwrap().state = FolderState::Deleted;
         let mut a = file("a.md", Parent::Folder(w), 1, 0);
-        a.state = FileState::Trashed(vec![0]);
+        a.set_state(FileState::Trashed(vec![0]));
         s.files.insert(fid(1), a);
         s.files
             .insert(fid(2), file("new.md", Parent::Folder(w), 2, 0));
@@ -808,15 +822,15 @@ mod tests {
         s.files.insert(fid(1), a);
         s.files.insert(fid(2), b);
         let mut gone = file("Draft.md", Parent::Root, 1, 0);
-        gone.state = FileState::Trashed(vec![1]);
+        gone.set_state(FileState::Trashed(vec![1]));
         s.files.insert(fid(3), gone);
         let mut f = facts(CaseMode::Exact);
-        f.past_gone.insert(fid(3));
+        f.past_gone.insert((fid(3), DelKey::Client(0)));
         let (view, repairs) = compute(&s, &f);
         assert_eq!(
             repairs,
             vec![
-                Repair::Resurrect(fid(3)),
+                Repair::Undelete(fid(3), vec![DelKey::Client(0)]),
                 Repair::AttachmentMerge {
                     loser: fid(2),
                     keeper: fid(1),
@@ -827,18 +841,19 @@ mod tests {
         assert_eq!(paths(&view), vec!["Draft.md", "img.png"]);
     }
 
-    /// The note's Attachments, rule 6 (P1-02h): an entry held as bytes whose `blob` hash is
-    /// not its `gone` is live in the view, from the vault document alone. The resurrection
-    /// is written back only when `gone` is in the `blob`'s `seen` (E34a); otherwise the
-    /// view shows the entry and nothing is written (E34d). Trash and permanent deletes
-    /// alike; a member of a written group is not looked at; a note with no `blob` needs
-    /// this device's facts; a `gone` that is not a hash names none.
+    /// The note's Attachments, rule 6 (P1-02h), for a delete with no `seen` (format 2, as
+    /// `set_state` makes one): an entry held as bytes whose `blob` hash is not its `gone` is
+    /// live in the view, from the vault document alone. The delete is taken away only when
+    /// `gone` is in the `blob`'s `seen` (E34a); otherwise the view shows the entry and
+    /// nothing is written (E34d). Trash and permanent deletes alike; a member of a written
+    /// group is not looked at; a note with no `blob` needs this device's facts; a `gone`
+    /// that is not a hash names none.
     #[test]
     fn a_byte_entry_changed_since_its_delete_comes_back() {
         let (h0, h1) = (Hash::of(b"h0"), Hash::of(b"h1"));
         let plot = |state: FileState, blob: Blob| {
             let mut rec = file("plot.png", Parent::Root, 1, 0);
-            rec.state = state;
+            rec.set_state(state);
             rec.blob = Some(blob);
             rec
         };
@@ -894,7 +909,7 @@ mod tests {
             let back = shown && state != FileState::Live;
             assert_eq!(view.revived.contains(&fid(1)), back, "{what}");
             let want = if written {
-                vec![Repair::Resurrect(fid(1))]
+                vec![Repair::Undelete(fid(1), vec![DelKey::Client(0)])]
             } else {
                 vec![]
             };
@@ -907,7 +922,7 @@ mod tests {
         let mut member = keeper.clone();
         member.name = Reg::user("img.png".into(), 2, 0);
         member.parent = Reg::user(Parent::Root, 2, 0);
-        member.state = FileState::Deleted(h0.0.to_vec());
+        member.set_state(FileState::Deleted(h0.0.to_vec()));
         member.blob = Some(Blob::after(None, h1, 2));
         s.files.insert(fid(1), keeper);
         s.files.insert(fid(2), member);
@@ -918,14 +933,17 @@ mod tests {
         // A note's resurrection is this device's fact, never its `blob`'s.
         let mut s = Snapshot::default();
         let mut note = file("Draft.md", Parent::Root, 1, 0);
-        note.state = FileState::Deleted(vec![1]);
+        note.set_state(FileState::Deleted(vec![1]));
         s.files.insert(fid(3), note);
         let (view, repairs) = compute(&s, &facts(CaseMode::Exact));
         assert_eq!((paths(&view), repairs), (vec![], vec![]));
         let mut f = facts(CaseMode::Exact);
-        f.past_gone.insert(fid(3));
+        f.past_gone.insert((fid(3), DelKey::Client(0)));
         let (view, repairs) = compute(&s, &f);
-        assert_eq!(repairs, vec![Repair::Resurrect(fid(3))]);
+        assert_eq!(
+            repairs,
+            vec![Repair::Undelete(fid(3), vec![DelKey::Client(0)])]
+        );
         assert_eq!(view.revived, BTreeSet::from([fid(3)]));
     }
 
@@ -936,16 +954,184 @@ mod tests {
         let (h0, h1) = (Hash::of(b"h0"), Hash::of(b"h1"));
         let mut s = Snapshot::default();
         let mut rec = file("plot.png", Parent::Folder(did(9)), 1, 0);
-        rec.state = FileState::Deleted(h0.0.to_vec());
+        rec.set_state(FileState::Deleted(h0.0.to_vec()));
         rec.blob = Some(Blob::after(Some(&Blob::after(None, h0, 1)), h1, 2));
         s.files.insert(fid(1), rec);
         let (view, repairs) = compute(&s, &facts(CaseMode::Exact));
         assert!(view.files.is_empty());
         assert_eq!(view.revived, BTreeSet::from([fid(1)]));
-        assert_eq!(repairs, vec![Repair::Resurrect(fid(1))]);
+        assert_eq!(
+            repairs,
+            vec![Repair::Undelete(fid(1), vec![DelKey::Client(0)])]
+        );
         s.folders.insert(did(9), folder("Pics", Parent::Root, 1));
         let (view, _) = compute(&s, &facts(CaseMode::Exact));
         assert_eq!(paths(&view), vec!["Pics", "Pics/plot.png"]);
+    }
+
+    /// A delete of the version `blob` names, for good.
+    fn del_of(blob: &Blob) -> Delete {
+        Delete::of_bytes(true, Some(blob), blob.hash)
+    }
+
+    /// The advisor's B1 (P1-02l), as a property over random version trees of depth at most
+    /// 7 (so that no `seen` is cut), with a few hashes that repeat but never twice in a row:
+    /// a delete of version `u` applies to version `v` exactly when they are one version,
+    /// and is settled by `v` exactly when `v` descends from a version equal to `u`. Both
+    /// sides read the versions as `Blob::after` writes them.
+    #[test]
+    fn a_delete_applies_to_its_version_and_settles_only_on_proven_descent() {
+        let hashes: Vec<Hash> = (0u8..3).map(|i| Hash::of(&[i])).collect();
+        let mut rng = Rng(0x02_1c);
+        for _ in 0..300 {
+            // Each node: its blob and its parent.
+            let mut nodes: Vec<(Blob, Option<usize>, usize)> =
+                vec![(Blob::after(None, hashes[0], 1), None, 0)];
+            for _ in 0..=rng.below(14) {
+                let parent = rng.index(nodes.len());
+                let (pb, _, depth) = nodes[parent].clone();
+                if depth >= 7 {
+                    continue;
+                }
+                let others: Vec<Hash> = hashes.iter().copied().filter(|h| *h != pb.hash).collect();
+                let h = others[rng.index(others.len())];
+                nodes.push((Blob::after(Some(&pb), h, 1), Some(parent), depth + 1));
+            }
+            let ancestors = |mut i: usize| {
+                let mut out = Vec::new();
+                while let Some(p) = nodes[i].1 {
+                    out.push(p);
+                    i = p;
+                }
+                out
+            };
+            for (u, (ub, _, _)) in nodes.iter().enumerate() {
+                let d = del_of(ub);
+                for (v, (vb, _, _)) in nodes.iter().enumerate() {
+                    let same = ub == vb;
+                    assert_eq!(d.names(vb), same, "applies: {u} on {v}");
+                    let descends = !same && ancestors(v).iter().any(|a| nodes[*a].0 == *ub);
+                    assert_eq!(d.settled_by(vb), descends, "settled: {u} by {v}");
+                }
+            }
+        }
+        // A `seen` cut at eight still settles a delete whose version it descends from, as far
+        // as it goes; a delete more than eight changes back has left `seen` and never settles.
+        let mut chain = vec![Blob::after(None, Hash::of(&[100]), 1)];
+        for i in 1..12u8 {
+            let next = Blob::after(chain.last(), Hash::of(&[100 + i]), 1);
+            chain.push(next);
+        }
+        let last = chain.last().unwrap();
+        assert_eq!(last.seen.len(), crate::model::vaultdoc::SEEN_MAX);
+        assert!(del_of(&chain[6]).settled_by(last));
+        assert!(del_of(&chain[10]).settled_by(last));
+        assert!(!del_of(&chain[1]).settled_by(last), "left `seen`");
+    }
+
+    /// The scenario of the advisor's B1: A writes `H1` (v1), which reaches C, then `H0` again
+    /// (v2), which reaches B only; B deletes v2. C holds v1 and B's delete: the delete does
+    /// not apply and is not settled (v1 does not descend from v2), so C shows the entry and
+    /// takes nothing away. With v2 the delete applies.
+    #[test]
+    fn a_delete_of_a_change_back_not_here_yet_is_not_settled() {
+        let (h0, h1) = (Hash::of(b"h0"), Hash::of(b"h1"));
+        let v0 = Blob::after(None, h0, 1);
+        let v1 = Blob::after(Some(&v0), h1, 1);
+        let v2 = Blob::after(Some(&v1), h0, 1);
+        let mut rec = file("plot.png", Parent::Root, 1, 0);
+        rec.deletes.insert(DelKey::Client(7), del_of(&v2));
+        rec.blob = Some(v1);
+        let mut s = Snapshot::default();
+        s.files.insert(fid(1), rec);
+        let (view, repairs) = compute(&s, &facts(CaseMode::Exact));
+        assert_eq!(paths(&view), vec!["plot.png"]);
+        assert_eq!(repairs, vec![]);
+        s.files.get_mut(&fid(1)).unwrap().blob = Some(v2);
+        let (view, repairs) = compute(&s, &facts(CaseMode::Exact));
+        assert_eq!((paths(&view), repairs), (vec![], vec![]));
+        assert_eq!(view.dead.get(&fid(1)), Some(&DeleteMode::Permanent));
+    }
+
+    /// Known limit 21's first case, fixed by P1-02l: two deletes, one of the version before
+    /// a change and one of the change. The first is settled and taken away while the second
+    /// keeps the entry hidden, whatever their keys. Their modes: for good when one that
+    /// applies is for good; the mode of a settled delete does not count.
+    #[test]
+    fn two_deletes_each_read_on_its_own() {
+        let (h0, h1) = (Hash::of(b"h0"), Hash::of(b"h1"));
+        let v0 = Blob::after(None, h0, 1);
+        let v1 = Blob::after(Some(&v0), h1, 1);
+        for (before, after) in [(1, 2), (2, 1)] {
+            for (p_before, p_after, mode) in [
+                (true, true, DeleteMode::Permanent),
+                (true, false, DeleteMode::Trash),
+                (false, true, DeleteMode::Permanent),
+            ] {
+                let mut rec = file("plot.png", Parent::Root, 1, 0);
+                let mut d0 = del_of(&v0);
+                d0.permanent = p_before;
+                let mut d1 = del_of(&v1);
+                d1.permanent = p_after;
+                rec.deletes.insert(DelKey::Client(before), d0);
+                rec.deletes.insert(DelKey::Client(after), d1);
+                rec.blob = Some(v1.clone());
+                let mut s = Snapshot::default();
+                s.files.insert(fid(1), rec);
+                let (view, repairs) = compute(&s, &facts(CaseMode::Exact));
+                assert!(view.files.is_empty());
+                assert!(view.revived.is_empty());
+                assert_eq!(view.dead.get(&fid(1)), Some(&mode));
+                assert_eq!(
+                    repairs,
+                    vec![Repair::Undelete(fid(1), vec![DelKey::Client(before)])]
+                );
+            }
+        }
+        // Two deletes that both apply, one to the trash and one for good: for good.
+        let mut rec = file("plot.png", Parent::Root, 1, 0);
+        let mut trash = del_of(&v1);
+        trash.permanent = false;
+        rec.deletes.insert(DelKey::Client(1), trash);
+        rec.deletes.insert(DelKey::Client(2), del_of(&v1));
+        rec.blob = Some(v1);
+        let mut s = Snapshot::default();
+        s.files.insert(fid(1), rec);
+        let (view, repairs) = compute(&s, &facts(CaseMode::Exact));
+        assert_eq!(view.dead.get(&fid(1)), Some(&DeleteMode::Permanent));
+        assert_eq!(repairs, vec![]);
+    }
+
+    /// The same for a note (change 8): each delete is answered by this device's facts on its
+    /// own. Answered ones are taken away; the note comes back only when every one is.
+    #[test]
+    fn a_notes_deletes_each_read_on_its_own() {
+        let mut rec = file("Draft.md", Parent::Root, 1, 0);
+        rec.deletes
+            .insert(DelKey::Client(1), Delete::new(true, vec![1]));
+        rec.deletes
+            .insert(DelKey::Client(2), Delete::new(false, vec![2]));
+        let mut s = Snapshot::default();
+        s.files.insert(fid(1), rec);
+        let mut f = facts(CaseMode::Exact);
+        f.past_gone.insert((fid(1), DelKey::Client(1)));
+        let (view, repairs) = compute(&s, &f);
+        assert_eq!(view.dead.get(&fid(1)), Some(&DeleteMode::Trash));
+        assert_eq!(
+            repairs,
+            vec![Repair::Undelete(fid(1), vec![DelKey::Client(1)])]
+        );
+        f.past_gone.insert((fid(1), DelKey::Client(2)));
+        let (view, repairs) = compute(&s, &f);
+        assert_eq!(paths(&view), vec!["Draft.md"]);
+        assert_eq!(view.revived, BTreeSet::from([fid(1)]));
+        assert_eq!(
+            repairs,
+            vec![Repair::Undelete(
+                fid(1),
+                vec![DelKey::Client(1), DelKey::Client(2)]
+            )]
+        );
     }
 
     fn twin(name: &str, born: u64) -> FileRec {
@@ -998,22 +1184,25 @@ mod tests {
         s.files.insert(y, twin("b.md", 1));
         mark(&mut s, x, y);
         for state in [FileState::Trashed(vec![1]), FileState::Live] {
-            s.files.get_mut(&x).unwrap().state = state;
+            s.files.get_mut(&x).unwrap().set_state(state);
             let mut f = facts(CaseMode::Exact);
-            f.past_gone.insert(x);
+            f.past_gone.insert((x, DelKey::Client(0)));
             let (view, repairs) = compute(&s, &f);
             assert_eq!(repairs, []);
             assert_eq!(paths(&view), vec!["b.md"]);
             assert_eq!(view.resolve(x), y);
         }
         // The keeper trashed: the group is in the trash, until an edit past its `gone`.
-        s.files.get_mut(&y).unwrap().state = FileState::Trashed(vec![1]);
+        s.files
+            .get_mut(&y)
+            .unwrap()
+            .set_state(FileState::Trashed(vec![1]));
         let (view, repairs) = compute(&s, &facts(CaseMode::Exact));
         assert_eq!((paths(&view), repairs), (vec![], vec![]));
         let mut f = facts(CaseMode::Exact);
-        f.past_gone.insert(y);
+        f.past_gone.insert((y, DelKey::Client(0)));
         let (view, repairs) = compute(&s, &f);
-        assert_eq!(repairs, vec![Repair::Resurrect(y)]);
+        assert_eq!(repairs, vec![Repair::Undelete(y, vec![DelKey::Client(0)])]);
         assert_eq!(paths(&view), vec!["b.md"]);
     }
 
@@ -1232,11 +1421,8 @@ mod tests {
                     updates.push(encode(&|vd, txn| vd.set_file_name(txn, *id, &reg), &[up]));
                 }
                 if rng.below(5) == 0 {
-                    let state = FileState::Trashed(vec![1]);
-                    updates.push(encode(
-                        &|vd, txn| vd.set_file_state(txn, *id, &state),
-                        &[up],
-                    ));
+                    let del = Delete::new(false, vec![1]);
+                    updates.push(encode(&|vd, txn| vd.delete_file(txn, *id, &del), &[up]));
                 }
             }
             let mut ends = Vec::new();
