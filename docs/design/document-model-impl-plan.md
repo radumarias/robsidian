@@ -1574,6 +1574,11 @@ ROBSIDIAN_PROP_RUNS=10000 cargo test --release -p robsidian-core --lib random_ru
 cargo build -p robsidian-core -p robsidian-core-wasm --target wasm32-unknown-unknown
 ```
 
+All pass. The 10,000 runs fail none and need no excuse but the narrowed one (counted 76
+times); they reach a settled delete taken away while another hides the entry 527 times, a
+delete of an entry brought back 20 times, and the resurrection of an attachment 640 times,
+129 of them shown and not written back.
+
 ### Questions for the advisor
 
 Answered by the review ([Advisor review (P1-02l)](document-model.md#advisor-review-p1-02l)):
