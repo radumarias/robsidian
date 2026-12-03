@@ -236,6 +236,40 @@ fn e21e_endings_only_change_is_no_edit() {
     assert_eq!(d.bytes("a.md").unwrap(), b"a\nb\nc\n");
 }
 
+/// The case of strict run 16164 on one device (P1-02j). An outside change of the line
+/// endings alone, to CRLF, makes no edit and no write, and so does the same file saved again
+/// (step 1, the stat only); the next write keeps CRLF, after a restart too. An edit that
+/// leaves the file with no line break writes it without one, and its envelope is `\n` then
+/// (a file with no line break records `\n`): a line break added later is written `\n`.
+#[test]
+fn e21f_crlf_kept_until_no_line_break_is_left() {
+    for backend in [Backend::Memory, Backend::Colocated] {
+        let env = env(21);
+        let mut d = Device::new(&env, backend);
+        let id = note(&d, "c.md", "N1w\n");
+        d.write_outside("c.md", b"N1w\r\n");
+        check(&d, "c.md");
+        d.write_outside("c.md", b"N1w\r\n");
+        check(&d, "c.md");
+        d.settle();
+        assert_eq!(d.text(id), "N1w\n");
+        assert_eq!(d.bytes("c.md").unwrap(), b"N1w\r\n", "no write");
+        d.restart();
+        d.append(id, "B6e\n");
+        d.settle();
+        assert_eq!(d.bytes("c.md").unwrap(), b"N1w\r\nB6e\r\n");
+        d.edit(id, |t, txn| {
+            use yrs::Text;
+            t.remove_range(txn, 3, 5);
+        });
+        d.settle();
+        assert_eq!(d.bytes("c.md").unwrap(), b"N1w");
+        d.append(id, "\n");
+        d.settle();
+        assert_eq!(d.bytes("c.md").unwrap(), b"N1w\n");
+    }
+}
+
 #[test]
 fn e22_non_utf8_held_as_bytes_then_replaced() {
     let env = env(22);
