@@ -305,7 +305,17 @@ impl Device {
     }
 
     /// Kills the vault as a crash would and opens it again on the same files and state.
+    /// When it had not crashed and memory was not ahead of state, the registers it
+    /// remembers are what the restart reads back (the advisor's N5 on P1-02p).
     pub(crate) fn restart(&mut self) {
+        if !self.crash.crashed()
+            && let Some((memory, read_back)) = self.remembered_read_back()
+        {
+            assert_eq!(
+                memory, read_back,
+                "a restart reads back the registers memory remembers"
+            );
+        }
         self.vault.kill();
         self.crash.clear();
         if let Some(files) = &self.memory {
@@ -351,6 +361,71 @@ impl Device {
             out.push(event);
         }
         out
+    }
+
+    /// The registers this device remembers (P1-02p): in memory, and as private state keeps
+    /// them.
+    pub(crate) fn remembered(
+        &self,
+    ) -> (
+        crate::model::vaultdoc::Remembered,
+        crate::model::vaultdoc::Remembered,
+    ) {
+        self.run(async {
+            let m = self.vault.inner().model.lock().await;
+            let bytes = self
+                .state
+                .read(super::persist::load_remembered)
+                .await
+                .expect("load_remembered");
+            let (stored, bad) = crate::model::vaultdoc::remembered_of(&bytes);
+            assert!(!bad, "the stored remembered registers decode");
+            (m.vault.remembered.clone(), stored)
+        })
+    }
+
+    /// The registers memory remembers, and those a restart would read back: the stored
+    /// vault document read with the stored registers. Polled once, so that no task runs
+    /// and the run's schedule stays as it was. `None` while a flow holds the model, while
+    /// the vault document has changes in memory not stored yet, or when the read is not
+    /// done at once.
+    fn remembered_read_back(
+        &self,
+    ) -> Option<(
+        crate::model::vaultdoc::Remembered,
+        crate::model::vaultdoc::Remembered,
+    )> {
+        let read = async {
+            let m = self.vault.inner().model.try_lock()?;
+            if m.track
+                .unstored
+                .contains_key(&super::persist::DocKey::Vault)
+            {
+                return None;
+            }
+            let (stored, bytes) = self
+                .state
+                .read(|conn| {
+                    Ok::<_, crate::error::Error>((
+                        super::persist::load_doc(conn, super::persist::DocKey::Vault)?,
+                        super::persist::load_remembered(conn)?,
+                    ))
+                })
+                .await
+                .ok()?;
+            let (remembered, _) = crate::model::vaultdoc::remembered_of(&bytes);
+            // An env of its own: loading draws a client id, and the run's random draws
+            // stay as they were.
+            let env = ManualEnv::new(0);
+            let read_back = super::model::load_vault(&env, stored.as_ref(), &remembered).ok()?;
+            Some((m.vault.remembered.clone(), read_back.remembered))
+        };
+        let mut read = core::pin::pin!(read);
+        let mut cx = core::task::Context::from_waker(core::task::Waker::noop());
+        match core::future::Future::poll(read.as_mut(), &mut cx) {
+            core::task::Poll::Ready(out) => out,
+            core::task::Poll::Pending => None,
+        }
     }
 
     /// Visible file paths by id.
