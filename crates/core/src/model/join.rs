@@ -129,6 +129,9 @@ pub(crate) struct JoinPlan {
     pub(crate) trashed: Vec<FileId>,
     /// The rule each matched note took and the hunks R2 applied, by shared id.
     pub(crate) rules: BTreeMap<FileId, (Rule, Vec<Applied>)>,
+    /// The local folders step 4 paired through notes, or below such a pair by name
+    /// (P1-02o): each is in `folders` too.
+    pub(crate) through: BTreeSet<FolderId>,
 }
 
 /// A file's form: a note with a document, or bytes (an attachment, a note held as bytes).
@@ -178,6 +181,9 @@ struct Planner<'a> {
     copies: Vec<CopyReq>,
     /// Shared files matched, or trashed by step 6.
     taken: BTreeSet<FileId>,
+    /// The local folders paired through notes (P1-02o): their registers are read as step
+    /// 3 reads a note's.
+    noted: BTreeSet<FolderId>,
 }
 
 /// The whole state of `id`'s shared document with every member of its written group
@@ -277,6 +283,79 @@ fn first_of(s: &Snapshot, view: &View, id: FileId) -> Option<VaultPath> {
         .or_else(|| first_path(s, view, id))
 }
 
+/// The visible folders above note `id`, innermost first, that were above it when it was
+/// made (P1-02o, after the advisor's B1 and B3), as far as `first`, its first path, goes.
+/// The walk follows the registers, as [`first_path`] does: the folder the note's `parent`
+/// names, then each folder's own `parent`. Each level is the visible folder that one
+/// resolves to through folder merges. A level holds only while the view shows the entry
+/// below it in that folder, and while the folder's `name`, when never written (`base` 0),
+/// is the first path's name at that depth by key. The walk goes on past a folder only when
+/// it is its own visible folder (not merged into another), and only when its `parent` was
+/// not written since the note was made: on the joiner (`exact`), whose provisional vault
+/// one device wrote, `base` 0 or a `rev` below the note's; on the shared side, `base` 0.
+/// Empty when the note's own `parent` was written.
+fn folders_above(
+    s: &Snapshot,
+    view: &View,
+    id: FileId,
+    first: &VaultPath,
+    exact: bool,
+) -> Vec<FolderId> {
+    let mut out = Vec::new();
+    let (Some(rec), Some(mut below)) = (s.files.get(&id), view.files.get(&id).cloned()) else {
+        return out;
+    };
+    if rec.parent.base > 0 {
+        return out;
+    }
+    let birth = rec.parent.rev;
+    let segments: Vec<&str> = first.as_str().split('/').collect();
+    let dirs = &segments[..segments.len() - 1];
+    let mut cur = rec.parent.value;
+    for name in dirs.iter().rev() {
+        let Parent::Folder(f) = cur else {
+            break;
+        };
+        let Some(folder) = s.folders.get(&f) else {
+            break;
+        };
+        let node = view.folder_into.get(&f).copied().unwrap_or(f);
+        let Some(path) = view.folders.get(&node) else {
+            break;
+        };
+        if below.parent().as_ref() != Some(path)
+            || (folder.name.base == 0 && name_key(&folder.name.value) != name_key(name))
+        {
+            break;
+        }
+        out.push(node);
+        let written = folder.parent.base > 0 && (!exact || folder.parent.rev >= birth);
+        if node != f || written {
+            break;
+        }
+        below = path.clone();
+        cur = folder.parent.value;
+    }
+    out
+}
+
+/// The visible entries of `entries` directly in the visible folder `dir`, each with its
+/// name as a path of one segment.
+fn children_of<T: Copy + Ord>(
+    entries: &BTreeMap<T, VaultPath>,
+    folders: &BTreeMap<FolderId, VaultPath>,
+    dir: FolderId,
+) -> Vec<(T, VaultPath)> {
+    let Some(dir) = folders.get(&dir) else {
+        return Vec::new();
+    };
+    entries
+        .iter()
+        .filter(|(_, p)| p.parent().as_ref() == Some(dir))
+        .filter_map(|(id, p)| Some((*id, VaultPath::new(p.file_name()).ok()?)))
+        .collect()
+}
+
 fn depth(path: &VaultPath) -> usize {
     path.as_str().matches('/').count()
 }
@@ -360,8 +439,10 @@ impl Planner<'_> {
         Ok((text_of(&doc), at_genesis(&doc)))
     }
 
-    /// Step 4: folders by path; the others are inserted with their own ids.
-    fn folders(&mut self, vd: &VaultDoc, txn: &mut yrs::TransactionMut<'_>) {
+    /// Step 4, first: each visible local folder, shallowest first, to the visible shared
+    /// folder at its path, exact and then by a key held by one unmatched folder on each
+    /// side. Nothing is inserted yet.
+    fn folders_by_path(&mut self) {
         let mut left: Vec<(FolderId, VaultPath)> = self
             .local
             .view
@@ -380,22 +461,171 @@ impl Planner<'_> {
             self.folder_map.insert(l, s);
             self.plan.folders.insert(l, s);
         }
-        for (id, path) in &left {
-            if self.folder_map.contains_key(id) {
+    }
+
+    /// Step 4, through notes (P1-02o): each pair step 3 made with two known first paths
+    /// votes for the folders above its two notes, level by level ([`folders_above`]),
+    /// until a level where either folder is matched already. A local and a shared folder
+    /// are paired when every vote of each names the other.
+    fn folders_by_notes(&mut self, pairs: &[(FileId, FileId, bool)]) {
+        let mut votes_l: BTreeMap<FolderId, BTreeSet<FolderId>> = BTreeMap::new();
+        let mut votes_s: BTreeMap<FolderId, BTreeSet<FolderId>> = BTreeMap::new();
+        let shared_matched: BTreeSet<FolderId> = self.plan.folders.values().copied().collect();
+        for (l, s, by_genesis) in pairs {
+            if !by_genesis {
                 continue;
             }
+            let (Some(first_l), Some(first_s)) = (
+                first_of(&self.local.snapshot, &self.local.view, *l),
+                first_of(&self.snap, &self.sview, *s),
+            ) else {
+                continue;
+            };
+            let up_l = folders_above(&self.local.snapshot, &self.local.view, *l, &first_l, true);
+            let up_s = folders_above(&self.snap, &self.sview, *s, &first_s, false);
+            for (fl, fs) in up_l.into_iter().zip(up_s) {
+                if self.plan.folders.contains_key(&fl) || shared_matched.contains(&fs) {
+                    break;
+                }
+                votes_l.entry(fl).or_default().insert(fs);
+                votes_s.entry(fs).or_default().insert(fl);
+            }
+        }
+        for (fl, named) in &votes_l {
+            let Some(fs) = named.first().copied().filter(|_| named.len() == 1) else {
+                continue;
+            };
+            if votes_s
+                .get(&fs)
+                .is_some_and(|from| from.len() == 1 && from.contains(fl))
+            {
+                self.folder_map.insert(*fl, fs);
+                self.plan.folders.insert(*fl, fs);
+                self.noted.insert(*fl);
+                self.plan.through.insert(*fl);
+            }
+        }
+    }
+
+    /// Step 4, below a pair through notes (P1-02o): a local folder still unmatched, whose
+    /// parent is paired through notes or so, is matched by name, exact and then by a key
+    /// held by one unmatched folder on each side, among the shared folder's children.
+    fn folders_below(&mut self) {
+        let mut left: Vec<(FolderId, VaultPath)> = self
+            .local
+            .view
+            .folders
+            .iter()
+            .filter(|(id, _)| !self.plan.folders.contains_key(*id))
+            .map(|(id, p)| (*id, p.clone()))
+            .collect();
+        left.sort_by(|a, b| (depth(&a.1), &a.1).cmp(&(depth(&b.1), &b.1)));
+        let mut by_parent: BTreeMap<FolderId, Vec<(FolderId, VaultPath)>> = BTreeMap::new();
+        for (id, path) in left {
+            if let Some(up) = path.parent().and_then(|dir| self.local.view.folder_at(&dir))
+                && let Ok(name) = VaultPath::new(path.file_name())
+            {
+                by_parent.entry(up).or_default().push((id, name));
+            }
+        }
+        // A pair made here lets its children be matched in turn. The shared children of
+        // two local folders are never the same folders, so the order does not matter.
+        let mut todo: Vec<FolderId> = self.plan.through.iter().copied().collect();
+        while let Some(up) = todo.pop() {
+            let Some(children) = by_parent.get(&up) else {
+                continue;
+            };
+            let shared_up = self.plan.folders[&up];
+            let used: BTreeSet<FolderId> = self.plan.folders.values().copied().collect();
+            let right = children_of(&self.sview.folders, &self.sview.folders, shared_up);
+            for (l, s) in pair_by_path(children, &right, &used) {
+                self.folder_map.insert(l, s);
+                self.plan.folders.insert(l, s);
+                self.plan.through.insert(l);
+                todo.push(l);
+            }
+        }
+    }
+
+    /// The local folders matched nowhere are inserted with their own ids, their parent
+    /// mapped through the pairs. A register the joiner wrote keeps `base` 1 (P1-02o, the
+    /// advisor's B2), as step 5 marks a note's: a later joiner's rename of the folder then
+    /// does not replace this joiner's.
+    fn insert_folders(&mut self, vd: &VaultDoc, txn: &mut yrs::TransactionMut<'_>) {
+        let mut left: Vec<(FolderId, VaultPath)> = self
+            .local
+            .view
+            .folders
+            .iter()
+            .filter(|(id, _)| !self.plan.folders.contains_key(*id))
+            .map(|(id, p)| (*id, p.clone()))
+            .collect();
+        left.sort_by(|a, b| (depth(&a.1), &a.1).cmp(&(depth(&b.1), &b.1)));
+        for (id, _) in &left {
+            self.folder_map.insert(*id, *id);
+        }
+        for (id, path) in &left {
+            let rec = &self.local.snapshot.folders[id];
             let parent = self.planned_parent(path);
             vd.insert_folder(
                 txn,
                 *id,
                 &FolderRec {
-                    name: Reg::user(path.file_name().to_owned(), self.rev, 0),
-                    parent: Reg::user(parent, self.rev, 0),
+                    name: Reg::user(
+                        path.file_name().to_owned(),
+                        self.rev,
+                        u64::from(rec.name.base > 0),
+                    ),
+                    parent: Reg::user(parent, self.rev, u64::from(rec.parent.base > 0)),
                     state: FolderState::Live,
                 },
             );
-            self.folder_map.insert(*id, *id);
         }
+    }
+
+    /// The registers of each folder paired through notes, as step 3 treats a note's (E32,
+    /// E32a): the joiner's value is written only where only the joiner changed it.
+    fn folder_registers(&self, vd: &VaultDoc, txn: &mut yrs::TransactionMut<'_>) {
+        for l in &self.noted {
+            let s = self.plan.folders[l];
+            let (Some(lrec), Some(srec), Some(path)) = (
+                self.local.snapshot.folders.get(l),
+                self.snap.folders.get(&s),
+                self.local.view.folders.get(l),
+            ) else {
+                continue;
+            };
+            if lrec.name.base > 0 && srec.name.base == 0 {
+                let reg = Reg::user(path.file_name().to_owned(), self.rev, srec.name.rev);
+                vd.set_folder_name(txn, s, &reg);
+            }
+            if lrec.parent.base > 0 && srec.parent.base == 0 {
+                let reg = Reg::user(self.planned_parent(path), self.rev, srec.parent.rev);
+                vd.set_folder_parent(txn, s, &reg);
+            }
+        }
+    }
+
+    /// Step 2 again (P1-02o): each visible local file in no pair, in a folder paired
+    /// through notes or below one, to the visible shared file in no pair in the paired
+    /// folder, by name, exact and then by a key held by one on each side.
+    fn match_below(&self, pairs: &[(FileId, FileId, bool)]) -> Vec<(FileId, FileId, bool)> {
+        let used_l: BTreeSet<FileId> = pairs.iter().map(|(l, _, _)| *l).collect();
+        let used_s: BTreeSet<FileId> = pairs.iter().map(|(_, s, _)| *s).collect();
+        let mut out = Vec::new();
+        for l_dir in &self.plan.through {
+            let s_dir = self.plan.folders[l_dir];
+            let left: Vec<(FileId, VaultPath)> =
+                children_of(&self.local.view.files, &self.local.view.folders, *l_dir)
+                    .into_iter()
+                    .filter(|(id, _)| !used_l.contains(id))
+                    .collect();
+            let right = children_of(&self.sview.files, &self.sview.folders, s_dir);
+            for (l, s) in pair_by_path(&left, &right, &used_s) {
+                out.push((l, s, false));
+            }
+        }
+        out
     }
 
     /// Steps 2 and 3: the matched pairs, and whether each was matched by genesis.
@@ -712,16 +942,36 @@ impl Planner<'_> {
                 continue;
             }
             let mut found = None;
+            // In a folder paired through notes or below one (P1-02o, the advisor's N6), the
+            // tombstone is looked for in the paired folder, by its name.
+            let through = match rec.parent.value {
+                Parent::Folder(f) => {
+                    let node = self.local.view.folder_into.get(&f).copied().unwrap_or(f);
+                    self.plan
+                        .through
+                        .contains(&node)
+                        .then(|| self.plan.folders[&node])
+                }
+                Parent::Root => None,
+            };
+            let at = match through {
+                Some(dir) => VaultPath::new(rec.name.value.as_str()).ok().map(|name| {
+                    let candidates = children_of(&self.sview.files, &self.sview.folders, dir);
+                    (name, candidates)
+                }),
+                None => view::path_in(&self.local.snapshot, rec.parent.value, &rec.name.value)
+                    .map(|path| (path, right.clone())),
+            };
             if self.local_form(l) == Form::Text
-                && let Some(path) =
-                    view::path_in(&self.local.snapshot, rec.parent.value, &rec.name.value)
+                && let Some((path, right)) = at
             {
                 let candidates: Vec<(FileId, VaultPath)> = right
-                    .iter()
+                    .into_iter()
                     .filter(|(s, _)| {
-                        !self.taken.contains(s) && self.snap.files[s].genesis == rec.genesis
+                        !self.taken.contains(s)
+                            && self.shared_form(*s) == Form::Text
+                            && self.snap.files[s].genesis == rec.genesis
                     })
-                    .cloned()
                     .collect();
                 if let Some((_, s)) =
                     pair_by_path(&[(l, path)], &candidates, &BTreeSet::new()).first()
@@ -881,14 +1131,24 @@ pub(crate) fn plan_join(
             copies: Vec::new(),
             trashed: Vec::new(),
             rules: BTreeMap::new(),
+            through: BTreeSet::new(),
         },
         copies: Vec::new(),
         taken: BTreeSet::new(),
+        noted: BTreeSet::new(),
     };
     let mut txn = doc.transact_mut_with("sync");
     vd.ensure_format(&mut txn);
-    p.folders(&vd, &mut txn);
-    let pairs = p.match_files();
+    // Step 4 by path, steps 2 and 3, then step 4 through the notes step 3 matched and
+    // below those pairs, and step 2 again in them (P1-02o). Steps 2 and 3 read no folder.
+    p.folders_by_path();
+    let mut pairs = p.match_files();
+    p.folders_by_notes(&pairs);
+    p.folders_below();
+    p.insert_folders(&vd, &mut txn);
+    p.folder_registers(&vd, &mut txn);
+    let below = p.match_below(&pairs);
+    pairs.extend(below);
     for (l, s, by_genesis) in &pairs {
         p.taken.insert(*s);
         if *by_genesis {
@@ -1880,5 +2140,532 @@ mod tests {
             Some(bytes.hash)
         );
         assert_eq!(snap.files[&copy].kind, FileKind::Note);
+    }
+
+    /// A provisional vault and a shared one from their folders, files, note documents
+    /// (`(id, first, text)`) and the joiner's records.
+    fn sides(
+        env: &ManualEnv,
+        local: (&Side, &[(FileId, &str, &str)], &[(FileId, Record)]),
+        shared: (&Side, &[(FileId, &str, &str)]),
+        case: CaseMode,
+    ) -> (Provisional, Shared) {
+        let notes = local
+            .1
+            .iter()
+            .map(|(id, first, text)| {
+                let state = doc(env, first, text);
+                let first = (first != text).then(|| (*first).to_owned());
+                (*id, LocalNote { state, first })
+            })
+            .collect();
+        let vault = vault_with(env, &local.0.0, &local.0.1);
+        let d = client::load(env, "vault", [vault.as_slice()]).unwrap();
+        let snapshot = VaultDoc::new(&d).snapshot(&d.transact());
+        let (view, _) = view::compute(
+            &snapshot,
+            &LocalFacts {
+                case,
+                past_gone: BTreeSet::new(),
+            },
+        );
+        let provisional = Provisional {
+            snapshot,
+            view,
+            notes,
+            records: local.2.iter().copied().collect(),
+        };
+        let sh = Shared {
+            vault: vault_with(env, &shared.0.0, &shared.0.1),
+            notes: shared
+                .1
+                .iter()
+                .map(|(id, first, text)| (*id, doc(env, first, text)))
+                .collect(),
+        };
+        (provisional, sh)
+    }
+
+    /// An attachment `name` made at `rev` in `parent` with `bytes`.
+    fn attachment(name: &str, parent: Parent, rev: u64, bytes: &[u8]) -> FileRec {
+        FileRec {
+            kind: FileKind::Attachment,
+            name: Reg::user(name.into(), rev, 0),
+            parent: Reg::user(parent, rev, 0),
+            deletes: BTreeMap::new(),
+            genesis: None,
+            blob: Some(Blob {
+                hash: Hash::of(bytes),
+                size: bytes.len() as u64,
+                seen: Vec::new(),
+            }),
+            marks: BTreeMap::new(),
+            first: None,
+        }
+    }
+
+    fn record(bytes: &[u8]) -> Record {
+        Record {
+            hash: Hash::of(bytes),
+            size: bytes.len() as u64,
+        }
+    }
+
+    /// The advisor's N8 (P1-02o): a join in which no folder was renamed or moved plans what
+    /// it planned before P1-02o. The fixture has a path pair, a note matched by genesis
+    /// after a rename, R3 with its copy, a note kept in a folder of the joiner's own, a
+    /// note deleted while provisional, and attachments with equal and other bytes. The
+    /// hash pins the planned vault and the plan's other fields as `main` made them before
+    /// P1-02o; a change to a type's `Debug` output needs it pinned again.
+    #[test]
+    fn a_join_with_no_folder_renamed_plans_as_before() {
+        let env = ManualEnv::new(30);
+        let (dl, dm, ds) = (dir_id(1), dir_id(2), dir_id(3));
+        let ids: Vec<FileId> = (1..=14).map(fid).collect();
+        let mut renamed = note("Ideas 2025.md", 2, 1, "ideas\n");
+        renamed.first = Some(VaultPath::new("Ideas.md").unwrap());
+        let mut gone = note("Old.md", 1, 0, "old\n");
+        gone.set_state(FileState::Trashed(StateVector::default().encode_v1()));
+        let local_side: Side = (
+            vec![
+                (dl, dir("Projects", 1, 0, 1, 0)),
+                (dm, dir("Mine", 1, 0, 1, 0)),
+            ],
+            vec![
+                (ids[0], at(note_in(dl, "Plan.md", 1, "plan\n"), "Projects/Plan.md")),
+                (ids[1], renamed),
+                (ids[2], at(note_in(dl, "x.md", 1, "b\n"), "Projects/x.md")),
+                (ids[3], at(note_in(dm, "own.md", 1, "own\n"), "Mine/own.md")),
+                (ids[4], gone),
+                (ids[5], attachment("img.png", Parent::Root, 1, b"\x89same")),
+                (ids[6], attachment("pic.png", Parent::Folder(dl), 1, b"\x89B")),
+            ],
+        );
+        let shared_side: Side = (
+            vec![(ds, dir("Projects", 1, 0, 1, 0))],
+            vec![
+                (ids[7], at(note_in(ds, "Plan.md", 1, "plan\n"), "Projects/Plan.md")),
+                (ids[8], at(note("Ideas.md", 1, 0, "ideas\n"), "Ideas.md")),
+                (ids[9], at(note_in(ds, "x.md", 1, "a\n"), "Projects/x.md")),
+                (ids[10], at(note("Old.md", 1, 0, "old\n"), "Old.md")),
+                (ids[11], attachment("img.png", Parent::Root, 1, b"\x89same")),
+                (ids[12], attachment("pic.png", Parent::Folder(ds), 1, b"\x89A")),
+            ],
+        );
+        let (loc, sh) = sides(
+            &env,
+            (
+                &local_side,
+                &[
+                    (ids[0], "plan\n", "plan\n"),
+                    (ids[1], "ideas\n", "ideas\n"),
+                    (ids[2], "b\n", "b\n"),
+                    (ids[3], "own\n", "own\n- mine\n"),
+                    (ids[4], "old\n", "old\n"),
+                ],
+                &[
+                    (ids[5], record(b"\x89same")),
+                    (ids[6], record(b"\x89B")),
+                ],
+            ),
+            (
+                &shared_side,
+                &[
+                    (ids[7], "plan\n", "plan\n- s\n"),
+                    (ids[8], "ideas\n", "ideas\n"),
+                    (ids[9], "a\n", "a\nA\n"),
+                    (ids[10], "old\n", "old\n"),
+                ],
+            ),
+            CaseMode::Exact,
+        );
+        let plan = plan_join(&loc, &sh, CaseMode::Exact, &ManualEnv::new(31)).unwrap();
+        let snap = planned(&sh, &plan, &env);
+        let rest = JoinPlan {
+            vault: Vec::new(),
+            ..plan
+        };
+        assert!(rest.through.is_empty());
+        // `through` came with P1-02o; the pinned text is the plan's without it.
+        let text = format!("{snap:?} {rest:?}");
+        let text = text
+            .strip_suffix(", through: {} }")
+            .map(|t| format!("{t} }}"))
+            .expect("through last");
+        let pinned = Hash::of(text.as_bytes());
+        assert_eq!(format!("{pinned:?}"), "d56f8dbc7e2b", "{snap:#?} {rest:#?}");
+    }
+
+    // -----------------------------------------------------------------------------------
+    // P1-02o, the advisor's N1: folder pairs against known folder identities.
+
+    /// `SplitMix64`.
+    struct Rng(u64);
+
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^ (z >> 31)
+        }
+
+        fn below(&mut self, n: usize) -> usize {
+            usize::try_from(self.next() % n as u64).unwrap()
+        }
+
+        fn chance(&mut self, percent: u64) -> bool {
+            self.next() % 100 < percent
+        }
+    }
+
+    /// What a side's history did to one folder: the folder it is (one identity for each
+    /// folder of the imported vault, a new one for each folder made later), and whether
+    /// this side left it under another name or in another folder than it was made with.
+    #[derive(Clone, Copy, Debug)]
+    struct Truth {
+        ident: u32,
+        renamed: bool,
+        moved: bool,
+    }
+
+    /// One side of a property run: its vault document as the core writes it, the truth of
+    /// each folder, and each note's text.
+    struct Grown {
+        doc: yrs::Doc,
+        folders: BTreeMap<FolderId, Truth>,
+        notes: BTreeMap<FileId, String>,
+    }
+
+    /// The imported vault's folders (`name`, identity, parent's index) and notes (`name`,
+    /// folder's index). Every name is its own, so a path of these names is one folder's.
+    const TREE: [(&str, u32, Option<usize>); 5] = [
+        ("a", 0, None),
+        ("b", 1, Some(0)),
+        ("g", 2, Some(1)),
+        ("d", 3, None),
+        ("e", 4, Some(3)),
+    ];
+    const TREE_NOTES: [(&str, usize); 5] = [
+        ("n0.md", 0),
+        ("n1.md", 1),
+        ("n2.md", 2),
+        ("n3.md", 4),
+        ("n4.md", 3),
+    ];
+
+    /// Grows one side: it imports the subtrees under `a` and `d`, each three times in
+    /// four, then renames folders to names of its own, moves folders, makes folders with
+    /// names of its own, moves a note now and then, and makes each of `events` (a text
+    /// made in the folder of one identity) once in two, in a random order. Every write is
+    /// the core's: one transaction each, `rev` one above the document's, `base` the
+    /// register's old `rev`.
+    #[allow(clippy::too_many_lines, reason = "one generator")]
+    fn grow(env: &ManualEnv, rng: &mut Rng, tag: char, events: &[(u32, &str)]) -> Grown {
+        let doc = new_doc("vault", fresh_client(env, &StateVector::default()));
+        let vd = VaultDoc::new(&doc);
+        let mut g = Grown {
+            doc: doc.clone(),
+            folders: BTreeMap::new(),
+            notes: BTreeMap::new(),
+        };
+        let mut ids: Vec<Option<FolderId>> = vec![None; TREE.len()];
+        let mut made: BTreeMap<FolderId, (String, Parent)> = BTreeMap::new();
+        {
+            let mut txn = doc.transact_mut();
+            vd.ensure_format(&mut txn);
+            let with_a = rng.chance(75);
+            let with_d = rng.chance(75);
+            for (i, (name, ident, up)) in TREE.iter().enumerate() {
+                let root = if i < 3 { with_a } else { with_d };
+                if !root {
+                    continue;
+                }
+                let id = FolderId::generate(env);
+                ids[i] = Some(id);
+                let parent = up.map_or(Parent::Root, |u| Parent::Folder(ids[u].unwrap()));
+                vd.insert_folder(
+                    &mut txn,
+                    id,
+                    &FolderRec {
+                        name: Reg::user((*name).into(), 1, 0),
+                        parent: Reg::user(parent, 1, 0),
+                        state: FolderState::Live,
+                    },
+                );
+                made.insert(id, ((*name).to_owned(), parent));
+                g.folders.insert(
+                    id,
+                    Truth {
+                        ident: *ident,
+                        renamed: false,
+                        moved: false,
+                    },
+                );
+            }
+            for (name, at) in TREE_NOTES {
+                let Some(dir) = ids[at] else {
+                    continue;
+                };
+                let snap = vd.snapshot(&txn);
+                let path = view::path_in(&snap, Parent::Folder(dir), name).unwrap();
+                let text = format!("{name}\n");
+                let mut rec = note_in(dir, name, 1, &text);
+                rec.first = Some(path);
+                let id = FileId::generate(env);
+                vd.insert_file(&mut txn, id, &rec);
+                g.notes.insert(id, text);
+            }
+        }
+        let mut pending: Vec<&(u32, &str)> = events.iter().filter(|_| rng.chance(50)).collect();
+        let mut fresh = 0;
+        let steps = rng.below(7) + pending.len();
+        for _ in 0..steps {
+            let snap = vd.snapshot(&doc.transact());
+            let rev = snap.max_rev() + 1;
+            let folders: Vec<FolderId> = snap.folders.keys().copied().collect();
+            let mut txn = doc.transact_mut();
+            let kind = rng.below(100);
+            if kind < 25 && !pending.is_empty() {
+                let (ident, text) = pending.remove(0);
+                let Some((dir, _)) = g.folders.iter().find(|(_, t)| t.ident == *ident) else {
+                    continue;
+                };
+                let name = format!("{}.md", text.trim_end());
+                let path = view::path_in(&snap, Parent::Folder(*dir), &name).unwrap();
+                let mut rec = note_in(*dir, &name, rev, text);
+                rec.first = Some(path);
+                let id = FileId::generate(env);
+                vd.insert_file(&mut txn, id, &rec);
+                g.notes.insert(id, (*text).to_owned());
+            } else if kind < 45 && !folders.is_empty() {
+                let f = folders[rng.below(folders.len())];
+                fresh += 1;
+                let reg = Reg::user(format!("{tag}{fresh}"), rev, snap.folders[&f].name.rev);
+                vd.set_folder_name(&mut txn, f, &reg);
+            } else if kind < 70 && !folders.is_empty() {
+                let f = folders[rng.below(folders.len())];
+                // Not into itself or a folder below it.
+                let inside = |mut c: FolderId| {
+                    for _ in 0..=folders.len() {
+                        if c == f {
+                            return true;
+                        }
+                        match snap.folders[&c].parent.value {
+                            Parent::Folder(up) => c = up,
+                            Parent::Root => return false,
+                        }
+                    }
+                    true
+                };
+                let targets: Vec<Parent> = core::iter::once(Parent::Root)
+                    .chain(folders.iter().filter(|c| !inside(**c)).map(|c| Parent::Folder(*c)))
+                    .filter(|t| *t != snap.folders[&f].parent.value)
+                    .collect();
+                if targets.is_empty() {
+                    continue;
+                }
+                let to = targets[rng.below(targets.len())];
+                let reg = Reg::user(to, rev, snap.folders[&f].parent.rev);
+                vd.set_folder_parent(&mut txn, f, &reg);
+            } else if kind < 85 {
+                fresh += 1;
+                let id = FolderId::generate(env);
+                let parent = if folders.is_empty() || rng.chance(40) {
+                    Parent::Root
+                } else {
+                    Parent::Folder(folders[rng.below(folders.len())])
+                };
+                vd.insert_folder(
+                    &mut txn,
+                    id,
+                    &FolderRec {
+                        name: Reg::user(format!("{tag}{fresh}"), rev, 0),
+                        parent: Reg::user(parent, rev, 0),
+                        state: FolderState::Live,
+                    },
+                );
+                made.insert(id, (format!("{tag}{fresh}"), parent));
+                let ident = 100 + u32::from(tag as u8) * 100 + fresh;
+                g.folders.insert(
+                    id,
+                    Truth {
+                        ident,
+                        renamed: false,
+                        moved: false,
+                    },
+                );
+            } else if !folders.is_empty() && !g.notes.is_empty() {
+                let notes: Vec<FileId> = g.notes.keys().copied().collect();
+                let n = notes[rng.below(notes.len())];
+                let to = Parent::Folder(folders[rng.below(folders.len())]);
+                let rec = &snap.files[&n];
+                if rec.parent.value != to {
+                    vd.set_file_parent(&mut txn, n, &Reg::user(to, rev, rec.parent.rev));
+                }
+            }
+        }
+        // A folder moved away and back is where it was made.
+        let snap = vd.snapshot(&doc.transact());
+        for (f, truth) in &mut g.folders {
+            let (name, parent) = &made[f];
+            truth.renamed = snap.folders[f].name.value != *name;
+            truth.moved = snap.folders[f].parent.value != *parent;
+        }
+        g
+    }
+
+    /// The truth of each shared folder: the folder items it stands for, one per side that
+    /// joined it.
+    type SharedTruth = BTreeMap<FolderId, Vec<Truth>>;
+
+    /// Checks a plan against the truth: every folder pair joins two folders of one
+    /// identity, and the plan writes a folder's `name` or `parent` only onto a folder it
+    /// paired, and only where no side renamed or moved the shared folder.
+    fn check_folder_plan(
+        what: &str,
+        local: (&Provisional, &BTreeMap<FolderId, Truth>),
+        shared: (&Shared, &SharedTruth),
+        plan: &JoinPlan,
+        env: &ManualEnv,
+    ) {
+        let (provisional, l_truth) = local;
+        let (sh, s_truth) = shared;
+        let d = client::load(env, "vault", [sh.vault.as_slice()]).unwrap();
+        let snap = VaultDoc::new(&d).snapshot(&d.transact());
+        let (sview, _) = view::compute(
+            &snap,
+            &LocalFacts {
+                case: CaseMode::Exact,
+                past_gone: BTreeSet::new(),
+            },
+        );
+        let mut items: BTreeMap<FolderId, Vec<Truth>> = BTreeMap::new();
+        for (f, truth) in s_truth {
+            let node = sview.folder_into.get(f).copied().unwrap_or(*f);
+            items.entry(node).or_default().extend(truth.iter().copied());
+        }
+        for (l, s) in &plan.folders {
+            let lt = l_truth[l];
+            assert!(
+                items[s].iter().any(|t| t.ident == lt.ident),
+                "{what}: local {:?} ({lt:?}) paired with shared {:?} ({:?})",
+                provisional.view.folders.get(l),
+                sview.folders.get(s),
+                items[s]
+            );
+        }
+        let after = planned(sh, plan, env);
+        for (s, before) in &snap.folders {
+            let now = &after.folders[s];
+            let l = plan.folders.iter().find(|(_, x)| *x == s).map(|(l, _)| *l);
+            let renamed: fn(&Truth) -> bool = |t| t.renamed;
+            let moved: fn(&Truth) -> bool = |t| t.moved;
+            for (written, renamed, field) in [
+                (now.name.value != before.name.value, renamed, "name"),
+                (now.parent.value != before.parent.value, moved, "parent"),
+            ] {
+                if !written {
+                    continue;
+                }
+                let theirs = items.get(s).into_iter().flatten().any(renamed);
+                assert!(
+                    l.is_some() && !theirs,
+                    "{what}: the shared {field} of {:?} written over a change ({:?})",
+                    sview.folders.get(s),
+                    items.get(s)
+                );
+            }
+        }
+    }
+
+    /// A side as a provisional vault, every note at its genesis.
+    fn provisional_of(g: &Grown, env: &ManualEnv) -> Provisional {
+        let notes = g
+            .notes
+            .iter()
+            .map(|(id, text)| {
+                let state = doc(env, text, text);
+                (*id, LocalNote { state, first: None })
+            })
+            .collect();
+        Provisional::of(&full_state(&g.doc), notes, BTreeMap::new(), env).unwrap()
+    }
+
+    /// The advisor's N1: on small folder trees with known identities, grown on three sides
+    /// by renames, moves, new folders, moved notes and notes made later, every folder pair
+    /// a join makes joins two folders of one identity, and no folder register it writes
+    /// replaces a rename or a move made before. In half the runs the shared vault is A's
+    /// with B's join in it, and C joins that. `ROBSIDIAN_FOLDER_RUNS` sets the number of
+    /// runs.
+    #[test]
+    fn folder_pairs_join_one_folder() {
+        let runs: u64 = std::env::var("ROBSIDIAN_FOLDER_RUNS")
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(400);
+        let mut noted = 0;
+        for seed in 0..runs {
+            let env = ManualEnv::new(0xF0_1D00 + seed);
+            let mut rng = Rng(seed);
+            let events: Vec<(u32, &str)> = ["e0\n", "e1\n", "e2\n", "e3\n"]
+                .iter()
+                .map(|text| (TREE[rng.below(TREE.len())].1, *text))
+                .collect();
+            let a = grow(&env, &mut rng, 'A', &events);
+            let b = grow(&env, &mut rng, 'B', &events);
+            let shared = Shared {
+                vault: full_state(&a.doc),
+                notes: a
+                    .notes
+                    .iter()
+                    .map(|(id, t)| (*id, doc(&env, t, t)))
+                    .collect(),
+            };
+            let s_truth: SharedTruth = a.folders.iter().map(|(f, t)| (*f, vec![*t])).collect();
+            let pb = provisional_of(&b, &env);
+            let plan = plan_join(&pb, &shared, CaseMode::Exact, &env).unwrap();
+            check_folder_plan(
+                &format!("seed {seed}, B"),
+                (&pb, &b.folders),
+                (&shared, &s_truth),
+                &plan,
+                &env,
+            );
+            noted += plan.through.len();
+            if !rng.chance(50) {
+                continue;
+            }
+            let c = grow(&env, &mut rng, 'C', &events);
+            let mut s2_truth = s_truth.clone();
+            for (l, t) in &b.folders {
+                match plan.folders.get(l) {
+                    Some(s) => s2_truth.get_mut(s).unwrap().push(*t),
+                    None => {
+                        s2_truth.insert(*l, vec![*t]);
+                    }
+                }
+            }
+            let mut notes = shared.notes.clone();
+            for (id, t) in &b.notes {
+                notes.entry(*id).or_insert_with(|| doc(&env, t, t));
+            }
+            let shared2 = Shared {
+                vault: client::merge([shared.vault.as_slice(), plan.vault.as_slice()]).unwrap(),
+                notes,
+            };
+            let pc = provisional_of(&c, &env);
+            let plan = plan_join(&pc, &shared2, CaseMode::Exact, &env).unwrap();
+            check_folder_plan(
+                &format!("seed {seed}, C"),
+                (&pc, &c.folders),
+                (&shared2, &s2_truth),
+                &plan,
+                &env,
+            );
+            noted += plan.through.len();
+        }
+        assert!(runs < 100 || noted > runs as usize / 10, "{noted} pairs through notes");
     }
 }

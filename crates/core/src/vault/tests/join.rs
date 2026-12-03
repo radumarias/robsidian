@@ -641,8 +641,10 @@ fn e32b_two_notes_from_one_template_stay_two() {
 }
 
 /// E32c: a folder renamed on one side before attaching. Both notes were created at
-/// `Projects/Ideas.md`, so step 3 matches them: one note. The joiner's files follow the
-/// shared values, and the other folder is left behind (Known limit 23).
+/// `Projects/Ideas.md`, so step 3 matches them: one note. Step 4 pairs the two folders
+/// through it (P1-02o): one folder `Work`, whichever side renamed it. Before P1-02o the
+/// other folder was left behind (Known limit 23), and when B renamed the folder the note
+/// went back to `Projects`.
 #[test]
 fn e32c_a_folder_renamed_on_one_side_still_matches() {
     for by_b in [false, true] {
@@ -661,19 +663,15 @@ fn e32c_a_folder_renamed_on_one_side_still_matches() {
         let report = b.join(&a);
         assert_eq!(report.aliases.get(&fb), Some(&fa));
         assert_eq!(report.rule(fa), Some(Rule::R0));
+        let b_had = if by_b { "Work" } else { "Projects" };
+        assert_eq!(report.through, BTreeSet::from([Device::path(b_had)]));
         converge(&a, &b);
-        let at = if by_b {
-            "Projects/Ideas.md"
-        } else {
-            "Work/Ideas.md"
-        };
+        let at = "Work/Ideas.md";
         for d in [&a, &b] {
             assert_eq!(paths(d), BTreeSet::from([at.to_owned()]));
             assert_eq!(d.file(at).as_deref(), Some("ideas\n"));
-            assert_eq!(
-                d.folders(),
-                BTreeSet::from(["Projects".to_owned(), "Work".to_owned()])
-            );
+            assert_eq!(d.folders(), BTreeSet::from(["Work".to_owned()]));
+            assert_eq!(d.dirs(), BTreeSet::from(["Work".to_owned()]));
         }
     }
 }
@@ -818,8 +816,10 @@ fn notes_named(d: &Device, stem: &str) -> BTreeSet<String> {
 /// above it, also into a folder A already had) and joins, so the note enters the shared
 /// vault through step 5; C and D hold it unrenamed and join: one note, at B's path. In the
 /// order C, B, D, C's note enters the shared vault at its first path and B's is matched to
-/// it, as in E32 (the note takes B's name) and E32c with the joiner's folder rename
-/// (Known limit 23: the note stays in `Projects`).
+/// it, as in E32 (the note takes B's name) and E32c with the joiner's folder rename: B's
+/// `Work` is paired with C's `Projects` through the note, and B's name is written on it
+/// (P1-02o; before it, Known limit 23 left the note in `Projects`). Every device ends with
+/// one folder `Work`.
 #[test]
 fn a_later_joiner_still_reads_the_first_joiners_rename() {
     for (folder, a_has_work, b_first) in [
@@ -868,11 +868,19 @@ fn a_later_joiner_still_reads_the_first_joiners_rename() {
             assert_eq!(rec.name.base, u64::from(!folder), "{what}: {rec:?}");
             assert_eq!(rec.parent.base, 0, "{what}: {rec:?}");
         }
-        let at = match (b_first, folder) {
-            (true, _) | (false, false) => new,
-            (false, true) => old,
-        };
+        let at = new;
         for dev in [&a, &b, &c, &d] {
+            if folder {
+                // When A had a `Work` of its own, B's `Work` was matched to it by path, and
+                // the shared note's folder was never at `Projects`: its `name`, never
+                // written, is not the first path's. C's `Projects` is not paired, and stays
+                // (Known limit 30).
+                let mut want = BTreeSet::from(["Work".to_owned()]);
+                if a_has_work {
+                    want.insert("Projects".to_owned());
+                }
+                assert_eq!(dev.folders(), want, "{what}");
+            }
             assert_eq!(
                 notes_named(dev, "Ideas"),
                 BTreeSet::from([at.to_owned()]),
