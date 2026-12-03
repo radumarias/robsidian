@@ -882,7 +882,8 @@ to a conflict copy.
 The file write follows storage.md's op log, with P1-02a's records:
 
 1. If the text, encoded with the envelope, has the disk record's SHA-256, there is
-   nothing to write: commit a new base (the document's state) and an empty tail.
+   nothing to write: commit a new base (the document's state) and an empty tail, and the
+   envelope the bytes decode with into the disk record.
 2. Encode it with the envelope.
 3. **Op log step 1**, one private-state transaction: the `FileOp::Write { file_id, path,
    old_hash, new_hash }` entry (`old_hash` from the disk record), and the candidate: the
@@ -898,7 +899,7 @@ The file write follows storage.md's op log, with P1-02a's records:
    took that file for the note's own write changed outside.
 5. **Op log step 3**, in memory as soon as step 2 returns, committed with the next
    private-state transaction: the new disk record (the returned `FileStat`, `new_hash`,
-   the envelope), the candidate as the new base, the tail updates it covers dropped, the
+   the envelope the written bytes decode with), the candidate as the new base, the tail updates it covers dropped, the
    entry and the candidate removed.
 
 Recovery at open, for a `Write` entry left over (storage.md's table, with P1-02a's
@@ -2303,14 +2304,12 @@ its registers as before.
     with the next change of bytes; P1-02l takes away only the deletes a change settles,
     since taking away one that waits for the change it saw (E34d) would undo it. Nothing is
     lost. Found by P1-02l's review (N1). P4-02's row decides when its key may be dropped.
-26. After the core writes a note's file, the disk record keeps the envelope of the file
-    as it was before the write, not the envelope of the bytes written (`write_note` in
-    `vault/flush.rs`). For a file with mixed line endings, the exceptions then name the
-    old lines: when the write added or removed lines above an exception, the base's text
-    encoded with the record's envelope no longer has the record's hash, so step 6 of
-    [Merging a change](#merging-a-change) finds the base changed, and a conflicting
-    outside change becomes a conflict copy instead of a scratch merge. Nothing is lost.
-    Found by P1-02j; left to row P1-02q.
+
+Known limit 26 (after a write, the disk record kept the envelope of the file as it was
+before the write, so a conflicting outside change to a file with mixed line endings
+became a conflict copy instead of a scratch merge) was fixed by P1-02q
+([Writing the file](#writing-the-file) and
+[Changes made by P1-02q](#changes-made-by-p1-02q)); the number is not reused.
 
 Known limit 27 (a twin group's member whose record is suspended, its file bytes that are
 not UTF-8, lost those bytes on a device where the keeper had its own file: its text was in
@@ -2935,6 +2934,24 @@ Considered and not used:
 - **The joiner's first paths in private state**, as P1-02i considered: they cover only the
   joiner's side, and a later joiner needs the first joiner's.
 
+## Changes made by P1-02q
+
+P1-02q ([#244](https://github.com/radumarias/robsidian/issues/244)) fixes Known limit 26.
+
+| # | Was | Now | Why |
+|---|---|---|---|
+| 1 | After a write, the disk record kept the envelope the bytes were encoded with: that of the file before the write | The record keeps the envelope the written bytes decode with, on both write paths, and also when the bytes are the file's already ([Writing the file](#writing-the-file), steps 1 and 5) | The exceptions name breaks by index. A line added or removed above an exception moves it, and the old envelope then names the wrong break. Step 6 of [Merging a change](#merging-a-change) checks that the base, encoded with the record's envelope, has the record's hash. With the old envelope it did not, and a conflicting outside change became a conflict copy |
+
+The envelope used to encode the bytes is unchanged: it is still read from the file as it
+is at each write. Only the record changes. Recovery of a write cut off by a crash already
+read the envelope from the bytes. The layout of private state is unchanged.
+
+`known_limit_26_record_keeps_envelope_of_bytes_written` runs on both backends. A note
+with mixed line endings gets a line added above its exception, then removed, each written
+and followed by an in-app edit and a conflicting outside change. Each time it checks the
+scratch merge and no conflict copy, and after every write that the record's envelope is
+the one the file's bytes decode with. Before the fix it made a conflict copy.
+
 ## Changes made by P1-02r
 
 P1-02r ([#245](https://github.com/radumarias/robsidian/issues/245)) fixes Known limit 27:
@@ -2953,9 +2970,9 @@ of an attachment member: beside the keeper, whatever the keeper's state.
 
 What does not change: a member whose file can stand for the keeper still does, a suspended
 one included; its record then becomes the keeper's, and the bytes stay in that file (E5a).
-Random runs make no file that is not UTF-8, so they do not reach this path. Two tests do: `a_suspended_members_bytes_are_kept_when_its_keeper_has_a_file_here`
-(the row's case) and `a_suspended_members_bytes_are_kept_when_its_keeper_is_trashed` (Known
-limit 13's case).
+Random runs make no file that is not UTF-8, so they do not reach this path. Two tests do:
+`a_suspended_members_bytes_are_kept_when_its_keeper_has_a_file_here` (the row's case) and
+`a_suspended_members_bytes_are_kept_when_its_keeper_is_trashed` (Known limit 13's case).
 
 Considered and not used: **the copy beside the member's own entry.** The member shows
 nowhere, and its `name` may be a rename the group dropped (Known limit 10). The keeper's

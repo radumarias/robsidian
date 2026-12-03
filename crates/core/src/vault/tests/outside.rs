@@ -3,6 +3,7 @@
 use super::*;
 use crate::api::{ErrorCode, Event, FileId, Origin};
 use crate::model::Hash;
+use crate::model::envelope;
 use crate::model::genesis::genesis_id;
 use crate::model::vaultdoc::FileState;
 use crate::vault::model::NoteSignal;
@@ -267,6 +268,115 @@ fn e21f_crlf_kept_until_no_line_break_is_left() {
         d.append(id, "\n");
         d.settle();
         assert_eq!(d.bytes("c.md").unwrap(), b"N1w\n");
+    }
+}
+
+/// The note's disk record holds the hash of its file's bytes and the envelope they decode
+/// with (P1-02q).
+fn assert_record_is_the_files(d: &Device, id: FileId, path: &str) {
+    let bytes = d.bytes(path).unwrap();
+    let envelope::Decoded::Text { envelope, .. } = envelope::decode(&bytes) else {
+        panic!("not UTF-8");
+    };
+    let record = d.run(async { d.vault.inner().model.lock().await.files[&id].clone() });
+    assert_eq!(record.hash, Hash::of(&bytes));
+    assert_eq!(record.envelope, Some(envelope));
+}
+
+/// An in-app edit not written yet, and an outside change to the same line of `path`:
+/// `line` becomes `mine` in the app and `theirs` outside. The merge by hunks conflicts, so
+/// step 6 makes the scratch merge: both survive, in Yjs's order, and no conflict copy is
+/// made. Returns the note's text.
+fn conflicting_outside_change(
+    d: &Device,
+    id: FileId,
+    path: &str,
+    line: &str,
+    mine: &str,
+    theirs: &str,
+) -> String {
+    let text = d.text(id);
+    let at = text.find(line).unwrap();
+    d.edit(id, |t, txn| {
+        use yrs::Text;
+        let at = u32::try_from(at).unwrap();
+        t.remove_range(txn, at, u32::try_from(line.len()).unwrap());
+        t.insert(txn, at, mine);
+    });
+    assert!(dirty(d, id));
+    let bytes = d.bytes(path).unwrap();
+    let at = bytes.windows(line.len()).position(|w| w == line.as_bytes());
+    let at = at.unwrap();
+    let mut outside = bytes[..at].to_vec();
+    outside.extend_from_slice(theirs.as_bytes());
+    outside.extend_from_slice(&bytes[at + line.len()..]);
+    let events = d.events(|d| {
+        d.write_outside(path, &outside);
+        check(d, path);
+    });
+    assert!(
+        !events.iter().any(|e| matches!(e,
+            Event::Warning { error } if error.fields().code == ErrorCode::ConflictCopy)),
+        "{events:?}"
+    );
+    assert_eq!(d.tree().into_keys().collect::<Vec<_>>(), vec![path]);
+    let merged = d.text(id);
+    let both = [format!("{mine}{theirs}"), format!("{theirs}{mine}")];
+    assert!(
+        both.iter().any(|b| merged == text.replacen(line, b, 1)),
+        "{merged:?}"
+    );
+    // The scratch merge writes the file at once.
+    let envelope::Decoded::Text { text: written, .. } = envelope::decode(&d.bytes(path).unwrap())
+    else {
+        panic!("not UTF-8");
+    };
+    assert_eq!(written, merged);
+    assert_record_is_the_files(d, id, path);
+    merged
+}
+
+/// Known limit 26, fixed by P1-02q. A note with mixed line endings gets an in-app edit
+/// that adds a line above its exception, and is written: the exception moves from the
+/// second break to the third. A second in-app edit is not written yet, and an outside
+/// change conflicts with it. The disk record keeps the envelope of the bytes written, so
+/// the base still has the record's hash and step 6 makes the scratch merge. Before
+/// P1-02q the record kept the envelope of the file before the write, and the outside
+/// change became a conflict copy. Then the same with a line removed above the exception.
+#[test]
+fn known_limit_26_record_keeps_envelope_of_bytes_written() {
+    for backend in [Backend::Memory, Backend::Colocated] {
+        let env = env(26);
+        let mut d = Device::new(&env, backend);
+        d.write_outside("x.md", b"a\r\nb\nc\r\n");
+        d.run(d.vault.rescan()).unwrap();
+        let id = d.id("x.md");
+        assert_record_is_the_files(&d, id, "x.md");
+        // A line added above the exception, and written.
+        d.insert(id, 0, "z\n");
+        d.settle();
+        assert_eq!(d.bytes("x.md").unwrap(), b"z\r\na\r\nb\nc\r\n");
+        assert_record_is_the_files(&d, id, "x.md");
+        conflicting_outside_change(&d, id, "x.md", "c", "C", "Q");
+        d.settle();
+        assert!(!dirty(&d, id));
+        assert_record_is_the_files(&d, id, "x.md");
+        // A line removed above the exception, and written.
+        d.edit(id, |t, txn| {
+            use yrs::Text;
+            t.remove_range(txn, 0, 2);
+        });
+        d.settle();
+        let bytes = d.bytes("x.md").unwrap();
+        assert!(bytes.starts_with(b"a\r\nb\n"), "{bytes:?}");
+        assert_record_is_the_files(&d, id, "x.md");
+        conflicting_outside_change(&d, id, "x.md", "a", "A", "W");
+        d.settle();
+        assert!(!dirty(&d, id));
+        assert_record_is_the_files(&d, id, "x.md");
+        // The record is stored as it is held.
+        d.restart();
+        assert_record_is_the_files(&d, id, "x.md");
     }
 }
 
