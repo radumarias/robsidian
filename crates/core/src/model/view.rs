@@ -654,6 +654,7 @@ mod tests {
             genesis: Some(rev * 1000 + 7),
             blob: None,
             marks: BTreeMap::new(),
+            first: None,
         }
     }
 

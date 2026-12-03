@@ -181,6 +181,7 @@ pub(crate) fn new_note_rows(
         genesis: genesis_id(text),
         blob: None,
         marks: std::collections::BTreeMap::new(),
+        first: genesis_id(text).map(|_| path.clone()),
     };
     let id = FileId::generate(&*m.env);
     let commit = m.change_vault(source, |vd, txn| {
@@ -201,6 +202,7 @@ pub(crate) fn new_note_rows(
 pub(crate) fn new_note_at(
     m: &mut Model,
     old: &FileRec,
+    at: &VaultPath,
     text: &str,
     source: Source,
     also: impl FnOnce(&VaultDoc, &mut yrs::TransactionMut<'_>),
@@ -214,6 +216,7 @@ pub(crate) fn new_note_at(
         genesis: genesis_id(text),
         blob: None,
         marks: std::collections::BTreeMap::new(),
+        first: genesis_id(text).map(|_| at.clone()),
     };
     let id = FileId::generate(&*m.env);
     let commit = m.change_vault(source, |vd, txn| {
@@ -565,7 +568,7 @@ async fn overwrite_entry(
         if let Some((text, envelope)) = note_text {
             // E22 (b) by the API: the bytes-held note is trashed, a new note made.
             let del = Delete::of_bytes(false, rec.blob.as_ref(), hash);
-            let (new_id, mut rows) = new_note_at(m, &rec, &text, Source::Local, |vd, txn| {
+            let (new_id, mut rows) = new_note_at(m, &rec, &at, &text, Source::Local, |vd, txn| {
                 vd.delete_file(txn, id, &del);
             });
             rows.push(Row::DeleteFile(id));
@@ -640,6 +643,7 @@ async fn new_bytes_entry(
             u64::try_from(bytes.len()).unwrap_or(u64::MAX),
         )),
         marks: std::collections::BTreeMap::new(),
+        first: None,
     };
     let id = FileId::generate(&*m.env);
     let commit = m.change_vault(Source::Local, |vd, txn| {

@@ -93,6 +93,7 @@ fn copy_rows(m: &mut Model, id: FileId, beside: FileId) -> Result<Option<(VaultP
             seen: Vec::new(),
         }),
         marks: std::collections::BTreeMap::new(),
+        first: None,
     };
     let commit = m.change_vault(Source::Repair, |vd, txn| vd.insert_file(txn, copy, &new));
     let mut rows: Vec<Row> = commit.into_iter().map(Row::Commit).collect();

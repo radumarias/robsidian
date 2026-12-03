@@ -1765,7 +1765,9 @@ and P1-02l, both merged.
 > Known limit 22 is gone from the note.
 
 The design is [Changes made by P1-02s](document-model.md#changes-made-by-p1-02s). This
-section was written for the advisor's review before the code.
+section was written for the advisor's review before the code and revised after it
+([Advisor review (P1-02s)](document-model.md#advisor-review-p1-02s)): N1 to N7, and the
+answers to the eight questions.
 
 ### The rule
 
@@ -1776,24 +1778,24 @@ the registers and the view. A pair with the same genesis, each the only one with
 the unmatched notes of its side, is kept apart when both first paths are known and their
 keys differ; otherwise it is matched, and step 3's registers run as before.
 
-Step 5 inserts each unmatched local note with `first` set to the local note's first path
-as step 3 reads it. Its `base` on `name` is 1 when the local `name` has `base` above 0; on
-`parent` when the local `parent` has; and, only when no first path is known (so no
-`first` is written), on `parent` when neither has, as P1-02i does.
+Step 5 inserts each unmatched local note with a genesis with `first` set to the local
+note's first path as step 3 reads it, whatever its form (N4). Its `base` on `name` is 1
+when the local `name` has `base` above 0; on `parent` when the local `parent` has; and,
+only when no first path is known (so no `first` is written), on `parent` when neither has,
+as P1-02i does.
 
 ### In the code
 
 | Where | Change |
 |---|---|
-| `model/vaultdoc.rs` | `FORMAT` 4. `const FIRST: &str = "first"`. `FileRec.first: Option<VaultPath>`. `insert_file` writes `("first", Any::String)` when it is `Some`; a debug assertion that it is only on a note with a genesis. `decode_file` reads it: absent, not a string, or not a valid `VaultPath` is `None`, and the entry still decodes. No setter. The module comment and `FORMAT`'s say what format 4 adds. A test-only switch, `write_format_3()` for the current thread, makes `ensure_format` write 3 and `insert_file` leave `first` out, so that device tests can make a format-3 vault |
-| `model/join.rs` | `fn first_of(s, view, id) -> Option<VaultPath>`: `rec.first`, else `first_path`. `created_apart` uses it on both sides. `first_path_marks` drops its third case when `first_of` the local note is `Some`. Step 5's `FileRec` takes `first: first_of(local)` for a note with a genesis. A join's note copy takes its own path |
-| `vault/ops.rs` | `new_note_rows` sets `first` to `path`; `new_note_at` takes the old entry's path in the view (a new argument from its two callers) |
+| `model/vaultdoc.rs` | `FORMAT` 4. `const FIRST: &str = "first"`. `FileRec.first: Option<VaultPath>`. `insert_file` writes `("first", Any::String)` when it is `Some`, with a debug assertion that it is only on a note with a genesis. `decode_file` reads it: absent, not a string, or not a valid `VaultPath` is `None`, and the entry still decodes. No setter. A test-only switch, `write_format_3(on)` for the current thread, makes `ensure_format` write 3 and `insert_file` leave `first` out, so that tests can make a format-3 vault |
+| `model/join.rs` | `first_of(s, view, id)`: `rec.first`, else `first_path`. `created_apart` reads it on both sides. `first_for(l)`: `first_of` the local note for a note with a genesis, whatever its form (N4); step 5's `FileRec` takes it. `first_path_marks` marks the third case only when `first_for` is `None`. A join's note copy takes its own path |
+| `vault/ops.rs` | `new_note_rows` sets `first` to `path` when the text has a genesis; `new_note_at` takes the path of the file it takes, a new argument (N3): `at` in `write_file`, `path` in an outside change (`vault/outside.rs`) |
 | `vault/scan.rs` | `new_entry` sets `first` to the file's path for a note with a genesis |
-| `vault/attachments.rs`, `ops::write_file`'s bytes entry, `model/view.rs` tests, `vault/tests/path_map.rs` | `first: None` in their `FileRec` literals (no genesis) |
+| `vault/attachments.rs`, `ops::write_file`'s bytes entry, `model/view.rs` and `model/vaultdoc.rs` test helpers | `first: None` (no genesis) |
 
 No change to the API, events, warnings, the index, persistence or the op log. `first` is
-in no `Debug` output that leaves the core: errors carry ids and paths the API already
-shows.
+in no output that leaves the core.
 
 ### Crash windows
 
@@ -1807,22 +1809,27 @@ shows.
 
 | Test | Checks |
 |---|---|
-| `model::join` `step_3_reads_first_paths` | Pairs from one template text, the shared one at `Meeting Ana.md` and the local one at `Meeting Bob.md`, each with `first`: kept apart when the local one was renamed, moved, under a folder renamed after it, renamed by a repair (written, and only decided by the view), and when the shared one was renamed, or added by an earlier joiner with a `base` 1 mark. A note and its renamed copy (both `first` `Ideas.md`): matched when renamed here, there, moved, or under a folder renamed on either side (E32, E32a, E32c shapes). One side without `first` (format 3): P1-02i's rule, a renamed note matched and an unrenamed pair kept apart. A `first` that does not decode: matched. Fails with `first` not read |
-| `model::join` `step_5_copies_the_first_path` | The entry step 5 adds has the local `first`; `base` 1 on `name` for a note renamed here, on `parent` for one moved here; no `base` 1 for one under a folder renamed after it; for a format-3 local note renamed here, no `first` and P1-02i's marks |
-| `model::vaultdoc` `first_round_trips_and_a_bad_one_is_none` | Written and read back; absent, a number, and `"../x.md"` read as `None` with the entry decoded |
-| `vault/tests/join.rs` `template_notes_stay_two_whatever_moved` | Done when. A has `Meeting Ana.md`, B `Meeting Bob.md`, one template text. Variants: B renamed its note to `Plan.md`; B moved it into `Archive/`; B's note is in `Projects/`, renamed to `Work` after the note was made; A renamed its note instead. B joins: no alias, no rule; after converging both devices show both notes, each with its own text. Each fails on `main` |
-| `vault/tests/join.rs` `a_template_note_an_earlier_joiner_renamed_stays_apart` | Done when. A has nothing; B has `Meeting Ana.md` renamed `Plan.md` and joins; C has `Meeting Bob.md` and joins: C's id is kept, and all three show `Plan.md` and `Meeting Bob.md`. Fails on `main` |
-| E32, E32a, E32c, `a_later_joiner_still_reads_the_first_joiners_rename`, `a_later_joiners_rename_is_kept_over_the_first_joiners_move` | Done when: unchanged, and pass. The last one's folder variant now keeps C's rename through the shared `name` at `base` 0 as before |
-| `vault/tests/join.rs` `a_format_3_vault_opens_and_joins` | Done when. B's provisional vault is made under `write_format_3()`: format 3, no `first`. B is reopened by a format-4 core: it opens read-write, and its first write raises `meta.format` to 4 and leaves the old entries without `first`. B holds `Ideas.md` renamed `Ideas 2025.md` and the unrenamed `Meeting Bob.md`; A (format 4) holds `Ideas.md` and `Meeting Ana.md`. B joins: `Ideas` matched (E32), the template notes kept apart. Also the other way: A's vault made under the switch, B format 4 |
-| `vault/tests/twins.rs` | `FORMAT` is 4 |
-| `join_random_runs` | `Born` keeps the note's first path. The oracle: step 2 by exact path; else a note whose first text is unique among the unmatched notes of both sides is matched exactly when the two first paths are equal by key. The third device's shared side keeps each note's first path: A's own, B's for a note B added, and the copy's path for a copy, so `unsure` is empty. The statistics count pairs kept apart with a rename on a side, and pairs matched through a rename; 64 runs must reach both. Fails with `first` not read |
+| `model::join` `step_3_reads_first_paths` | Done when. Pairs from one template text, each with `first`, kept apart: the local note renamed, moved, under a folder renamed after it, renamed by a written repair; the shared one renamed by the view's repair (storage ignoring case), renamed, or added by an earlier joiner with a `base` 1 mark. Matched: E32, E32a, E32c with the folder renamed on either side, first paths equal by key, and N1's two template notes made at one path and renamed apart. One side without `first` (format 3): an unrenamed pair kept apart, a renamed note on either side matched |
+| `model::join` `step_5_copies_the_first_path` | The entry step 5 adds has the local `first`; `base` 1 on `name` for a note renamed here, on `parent` for one moved here; none for one under a folder renamed after it; for format-3 notes, the first path from the registers when known, else none, with P1-02i's marks; an empty note, none |
+| `model::vaultdoc` `first_round_trips_and_a_bad_one_is_none` | Written and read back; a number, `"../x.md"`, `""` and a removed key read as `None` with the entry decoded; under `write_format_3`, format 3 and no `first`, raised to 4 by `ensure_format` |
+| `vault/tests/join.rs` `template_notes_stay_two_whatever_moved` | Done when. A has `Meeting Ana.md`, B `Meeting Bob.md`, one template text. Variants: B renamed its note to `Plan.md`; B moved it into `Archive/`; B's note in `Projects/`, renamed `Work` after the note was made; A renamed its note instead. B joins: no alias, no rule, B's id kept; both devices show both notes, each with its text |
+| `vault/tests/join.rs` `a_template_note_an_earlier_joiner_renamed_stays_apart` | Done when. A has `Other.md`; B has `Meeting Ana.md` renamed `Plan.md` and joins; C has `Meeting Bob.md` and joins: no alias on either join, the shared entry's `first` is `Meeting Ana.md` with `base` 1 on its `name`, and all three show both notes |
+| `vault/tests/join.rs` `first_stays_through_renames_moves_and_repairs` | N7, on a device: `first` unchanged after a rename, a move and a folder rename; two devices creating `x.md` with two texts, after the clash repair, both keep `x.md`; an import gets its path, an attachment and an empty note none |
+| `vault/tests/join.rs` `a_format_3_vault_opens_and_joins` | Done when. One side's vault is made under `write_format_3`: format 3, no `first`, `Ideas.md` renamed `Ideas 2025.md`, and `Meeting Bob.md`. It is restarted by this core: read-write; an import raises `meta.format` to 4, gives the new note a `first` and leaves the old ones without. The other side holds `Ideas.md` and `Meeting Ana.md`. B joins: `Ideas` matched (E32 or E32a through the registers), the template notes kept apart. Both ways round |
+| E32, E32a, E32c, `a_later_joiner_still_reads_the_first_joiners_rename`, `a_later_joiners_rename_is_kept_over_the_first_joiners_move` | Done when: pass. The first of them now checks that step 5 copies B's first path and marks only the `name` B renamed, and no register under the folder B renamed |
+| `vault/tests/twins.rs` `a_new_vault_is_format_four` | `FORMAT` is 4 |
+| `join_random_runs` | `Born` keeps each note's first path. The oracle: step 2 by exact path; else a note whose first text is unique among the unmatched notes of both sides is matched exactly when the two first paths are equal. The third device's shared side keeps each note's first path: A's own (also for a note B matched into it), B's for a note B added, a copy's path for a copy, so the `unsure` set is gone. The statistics count pairs kept apart, those of them with a rename on a side, and pairs matched through a rename; 64 runs must reach all three |
+
+With `first` not read in step 3 (`first_of` taking only the registers), the two model
+tests, the template and earlier-joiner device tests, `a_later_joiner_still_reads_the_first_joiners_rename`
+and the 64 random joins fail.
 
 ### Changes to other files
 
 | File | Change |
 |---|---|
-| `docs/design/document-model.md` | Decision 9; the first path in [Words used here](document-model.md#words-used-here); the vault document's shape (`meta.format` 4, the `first` key), rules 5 and 6 and the meaning of `base`; [Matching](document-model.md#matching) steps 3 and 5; [Why step 3 compares first paths](document-model.md#why-step-3-compares-first-paths) (what `first` decides, the format-3 fallback, what it gives up); E32b to E32d where they name the registers; Known limit 22 removed with the convention; the P2-04 and S-01 requirement rows; the vault document's size at 10,000 notes, measured again; [Changes made by P1-02s](document-model.md#changes-made-by-p1-02s) and the advisor's review |
-| `docs/plan/tasks-v1.md` | Nothing, unless the review changes the row |
+| `docs/design/document-model.md` | Decision 9; the first path in [Words used here](document-model.md#words-used-here); the vault document's shape (`meta.format` 4, the `first` key, the size at 10,000 notes), rule 5 and the meaning of `base`; [Matching](document-model.md#matching) steps 3 and 5; [Why step 3 compares first paths](document-model.md#why-step-3-compares-first-paths); E32b and E32c; Known limit 17's remainder; Known limit 22 removed with the convention and N1's case; Known limit 28; the P2-04, P1-02o, S-01, P4-01 and P4-02 requirement rows; [Changes made by P1-02s](document-model.md#changes-made-by-p1-02s) and [Advisor review (P1-02s)](document-model.md#advisor-review-p1-02s) |
+| `docs/plan/tasks-v1.md`, `docs/plan/tasks-after-v1.md` | The advisor's Q8: first paths added to the work of S-01, P4-01 and P4-02; P1-02o's work names the key and its encoding. The issue texts for #130, #72, #73 and #242 are prepared for the owner, not applied |
 
 ### Checks
 
@@ -1836,25 +1843,17 @@ ROBSIDIAN_JOIN_RUNS=2000 cargo test --release -p robsidian-core --lib join_rando
 cargo build -p robsidian-core -p robsidian-core-wasm --target wasm32-unknown-unknown
 ```
 
-### Questions for the advisor
+All pass: `cargo fmt --check`, clippy, `cargo test --lib` (450 passed, 4 ignored), the
+10,000 random runs in release, the strict 20,000 from run 0 in release, the 2,000 random
+joins in release (every rule; 412 pairs kept apart, 145 of them with a rename on a side;
+93 matched through a rename; 491 runs with a third device, 3 of its notes matched through
+a first path step 5 copied), and the wasm32 build of the core and core-wasm.
 
-1. `first` as the plain path inside the encrypted vault document, or a hash of its key?
-   The plain path keeps a title the user renamed away, on every device of the vault, until
-   P4-02's purge. A hash hides it from reading but not from a guess, and freezes the key
-   function.
-2. `first` only on notes with a non-null genesis, the only entries step 3 reads? Or on
-   every file entry, for a later row that matches attachments by first path?
-3. Step 5: keep `base` 1 where the joiner really renamed or moved the note, and drop the
-   third case once `first` is written, as proposed? Or keep P1-02i's marks unchanged, or
-   drop them all?
-4. The rename carried by another tool before the other device's import (both moved before
-   the join) now shows twice, where P1-02i matched it. Accept it as given up, or also match
-   when one note's first path is the other's current path, which covers half of it?
-5. Format-3 entries read in place by the registers, with no backfill when the format is
-   raised: agreed?
-6. The twin merge keeps its `base` 0 test and does not read `first`: agreed as out of
-   this row?
-7. An undecodable `first` reads as unknown (err toward matching) and the entry still
-   decodes, unlike an undecodable `name`: agreed?
-8. Is the S-01 requirement (treat `first` as `name`, and as a possible old title) the
-   right place for the privacy point, or should it go to P4-01's threat model too?
+### Plan review (P1-02s)
+
+The advisor's review of the plan, and what was done about each point, is the note's
+[Advisor review (P1-02s)](document-model.md#advisor-review-p1-02s). The questions this
+section asked were answered there: the plain path (Q1); only notes with a genesis, and
+P1-02o told the key (Q2); step 5's marks as proposed (Q3); the carried rename as Known
+limit 28 (Q4); no backfill (Q5); the twin merge out of this row (Q6); an undecodable
+`first` as unknown (Q7); requirements on S-01, P4-01 and P4-02 (Q8).

@@ -428,6 +428,7 @@ fn new_entry(
         name: Reg::user(path.file_name().to_owned(), rev, 0),
         parent: Reg::user(parent, rev, 0),
         deletes: std::collections::BTreeMap::new(),
+        first: genesis.is_some().then(|| path.clone()),
         genesis,
         blob,
         marks: std::collections::BTreeMap::new(),
