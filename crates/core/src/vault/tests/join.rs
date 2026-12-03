@@ -17,12 +17,12 @@ use std::sync::Arc;
 
 use super::sessions::Editor;
 use super::*;
-use crate::api::{DeleteMode, DocEvent, ErrorCode, ErrorKind, Event, FileId};
+use crate::api::{DeleteMode, DocEvent, ErrorCode, ErrorKind, Event, FileId, VaultPath};
 use crate::env::ManualEnv;
 use crate::model::client;
 use crate::model::join::Rule;
 use crate::model::text::Applied;
-use crate::model::vaultdoc::FileState;
+use crate::model::vaultdoc::{FileState, Reg};
 use crate::storage::{MemoryOptions, OpKind};
 use crate::vault::join::JoinReport;
 use crate::vault::replica::SyncItem;
@@ -1243,6 +1243,297 @@ fn e33_a_note_deleted_on_one_side() {
     }
 }
 
+/// The files of the E32e fixture, in `Projects`: a note step 3 matches, an attachment, a
+/// note with an empty first text, a note held as bytes, two notes from one text and an
+/// attachment in a subfolder.
+const E32E: [(&str, &[u8]); 7] = [
+    ("Ideas.md", b"ideas\n"),
+    ("plot.png", b"\x89plot"),
+    ("Empty.md", b""),
+    ("Bin.md", b"\xff\xfe not text"),
+    ("t1.md", b"same\n"),
+    ("t2.md", b"same\n"),
+    ("Assets/logo.png", b"\x89logo"),
+];
+
+/// The E32e fixture: A and B import `Archive/keep.md` and [`E32E`] in `Projects`, and then
+/// A (or B, `by_b`) renames `Projects` to `to`, or moves it into `Archive` when `to` is
+/// `Archive/Projects`. A is attached. Returns each file's ids on A and B.
+fn renamed_folder(
+    seed: u64,
+    backend: Backend,
+    by_b: bool,
+    to: &str,
+) -> (Device, Device, Vec<(FileId, FileId)>) {
+    let env = env_at(seed);
+    let (a, b) = two(&env, backend);
+    import_both(&a, &b, "Archive/keep.md", "keep\n");
+    let ids = E32E
+        .iter()
+        .map(|(name, bytes)| {
+            let path = format!("Projects/{name}");
+            a.import(&path, bytes);
+            b.import(&path, bytes);
+            (a.id(&path), b.id(&path))
+        })
+        .chain([(a.id("Archive/keep.md"), b.id("Archive/keep.md"))])
+        .collect();
+    let d = if by_b { &b } else { &a };
+    d.run(d.vault.rename_folder(
+        Device::path("Projects"),
+        Device::path(to),
+        RenameOptions::default(),
+    ))
+    .unwrap();
+    d.settle();
+    attach(&a);
+    (a, b, ids)
+}
+
+/// The folders E32e ends with, under `to`.
+fn e32e_folders(to: &str) -> BTreeSet<String> {
+    BTreeSet::from(["Archive".to_owned(), to.to_owned(), format!("{to}/Assets")])
+}
+
+/// E32e (P1-02o, the row's Done when): a folder renamed or moved on one side before
+/// attaching is one folder after the join, with each entry once. A or B renames `Projects`
+/// to `Work`, or moves it into `Archive`, a folder both have. B joins: each of B's entries
+/// is an alias of A's, with no copy; `Ideas.md`, `t1.md` and `t2.md` are R0 and `Empty.md`
+/// R1. After converging, both devices show each entry once in one folder, at the new
+/// place, with their bytes there, and no folder at the old one, in the view or on
+/// storage; a rescan then changes nothing. The events B sees name the folder renamed, not
+/// deleted and made (the advisor's N7).
+#[test]
+fn a_folder_renamed_before_the_join_is_one_folder() {
+    for (by_b, to) in [
+        (false, "Work"),
+        (true, "Work"),
+        (false, "Archive/Projects"),
+        (true, "Archive/Projects"),
+    ] {
+        let what = format!("by B {by_b}, to {to}");
+        let (a, b, ids) = renamed_folder(0x0D32E0, Backend::Memory, by_b, to);
+        let bin = ids[3];
+        // `Bin.md` is held as bytes on both.
+        assert!(a.snapshot().0.files[&bin.0].blob.is_some(), "{what}");
+        assert!(b.snapshot().0.files[&bin.1].blob.is_some(), "{what}");
+        let b_had = if by_b { to } else { "Projects" };
+        let (report, events) = join_with_events(&b, &a);
+        assert_eq!(
+            report.aliases,
+            ids.iter().map(|(fa, fb)| (*fb, *fa)).collect(),
+            "{what}"
+        );
+        assert!(report.copies.is_empty(), "{what}: {:?}", report.copies);
+        for (i, rule) in [(0, Rule::R0), (2, Rule::R1), (4, Rule::R0), (5, Rule::R0)] {
+            assert_eq!(report.rule(ids[i].0), Some(rule), "{what}: {}", E32E[i].0);
+        }
+        assert_eq!(
+            report.through,
+            BTreeSet::from([
+                Device::path(b_had),
+                Device::path(&format!("{b_had}/Assets"))
+            ]),
+            "{what}"
+        );
+        let folder_events: Vec<&Event> = events
+            .iter()
+            .filter(|e| {
+                matches!(
+                    e,
+                    Event::FolderCreated { .. }
+                        | Event::FolderRenamed { .. }
+                        | Event::FolderDeleted { .. }
+                )
+            })
+            .collect();
+        if by_b {
+            assert!(folder_events.is_empty(), "{what}: {folder_events:?}");
+        } else {
+            assert!(
+                matches!(
+                    folder_events.as_slice(),
+                    [Event::FolderRenamed { from, to: new, .. }]
+                        if from.as_str() == "Projects" && new.as_str() == to
+                ),
+                "{what}: {folder_events:?}"
+            );
+        }
+        converge(&a, &b);
+        let want: BTreeSet<String> = E32E
+            .iter()
+            .map(|(name, _)| format!("{to}/{name}"))
+            .chain(["Archive/keep.md".to_owned()])
+            .collect();
+        for d in [&a, &b] {
+            assert_eq!(paths(d), want, "{what}");
+            assert_eq!(d.folders(), e32e_folders(to), "{what}");
+            assert_eq!(d.dirs(), e32e_folders(to), "{what}");
+            for (name, bytes) in E32E {
+                assert_eq!(
+                    d.bytes(&format!("{to}/{name}")).as_deref(),
+                    Some(bytes),
+                    "{what}: {name}"
+                );
+            }
+        }
+        for mut d in [a, b] {
+            let before = (d.view(), d.tree(), d.snapshot().0);
+            d.run(d.vault.rescan()).unwrap();
+            d.settle();
+            assert_eq!((d.view(), d.tree(), d.snapshot().0), before, "{what}");
+            d.restart();
+            assert_eq!((d.view(), d.tree()), (before.0, before.1), "{what}");
+        }
+    }
+}
+
+/// E33 in a folder renamed on one side (P1-02o, the advisor's Q4 and N6): B deleted
+/// `Projects/Old.md` while provisional, and A renamed `Projects` to `Work`. The folders
+/// are paired through `Ideas.md`, and step 6 looks for B's tombstone in the paired folder:
+/// A's `Work/Old.md` at its genesis is trashed; edited, it stays.
+#[test]
+fn e33_in_a_folder_renamed_on_one_side() {
+    for edited in [false, true] {
+        let env = env_at(0x0D33E);
+        let (a, b) = two(&env, Backend::Memory);
+        let (ia, ib) = import_both(&a, &b, "Projects/Ideas.md", "ideas\n");
+        let (oa, ob) = import_both(&a, &b, "Projects/Old.md", "old\n");
+        if edited {
+            a.append(oa, "- A1a\n");
+        }
+        a.run(a.vault.rename_folder(
+            Device::path("Projects"),
+            Device::path("Work"),
+            RenameOptions::default(),
+        ))
+        .unwrap();
+        a.settle();
+        b.run(b.vault.delete(ob, DeleteMode::Trash)).unwrap();
+        b.settle();
+        attach(&a);
+        let report = b.join(&a);
+        assert_eq!(report.aliases.get(&ib), Some(&ia));
+        assert_eq!(report.aliases.get(&ob), Some(&oa));
+        converge(&a, &b);
+        for d in [&a, &b] {
+            assert_eq!(d.folders(), BTreeSet::from(["Work".to_owned()]));
+            if edited {
+                assert_eq!(
+                    paths(d),
+                    BTreeSet::from(["Work/Ideas.md".to_owned(), "Work/Old.md".to_owned()])
+                );
+                assert_eq!(d.file("Work/Old.md").as_deref(), Some("old\n- A1a\n"));
+            } else {
+                assert_eq!(paths(d), BTreeSet::from(["Work/Ideas.md".to_owned()]));
+            }
+        }
+        let trashed = if edited { vec![] } else { vec![oa] };
+        assert_eq!(report.trashed, trashed);
+    }
+}
+
+/// The advisor's B2 (P1-02o): B renamed `Projects` to `Work` and joins a vault with no
+/// such folder, so its folder is added with its `name` marked as written. C renamed its
+/// `Projects` to `Job` and joins next: the folders are paired through `Ideas.md`, and the
+/// shared name stays B's, as E32's third case keeps the shared name of a note both
+/// renamed. Every device ends with one folder `Work`.
+#[test]
+fn a_later_joiners_folder_rename_keeps_the_first_joiners() {
+    let env = env_at(0x0D32F);
+    let a = Device::new(&env, Backend::Memory);
+    a.import("Other.md", b"other\n");
+    let b = later_joiner(
+        &env,
+        "Projects/Ideas.md",
+        Before::FolderRenamed,
+        "Work/Ideas.md",
+    );
+    let c = later_joiner(
+        &env,
+        "Projects/Ideas.md",
+        Before::FolderRenamed,
+        "Job/Ideas.md",
+    );
+    attach(&a);
+    let reports = join_in_turn(&a, &[&b, &c]);
+    assert!(reports[0].through.is_empty());
+    assert_eq!(reports[1].through, BTreeSet::from([Device::path("Job")]));
+    let snapshot = a.snapshot().0;
+    let names: Vec<&Reg<String>> = snapshot.folders.values().map(|f| &f.name).collect();
+    assert!(
+        matches!(names.as_slice(), [name] if name.value == "Work" && name.base > 0),
+        "{names:?}"
+    );
+    for d in [&a, &b, &c] {
+        assert_eq!(d.folders(), BTreeSet::from(["Work".to_owned()]));
+        assert_eq!(d.dirs(), BTreeSet::from(["Work".to_owned()]));
+        assert_eq!(
+            notes_named(d, "Ideas"),
+            BTreeSet::from(["Work/Ideas.md".to_owned()])
+        );
+    }
+}
+
+/// The advisor's N10 (P1-02o): a crash at every point of the E32e join, on both
+/// backends, with A's rename (B's folder is renamed on storage after the commit) and with
+/// B's move (the join writes the shared folder's `parent`, and nothing moves on B's
+/// storage). Whenever it stops, B's bytes are in some file; after a restart, and the join
+/// again if it had not committed, B ends as the join with no crash leaves it.
+#[test]
+fn a_folder_renamed_before_the_join_crash_sweep() {
+    for (backend, by_b, to) in [
+        (Backend::Memory, false, "Work"),
+        (Backend::Colocated, false, "Work"),
+        (Backend::Memory, true, "Archive/Projects"),
+        (Backend::Colocated, true, "Archive/Projects"),
+    ] {
+        let what = format!("{backend:?}, by B {by_b}");
+        let (a, mut b, _) = renamed_folder(0x0D32E1, backend, by_b, to);
+        b.join(&a);
+        b.restart();
+        let want = mixed_outcome(&b);
+        assert_eq!(want.0.len(), E32E.len() + 1, "{what}");
+        let mut finished = false;
+        let mut points = 0;
+        for n in 0..400 {
+            let (a, mut b, _) = renamed_folder(0x0D32E1, backend, by_b, to);
+            b.crash_after(n);
+            let result = b.run(b.vault.attach_as_joiner(a.everything()));
+            let crashed = b.crash.crashed();
+            b.revive();
+            if crashed {
+                points += 1;
+                let tree = b.tree();
+                for (name, bytes) in E32E {
+                    assert!(
+                        tree.values().any(|kept| kept.as_slice() == bytes),
+                        "{what}, crash at {n}: {name} lost: {tree:?}"
+                    );
+                }
+            } else {
+                result.unwrap();
+            }
+            b.restart();
+            if !b.attached() {
+                b.join(&a);
+                b.restart();
+            }
+            assert_eq!(mixed_outcome(&b), want, "{what}, crash at {n}");
+            assert_eq!(b.op_rows(), 0, "{what}, crash at {n}");
+            converge(&a, &b);
+            if !crashed {
+                finished = true;
+                break;
+            }
+        }
+        assert!(finished, "{what}: the sweep never finished");
+        // The commit, and after a rename its moves on storage.
+        let least = if by_b { 1 } else { 3 };
+        assert!(points >= least, "{what}: {points} crash points");
+    }
+}
+
 /// Folders match by path and the joiner's entries the shared vault lacks join it with
 /// their own ids, in the matched folder.
 #[test]
@@ -1685,6 +1976,8 @@ struct Side {
     notes: BTreeMap<FileId, Born>,
     /// A rename of a note or a folder succeeded.
     renamed: bool,
+    /// The rename of `e` to `f` succeeded.
+    folder_renamed: bool,
 }
 
 /// One device's provisional history of one random run: imports, edits with unique
@@ -1692,8 +1985,9 @@ struct Side {
 fn random_side(d: &Device, rng: &mut Rng, tag: char, next: &mut u32) -> Side {
     let mut side = Side::default();
     // The folder rename draws from its own generator, so that the runs make the cases they
-    // made before it was added.
+    // made before it was added; so do the entries P1-02o added.
     let mut folder_rng = Rng(rng.0 ^ 0xF01D_E500);
+    let mut extra_rng = Rng(rng.0 ^ 0x0E0E_0600);
     for name in NAMES {
         if !rng.chance(70) {
             continue;
@@ -1750,9 +2044,30 @@ fn random_side(d: &Device, rng: &mut Rng, tag: char, next: &mut u32) -> Side {
             }
         }
     }
+    // Entries in `e` (P1-02o): a note whose first text is mostly one of its own, so that
+    // step 3 matches it and step 4 pairs the folder through it, and may be empty or another
+    // note's; and an attachment, which step 3 cannot match.
+    if extra_rng.chance(70) {
+        let first = if extra_rng.chance(70) {
+            "Epsilon\n"
+        } else {
+            FIRSTS[extra_rng.below(FIRSTS.len() as u64)]
+        };
+        d.import("e/n6.md", first.as_bytes());
+        side.notes.insert(
+            d.id("e/n6.md"),
+            Born {
+                first: first.to_owned(),
+                at: "e/n6.md".to_owned(),
+                moved: false,
+            },
+        );
+    }
+    if extra_rng.chance(50) {
+        d.import("e/a2.png", BYTES[extra_rng.below(3)]);
+    }
     record_unrecorded(d, &mut side);
-    // A folder renamed: the notes in it were made before, so their first paths are not
-    // known; a note made in it afterwards has a known one.
+    // A folder renamed, and a note made in it afterwards.
     if folder_rng.chance(25)
         && d.run(d.vault.rename_folder(
             Device::path("e"),
@@ -1763,6 +2078,7 @@ fn random_side(d: &Device, rng: &mut Rng, tag: char, next: &mut u32) -> Side {
     {
         d.settle();
         side.renamed = true;
+        side.folder_renamed = true;
         for (id, path) in d.view() {
             if path.starts_with("f/")
                 && let Some(born) = side.notes.get_mut(&id)
@@ -1778,6 +2094,19 @@ fn random_side(d: &Device, rng: &mut Rng, tag: char, next: &mut u32) -> Side {
                 Born {
                     first: first.to_owned(),
                     at: "f/n5.md".to_owned(),
+                    moved: false,
+                },
+            );
+        }
+        // A folder made at the old name (P1-02o, the advisor's Q6): paths first.
+        if extra_rng.chance(30) {
+            let first = FIRSTS[extra_rng.below(FIRSTS.len() as u64)];
+            d.import("e/n7.md", first.as_bytes());
+            side.notes.insert(
+                d.id("e/n7.md"),
+                Born {
+                    first: first.to_owned(),
+                    at: "e/n7.md".to_owned(),
                     moved: false,
                 },
             );
@@ -1861,6 +2190,89 @@ struct JoinStats {
     /// with the third device's note where it was made: matched through the first path step
     /// 5 copied.
     matched_by_first: usize,
+    /// Joins where the joiner's folder `e` or `f` and the shared one were at two paths, and
+    /// step 4 paired them through a note (P1-02o).
+    folders_paired: usize,
+    /// Of those at two paths, the joins where nothing paired them (Known limit 30).
+    folders_split: usize,
+}
+
+/// Step 4 through notes, as the test models it (P1-02o): the folder `e` or `f` each side
+/// shows, when it shows one of them only.
+fn the_folder(d: &Device) -> Option<String> {
+    let dirs: Vec<String> = d
+        .folders()
+        .into_iter()
+        .filter(|p| p == "e" || p == "f")
+        .collect();
+    match dirs.as_slice() {
+        [one] => Some(one.clone()),
+        _ => None,
+    }
+}
+
+/// Whether `path` is directly in folder `dir`.
+fn in_dir(path: &str, dir: &str) -> bool {
+    path.strip_prefix(dir)
+        .and_then(|rest| rest.strip_prefix('/'))
+        .is_some_and(|rest| !rest.contains('/'))
+}
+
+/// The pair step 4 makes through notes, as the test models it: when the two sides show
+/// their folder at two paths (`dirs`, from [`the_folder`]), `Some` of whether a note step
+/// 3 matched (in `aliases`, at two paths) is directly in both. Every note in the folders
+/// was made there, and none was moved into them, so its vote is known; the runs make no
+/// folder below `e`. When paired, step 2 runs again in the pair: an entry of the joiner's
+/// still unmatched is matched to the shared one of its name, notes and attachments alike.
+fn folder_pair(
+    a: &BTreeMap<FileId, String>,
+    b: &BTreeMap<FileId, String>,
+    dirs: (Option<&str>, Option<&str>),
+    aliases: &mut BTreeMap<FileId, Option<FileId>>,
+) -> Option<bool> {
+    let (Some(x), Some(y)) = dirs else {
+        return None;
+    };
+    if x == y {
+        return None;
+    }
+    let paired = aliases
+        .iter()
+        .any(|(fb, fa)| fa.is_some_and(|fa| in_dir(&b[fb], y) && in_dir(&a[&fa], x)));
+    if paired {
+        let taken: BTreeSet<FileId> = aliases.values().flatten().copied().collect();
+        let left: BTreeMap<&str, FileId> = a
+            .iter()
+            .filter(|(id, p)| in_dir(p, x) && !taken.contains(id))
+            .map(|(id, p)| (&p[x.len() + 1..], *id))
+            .collect();
+        for (fb, path) in b {
+            if in_dir(path, y)
+                && aliases.get(fb).is_none_or(Option::is_none)
+                && let Some(fa) = left.get(&path[y.len() + 1..])
+            {
+                aliases.insert(*fb, Some(*fa));
+            }
+        }
+    }
+    Some(paired)
+}
+
+/// After the join and the exchanges: one folder at `f` when step 4 paired the two, both
+/// otherwise, on every device and on its storage.
+fn check_folder_pair(seed: u64, paired: Option<bool>, devices: &[&Device]) {
+    let Some(paired) = paired else {
+        return;
+    };
+    for d in devices {
+        for dirs in [d.folders(), d.dirs()] {
+            let (e, f) = (dirs.contains("e"), dirs.contains("f"));
+            assert!(
+                f && e != paired,
+                "seed {seed}: paired {paired}, folders {dirs:?}"
+            );
+        }
+    }
 }
 
 /// The aliases the test expects for B's visible notes, from its own record of both sides: a
@@ -1964,19 +2376,42 @@ fn join_run(seed: u64) -> JoinStats {
         markers: live.len(),
         ..JoinStats::default()
     };
-    let expected = expected_aliases((&side_a, &view_a), (&side_b, &view_b), &mut stats);
+    let mut expected = expected_aliases((&side_a, &view_a), (&side_b, &view_b), &mut stats);
+    let (dir_a, dir_b) = (the_folder(&a), the_folder(&b));
+    let paired = folder_pair(
+        &view_a,
+        &view_b,
+        (dir_a.as_deref(), dir_b.as_deref()),
+        &mut expected,
+    );
+    match paired {
+        Some(true) => stats.folders_paired += 1,
+        Some(false) => stats.folders_split += 1,
+        None => {}
+    }
     attach(&a);
     let report = b.join(&a);
+    // Step 4 pairs through notes only a folder renamed on one side (the advisor's N8), and
+    // in these runs exactly the one the model pairs.
+    let through: BTreeSet<VaultPath> = match (paired, &dir_b) {
+        (Some(true), Some(dir)) => BTreeSet::from([Device::path(dir)]),
+        _ => BTreeSet::new(),
+    };
+    assert_eq!(report.through, through, "seed {seed}");
+    if !side_a.folder_renamed && !side_b.folder_renamed {
+        assert!(report.through.is_empty(), "seed {seed}");
+    }
     for (id, to) in &expected {
         assert_eq!(
             report.aliases.get(id),
             to.as_ref(),
             "seed {seed}: B's {} ({:?})",
             view_b[id],
-            side_b.notes[id].first
+            side_b.notes.get(id).map(|born| &born.first)
         );
     }
     converge(&a, &b);
+    check_folder_pair(seed, paired, &[&a, &b]);
     if !side_a.renamed && !side_b.renamed {
         // Nothing renamed: step 3 matched nothing, so every path either side showed is
         // shown, with the copies, less the notes step 6 trashed.
@@ -2002,23 +2437,35 @@ fn join_run(seed: u64) -> JoinStats {
         own.push((c, attachment_bytes(c)));
         let shared = shared_side(&a, &side_a, &side_b);
         let (view_s, view_c) = (a.view(), c.view());
-        let expected = expected_aliases(
+        let mut expected = expected_aliases(
             (&shared, &view_s),
             (&side_c, &view_c),
             &mut JoinStats::default(),
         );
+        let (dir_s, dir_c) = (the_folder(&a), the_folder(c));
+        let paired_c = folder_pair(
+            &view_s,
+            &view_c,
+            (dir_s.as_deref(), dir_c.as_deref()),
+            &mut expected,
+        );
         let report = c.join(&a);
+        let through: BTreeSet<VaultPath> = match (paired_c, &dir_c) {
+            (Some(true), Some(dir)) => BTreeSet::from([Device::path(dir)]),
+            _ => BTreeSet::new(),
+        };
+        assert_eq!(report.through, through, "seed {seed}: C");
         for (id, to) in &expected {
             assert_eq!(
                 report.aliases.get(id),
                 to.as_ref(),
                 "seed {seed}: C's {} ({:?})",
                 view_c[id],
-                side_c.notes[id].first
+                side_c.notes.get(id).map(|born| &born.first)
             );
             if let Some(to) = to
                 && view_s[to] != view_c[id]
-                && !side_c.notes[id].moved
+                && side_c.notes.get(id).is_some_and(|born| !born.moved)
                 && side_b.notes.get(to).is_some_and(|born| born.moved)
             {
                 stats.matched_by_first += 1;
@@ -2030,6 +2477,7 @@ fn join_run(seed: u64) -> JoinStats {
         }
         assert_converged(&a, &b);
         assert_converged(&a, c);
+        check_folder_pair(seed, paired_c, &[&a, &b, c]);
         assert_eq!(c.op_rows(), 0, "seed {seed}");
         stats.third += 1;
     }
@@ -2067,17 +2515,22 @@ fn join_random_runs() {
         all.matched_by_rename += one.matched_by_rename;
         all.third += one.third;
         all.matched_by_first += one.matched_by_first;
+        all.folders_paired += one.folders_paired;
+        all.folders_split += one.folders_split;
     }
     eprintln!(
         "{runs} joins: {} markers, rules {:?}, {} pairs kept apart ({} with a rename), {} \
-         matched by a rename; {} third joins, {} notes matched through a first path",
+         matched by a rename; {} third joins, {} notes matched through a first path; {} \
+         folders paired through a note, {} split",
         all.markers,
         all.rules,
         all.kept_apart,
         all.kept_apart_moved,
         all.matched_by_rename,
         all.third,
-        all.matched_by_first
+        all.matched_by_first,
+        all.folders_paired,
+        all.folders_split
     );
     if runs >= 64 {
         // The runs reach every rule, with text to lose, and both outcomes of step 3.
@@ -2088,5 +2541,8 @@ fn join_random_runs() {
             all.markers
         );
         assert!(all.kept_apart > 0 && all.kept_apart_moved > 0 && all.matched_by_rename > 0);
+        // Step 4 both pairs a folder renamed on one side through a note and leaves one
+        // with no such note split (P1-02o).
+        assert!(all.folders_paired > 0 && all.folders_split > 0);
     }
 }

@@ -522,7 +522,9 @@ impl Planner<'_> {
         left.sort_by(|a, b| (depth(&a.1), &a.1).cmp(&(depth(&b.1), &b.1)));
         let mut by_parent: BTreeMap<FolderId, Vec<(FolderId, VaultPath)>> = BTreeMap::new();
         for (id, path) in left {
-            if let Some(up) = path.parent().and_then(|dir| self.local.view.folder_at(&dir))
+            if let Some(up) = path
+                .parent()
+                .and_then(|dir| self.local.view.folder_at(&dir))
                 && let Ok(name) = VaultPath::new(path.file_name())
             {
                 by_parent.entry(up).or_default().push((id, name));
@@ -2232,24 +2234,36 @@ mod tests {
                 (dm, dir("Mine", 1, 0, 1, 0)),
             ],
             vec![
-                (ids[0], at(note_in(dl, "Plan.md", 1, "plan\n"), "Projects/Plan.md")),
+                (
+                    ids[0],
+                    at(note_in(dl, "Plan.md", 1, "plan\n"), "Projects/Plan.md"),
+                ),
                 (ids[1], renamed),
                 (ids[2], at(note_in(dl, "x.md", 1, "b\n"), "Projects/x.md")),
                 (ids[3], at(note_in(dm, "own.md", 1, "own\n"), "Mine/own.md")),
                 (ids[4], gone),
                 (ids[5], attachment("img.png", Parent::Root, 1, b"\x89same")),
-                (ids[6], attachment("pic.png", Parent::Folder(dl), 1, b"\x89B")),
+                (
+                    ids[6],
+                    attachment("pic.png", Parent::Folder(dl), 1, b"\x89B"),
+                ),
             ],
         );
         let shared_side: Side = (
             vec![(ds, dir("Projects", 1, 0, 1, 0))],
             vec![
-                (ids[7], at(note_in(ds, "Plan.md", 1, "plan\n"), "Projects/Plan.md")),
+                (
+                    ids[7],
+                    at(note_in(ds, "Plan.md", 1, "plan\n"), "Projects/Plan.md"),
+                ),
                 (ids[8], at(note("Ideas.md", 1, 0, "ideas\n"), "Ideas.md")),
                 (ids[9], at(note_in(ds, "x.md", 1, "a\n"), "Projects/x.md")),
                 (ids[10], at(note("Old.md", 1, 0, "old\n"), "Old.md")),
                 (ids[11], attachment("img.png", Parent::Root, 1, b"\x89same")),
-                (ids[12], attachment("pic.png", Parent::Folder(ds), 1, b"\x89A")),
+                (
+                    ids[12],
+                    attachment("pic.png", Parent::Folder(ds), 1, b"\x89A"),
+                ),
             ],
         );
         let (loc, sh) = sides(
@@ -2263,10 +2277,7 @@ mod tests {
                     (ids[3], "own\n", "own\n- mine\n"),
                     (ids[4], "old\n", "old\n"),
                 ],
-                &[
-                    (ids[5], record(b"\x89same")),
-                    (ids[6], record(b"\x89B")),
-                ],
+                &[(ids[5], record(b"\x89same")), (ids[6], record(b"\x89B"))],
             ),
             (
                 &shared_side,
@@ -2293,7 +2304,802 @@ mod tests {
             .map(|t| format!("{t} }}"))
             .expect("through last");
         let pinned = Hash::of(text.as_bytes());
-        assert_eq!(format!("{pinned:?}"), "d56f8dbc7e2b", "{snap:#?} {rest:#?}");
+        assert_eq!(format!("{pinned:?}"), "03c9e60de0dd", "{snap:#?} {rest:#?}");
+    }
+
+    // -----------------------------------------------------------------------------------
+    // P1-02o: step 4 through notes, step 2 again and step 6 below such a pair.
+
+    /// The texts the step 4 cases' notes are born with.
+    const BORN: [&str; 4] = ["t\n", "u\n", "v\n", "w\n"];
+
+    /// The text a note of the step 4 cases was born with: one of [`BORN`].
+    fn born(rec: &FileRec) -> &'static str {
+        BORN.iter()
+            .find(|t| genesis_id(t) == rec.genesis)
+            .copied()
+            .expect("a step 4 note")
+    }
+
+    /// A folder made at `rev` in `up`, its `name` written at `rev` over `base` and its
+    /// `parent` at `parent_rev` over `parent_base`.
+    fn dir_in(
+        up: FolderId,
+        name: &str,
+        rev: u64,
+        base: u64,
+        parent_rev: u64,
+        parent_base: u64,
+    ) -> FolderRec {
+        let mut rec = dir(name, rev, base, parent_rev, parent_base);
+        rec.parent.value = Parent::Folder(up);
+        rec
+    }
+
+    /// `rec` moved into `to` at `rev` over the `parent` it was made with.
+    fn moved_to(mut rec: FileRec, to: Parent, rev: u64) -> FileRec {
+        rec.parent = Reg::user(to, rev, rec.parent.rev);
+        rec
+    }
+
+    /// The shared side's view.
+    fn shared_view(sh: &Shared, env: &ManualEnv) -> View {
+        let d = client::load(env, "vault", [sh.vault.as_slice()]).unwrap();
+        let snap = VaultDoc::new(&d).snapshot(&d.transact());
+        view::compute(
+            &snap,
+            &LocalFacts {
+                case: CaseMode::Exact,
+                past_gone: BTreeSet::new(),
+            },
+        )
+        .0
+    }
+
+    /// Plans `local` against `shared`, every note at its genesis (one of [`BORN`]): the
+    /// plan, the planned shared snapshot and the shared view before the plan.
+    fn plan_folders(env: &ManualEnv, local: &Side, shared: &Side) -> (JoinPlan, Snapshot, View) {
+        let notes = |side: &Side| -> Vec<(FileId, &'static str, &'static str)> {
+            side.1
+                .iter()
+                .filter(|(_, r)| r.kind == FileKind::Note)
+                .map(|(id, r)| (*id, born(r), born(r)))
+                .collect()
+        };
+        let (loc, sh) = sides(
+            env,
+            (local, &notes(local), &[]),
+            (shared, &notes(shared)),
+            CaseMode::Exact,
+        );
+        let plan = plan_join(&loc, &sh, CaseMode::Exact, env).unwrap();
+        let snap = planned(&sh, &plan, env);
+        (plan, snap, shared_view(&sh, env))
+    }
+
+    /// The advisor's B1, B3 and N2 (P1-02o): which folders step 4 pairs through the notes
+    /// step 3 matched, one case at a time. Local folders are `dir_id(1..)`, shared ones
+    /// `dir_id(11..)`; a note was made at `rev` 1 unless said.
+    #[test]
+    #[allow(clippy::too_many_lines, reason = "one block per case")]
+    fn step_4_pairs_folders_through_notes() {
+        let env = ManualEnv::new(40);
+        let (l1, l2, l3, l4, l7) = (dir_id(1), dir_id(2), dir_id(3), dir_id(4), dir_id(7));
+        let (s1, s2, s3, s4, s5) = (dir_id(11), dir_id(12), dir_id(13), dir_id(14), dir_id(15));
+        let (s6, s7, s8, s9, s10) = (dir_id(16), dir_id(17), dir_id(18), dir_id(19), dir_id(20));
+        let n = |f: FolderId, first: &str| at(note_in(f, "N.md", 1, "t\n"), first);
+        let m = |f: FolderId, first: &str| at(note_in(f, "M.md", 1, "u\n"), first);
+        let pairs = |plan: &JoinPlan| plan.folders.clone();
+
+        // Paired: renamed there. The shared name is kept and nothing is written.
+        let (plan, snap, _) = plan_folders(
+            &env,
+            &(
+                vec![(l1, dir("Projects", 1, 0, 1, 0))],
+                vec![(fid(1), n(l1, "Projects/N.md"))],
+            ),
+            &(
+                vec![(s1, dir("Work", 2, 1, 1, 0))],
+                vec![(fid(2), n(s1, "Projects/N.md"))],
+            ),
+        );
+        assert_eq!(pairs(&plan), BTreeMap::from([(l1, s1)]), "renamed there");
+        assert_eq!(plan.through, BTreeSet::from([l1]));
+        assert_eq!(snap.folders[&s1].name, Reg::user("Work".into(), 2, 1));
+
+        // Paired: renamed here. The local name is written over the shared `rev`.
+        let (plan, snap, _) = plan_folders(
+            &env,
+            &(
+                vec![(l1, dir("Work", 2, 1, 1, 0))],
+                vec![(fid(1), n(l1, "Projects/N.md"))],
+            ),
+            &(
+                vec![(s1, dir("Projects", 1, 0, 1, 0))],
+                vec![(fid(2), n(s1, "Projects/N.md"))],
+            ),
+        );
+        assert_eq!(pairs(&plan), BTreeMap::from([(l1, s1)]), "renamed here");
+        assert_eq!(snap.folders[&s1].name.value, "Work");
+        assert_eq!(snap.folders[&s1].name.base, 1);
+
+        // Paired: renamed on both. The shared name is kept.
+        let (plan, snap, _) = plan_folders(
+            &env,
+            &(
+                vec![(l1, dir("Job", 2, 1, 1, 0))],
+                vec![(fid(1), n(l1, "Projects/N.md"))],
+            ),
+            &(
+                vec![(s1, dir("Work", 2, 1, 1, 0))],
+                vec![(fid(2), n(s1, "Projects/N.md"))],
+            ),
+        );
+        assert_eq!(pairs(&plan), BTreeMap::from([(l1, s1)]), "renamed on both");
+        assert_eq!(snap.folders[&s1].name.value, "Work");
+
+        // Paired: moved here into a folder both have. The shared `parent` is written.
+        let (plan, snap, _) = plan_folders(
+            &env,
+            &(
+                vec![
+                    (l2, dir("Archive", 1, 0, 1, 0)),
+                    (l1, dir_in(l2, "Projects", 1, 0, 2, 1)),
+                ],
+                vec![(fid(1), n(l1, "Projects/N.md"))],
+            ),
+            &(
+                vec![
+                    (s2, dir("Archive", 1, 0, 1, 0)),
+                    (s1, dir("Projects", 1, 0, 1, 0)),
+                ],
+                vec![(fid(2), n(s1, "Projects/N.md"))],
+            ),
+        );
+        assert_eq!(
+            pairs(&plan),
+            BTreeMap::from([(l1, s1), (l2, s2)]),
+            "moved here"
+        );
+        assert_eq!(plan.through, BTreeSet::from([l1]));
+        assert_eq!(snap.folders[&s1].parent.value, Parent::Folder(s2));
+
+        // Paired: moved there. The shared `parent` is kept.
+        let (plan, snap, _) = plan_folders(
+            &env,
+            &(
+                vec![
+                    (l2, dir("Archive", 1, 0, 1, 0)),
+                    (l1, dir("Projects", 1, 0, 1, 0)),
+                ],
+                vec![(fid(1), n(l1, "Projects/N.md"))],
+            ),
+            &(
+                vec![
+                    (s2, dir("Archive", 1, 0, 1, 0)),
+                    (s1, dir_in(s2, "Projects", 1, 0, 2, 1)),
+                ],
+                vec![(fid(2), n(s1, "Projects/N.md"))],
+            ),
+        );
+        assert_eq!(
+            pairs(&plan),
+            BTreeMap::from([(l1, s1), (l2, s2)]),
+            "moved there"
+        );
+        assert_eq!(snap.folders[&s1].parent.value, Parent::Folder(s2));
+
+        // Paired: two levels, the note in `Projects/2025` and `Projects` renamed there.
+        let (plan, _, _) = plan_folders(
+            &env,
+            &(
+                vec![
+                    (l1, dir("Projects", 1, 0, 1, 0)),
+                    (l3, dir_in(l1, "2025", 1, 0, 1, 0)),
+                ],
+                vec![(fid(1), n(l3, "Projects/2025/N.md"))],
+            ),
+            &(
+                vec![
+                    (s1, dir("Work", 2, 1, 1, 0)),
+                    (s3, dir_in(s1, "2025", 1, 0, 1, 0)),
+                ],
+                vec![(fid(2), n(s3, "Projects/2025/N.md"))],
+            ),
+        );
+        assert_eq!(
+            pairs(&plan),
+            BTreeMap::from([(l1, s1), (l3, s3)]),
+            "two levels"
+        );
+        assert_eq!(plan.through, BTreeSet::from([l1, l3]));
+
+        // The `rev` bound, on the joiner only: `2025` was moved into `X` at `rev` 2 and the
+        // note made at `rev` 3, so `X` was above it when it was made. Paired here; on the
+        // shared side the level above is not (the advisor's B1 (c)).
+        let mut later = n(l3, "X/2025/N.md");
+        later.name.rev = 3;
+        later.parent.rev = 3;
+        let mut later_s = later.clone();
+        later_s.parent.value = Parent::Folder(s3);
+        let (plan, _, _) = plan_folders(
+            &env,
+            &(
+                vec![
+                    (l4, dir("X", 1, 0, 1, 0)),
+                    (l3, dir_in(l4, "2025", 1, 0, 2, 1)),
+                ],
+                vec![(fid(1), later.clone())],
+            ),
+            &(
+                vec![
+                    (s4, dir("Y", 4, 1, 1, 0)),
+                    (s3, dir_in(s4, "2025", 1, 0, 1, 0)),
+                ],
+                vec![(fid(2), later_s.clone())],
+            ),
+        );
+        assert_eq!(
+            pairs(&plan),
+            BTreeMap::from([(l3, s3), (l4, s4)]),
+            "moved before, here"
+        );
+        let (plan, _, _) = plan_folders(
+            &env,
+            &(
+                vec![
+                    (l4, dir("X", 1, 0, 1, 0)),
+                    (l3, dir_in(l4, "2025", 1, 0, 1, 0)),
+                ],
+                vec![(fid(1), later)],
+            ),
+            &(
+                vec![
+                    (s4, dir("Y", 4, 1, 1, 0)),
+                    (s3, dir_in(s4, "2025", 1, 0, 2, 1)),
+                ],
+                vec![(fid(2), later_s)],
+            ),
+        );
+        assert_eq!(
+            pairs(&plan),
+            BTreeMap::from([(l3, s3)]),
+            "moved before, there"
+        );
+
+        // Not paired above: `2025` was moved into `X` (renamed, so its name cannot be
+        // checked) after the note was made in `Z/2025`.
+        let (plan, _, _) = plan_folders(
+            &env,
+            &(
+                vec![
+                    (l4, dir("X", 2, 1, 1, 0)),
+                    (l3, dir_in(l4, "2025", 1, 0, 3, 1)),
+                ],
+                vec![(fid(1), n(l3, "Z/2025/N.md"))],
+            ),
+            &(
+                vec![
+                    (s5, dir("Z", 1, 0, 1, 0)),
+                    (s3, dir_in(s5, "2025", 1, 0, 1, 0)),
+                ],
+                vec![(fid(2), n(s3, "Z/2025/N.md"))],
+            ),
+        );
+        assert_eq!(
+            pairs(&plan),
+            BTreeMap::from([(l3, s3)]),
+            "moved after, here"
+        );
+
+        // Not paired above: the name of a folder never renamed is not the first path's (the
+        // advisor's B1 (b)). The shared `2025` is in `C`, made there, and the note's first
+        // path says `A`.
+        let (plan, _, _) = plan_folders(
+            &env,
+            &(
+                vec![
+                    (l4, dir("Z", 2, 1, 1, 0)),
+                    (l3, dir_in(l4, "2025", 1, 0, 1, 0)),
+                ],
+                vec![(fid(1), n(l3, "A/2025/N.md"))],
+            ),
+            &(
+                vec![
+                    (s5, dir("C", 1, 0, 1, 0)),
+                    (s3, dir_in(s5, "2025", 1, 0, 1, 0)),
+                ],
+                vec![(fid(2), n(s3, "A/2025/N.md"))],
+            ),
+        );
+        assert_eq!(
+            pairs(&plan),
+            BTreeMap::from([(l3, s3)]),
+            "name not the first path's"
+        );
+
+        // Not paired: the note was moved into the folder on each side.
+        let (plan, _, _) = plan_folders(
+            &env,
+            &(
+                vec![(l1, dir("Projects", 1, 0, 1, 0))],
+                vec![(fid(1), moved_to(n(l1, "N.md"), Parent::Folder(l1), 2))],
+            ),
+            &(
+                vec![(s1, dir("Work", 1, 0, 1, 0))],
+                vec![(fid(2), moved_to(n(s1, "N.md"), Parent::Folder(s1), 2))],
+            ),
+        );
+        assert_eq!(pairs(&plan), BTreeMap::new(), "note moved in");
+
+        // Not paired: a format-3 note (no `first`) under a folder renamed after it.
+        let (plan, _, _) = plan_folders(
+            &env,
+            &(
+                vec![(l1, dir("Projects", 1, 0, 1, 0))],
+                vec![(fid(1), note_in(l1, "N.md", 1, "t\n"))],
+            ),
+            &(
+                vec![(s1, dir("Work", 2, 1, 1, 0))],
+                vec![(fid(2), note_in(s1, "N.md", 1, "t\n"))],
+            ),
+        );
+        assert_eq!(pairs(&plan), BTreeMap::new(), "format 3");
+
+        // Not paired: the votes disagree (one local folder, its notes in two shared ones).
+        let (plan, _, _) = plan_folders(
+            &env,
+            &(
+                vec![(l1, dir("Projects", 1, 0, 1, 0))],
+                vec![
+                    (fid(1), n(l1, "Projects/N.md")),
+                    (fid(3), m(l1, "Projects/M.md")),
+                ],
+            ),
+            &(
+                vec![(s1, dir("Work", 2, 1, 1, 0)), (s2, dir("Job", 2, 1, 1, 0))],
+                vec![
+                    (fid(2), n(s1, "Projects/N.md")),
+                    (fid(4), m(s2, "Projects/M.md")),
+                ],
+            ),
+        );
+        assert_eq!(pairs(&plan), BTreeMap::new(), "votes disagree");
+
+        // Paths first: a shared folder made at the old name is matched by path, and the
+        // vote for the renamed one is ignored.
+        let (plan, _, _) = plan_folders(
+            &env,
+            &(
+                vec![(l1, dir("Projects", 1, 0, 1, 0))],
+                vec![(fid(1), n(l1, "Projects/N.md"))],
+            ),
+            &(
+                vec![
+                    (s1, dir("Work", 2, 1, 1, 0)),
+                    (s2, dir("Projects", 3, 0, 3, 0)),
+                ],
+                vec![(fid(2), n(s1, "Projects/N.md"))],
+            ),
+        );
+        assert_eq!(pairs(&plan), BTreeMap::from([(l1, s2)]), "paths first");
+        assert!(plan.through.is_empty());
+
+        // Votes win below a pair (the advisor's N2): the creator renamed `Projects`, moved
+        // `Projects/2025` to the root and made a new `2025` in the renamed folder. The
+        // joiner's `2025` goes with the moved one, where its note is.
+        let (plan, _, _) = plan_folders(
+            &env,
+            &(
+                vec![
+                    (l1, dir("Projects", 1, 0, 1, 0)),
+                    (l3, dir_in(l1, "2025", 1, 0, 1, 0)),
+                ],
+                vec![
+                    (fid(1), n(l3, "Projects/2025/N.md")),
+                    (fid(3), m(l1, "Projects/M.md")),
+                ],
+            ),
+            &(
+                vec![
+                    (s1, dir("Work", 2, 1, 1, 0)),
+                    (s3, dir("2025", 1, 0, 3, 1)),
+                    (s6, dir_in(s1, "2025", 4, 0, 4, 0)),
+                ],
+                vec![
+                    (fid(2), n(s3, "Projects/2025/N.md")),
+                    (fid(4), m(s1, "Projects/M.md")),
+                ],
+            ),
+        );
+        assert_eq!(
+            pairs(&plan),
+            BTreeMap::from([(l1, s1), (l3, s3)]),
+            "votes below"
+        );
+
+        // Below a pair by name: a folder no note votes for.
+        let (plan, _, _) = plan_folders(
+            &env,
+            &(
+                vec![
+                    (l1, dir("Projects", 1, 0, 1, 0)),
+                    (l3, dir_in(l1, "Sub", 1, 0, 1, 0)),
+                ],
+                vec![(fid(1), n(l1, "Projects/N.md"))],
+            ),
+            &(
+                vec![
+                    (s1, dir("Work", 2, 1, 1, 0)),
+                    (s3, dir_in(s1, "Sub", 1, 0, 1, 0)),
+                ],
+                vec![(fid(2), n(s1, "Projects/N.md"))],
+            ),
+        );
+        assert_eq!(
+            pairs(&plan),
+            BTreeMap::from([(l1, s1), (l3, s3)]),
+            "below by name"
+        );
+        assert_eq!(plan.through, BTreeSet::from([l1, l3]));
+
+        // The advisor's B3: the shared note's `parent` names `Projects` (s9), moved from `G`
+        // into `H`, where a `Projects` (s10) was: the two merge. The level votes for the
+        // folder the view shows, and the walk does not go past a merged folder to `H`.
+        let (plan, _, sview) = plan_folders(
+            &env,
+            &(
+                vec![
+                    (l7, dir("G", 1, 0, 1, 0)),
+                    (l1, dir_in(l7, "Projects", 1, 0, 1, 0)),
+                ],
+                vec![(fid(1), n(l1, "G/Projects/N.md"))],
+            ),
+            &(
+                vec![
+                    (s7, dir("G2", 3, 1, 1, 0)),
+                    (s8, dir("H", 1, 0, 1, 0)),
+                    (s9, dir_in(s8, "Projects", 1, 0, 2, 1)),
+                    (s10, dir_in(s8, "Projects", 1, 0, 1, 0)),
+                ],
+                vec![(fid(2), n(s9, "G/Projects/N.md"))],
+            ),
+        );
+        let keeper = sview.folder_into.get(&s9).copied().unwrap_or(s9);
+        assert!(sview.folders.contains_key(&keeper));
+        assert_eq!(
+            pairs(&plan),
+            BTreeMap::from([(l1, keeper)]),
+            "merged folder"
+        );
+        // A `Projects` (s9) made in `H` at `rev` 2, its `parent` never written, merged into
+        // one made there at `rev` 1 (s10, the keeper). The keeper's registers say nothing of
+        // s9, so the walk stops there, though `H` was renamed and its name cannot be checked.
+        let mut late = n(s9, "H/Projects/N.md");
+        late.name.rev = 3;
+        late.parent.rev = 3;
+        let mut late_l = late.clone();
+        late_l.parent.value = Parent::Folder(l1);
+        let (plan, _, sview) = plan_folders(
+            &env,
+            &(
+                vec![
+                    (l7, dir("H", 1, 0, 1, 0)),
+                    (l1, dir_in(l7, "Projects", 2, 0, 2, 0)),
+                ],
+                vec![(fid(1), late_l)],
+            ),
+            &(
+                vec![
+                    (s8, dir("H2", 4, 1, 1, 0)),
+                    (s9, dir_in(s8, "Projects", 2, 0, 2, 0)),
+                    (s10, dir_in(s8, "Projects", 1, 0, 1, 0)),
+                ],
+                vec![(fid(2), late)],
+            ),
+        );
+        assert_eq!(sview.folder_into.get(&s9), Some(&s10));
+        assert_eq!(
+            pairs(&plan),
+            BTreeMap::from([(l1, s10)]),
+            "merged, made in place"
+        );
+
+        // The advisor's B3: two notes in the two halves of a merged shared folder vote for
+        // one folder.
+        let (plan, _, sview) = plan_folders(
+            &env,
+            &(
+                vec![(l1, dir("Projects", 1, 0, 1, 0))],
+                vec![
+                    (fid(1), n(l1, "Projects/N.md")),
+                    (fid(3), m(l1, "Projects/M.md")),
+                ],
+            ),
+            &(
+                vec![(s1, dir("Work", 2, 1, 1, 0)), (s2, dir("Work", 3, 1, 1, 0))],
+                vec![
+                    (fid(2), n(s1, "Projects/N.md")),
+                    (fid(4), m(s2, "Projects/M.md")),
+                ],
+            ),
+        );
+        let keeper = sview.folder_into.get(&s1).copied().unwrap_or(s1);
+        assert_eq!(sview.folder_into.get(&s2).copied().unwrap_or(s2), keeper);
+        assert_eq!(pairs(&plan), BTreeMap::from([(l1, keeper)]), "two halves");
+    }
+
+    /// Step 2 again under a folder paired through notes (P1-02o): `Projects` renamed `Work`
+    /// on the shared side, `Ideas.md` voting for the pair. Each other entry is matched in
+    /// the paired folder by name, as step 2 matches at one path; without the note that
+    /// votes, each joins as an entry of its own.
+    #[test]
+    #[allow(clippy::too_many_lines, reason = "one fixture, both ways")]
+    fn step_2_runs_again_under_a_folder_paired_through_notes() {
+        let env = ManualEnv::new(41);
+        let (l1, l3, s1, s3) = (dir_id(1), dir_id(3), dir_id(11), dir_id(13));
+        let ids: Vec<FileId> = (1..=18).map(fid).collect();
+        let bin: &[u8] = b"\xff\xfe not text";
+        let bytes_note = |parent: FolderId| {
+            let mut rec = attachment("Bin.md", Parent::Folder(parent), 1, bin);
+            rec.kind = FileKind::Note;
+            rec
+        };
+        for vote in [true, false] {
+            let mut local_files = vec![
+                (
+                    ids[2],
+                    attachment("plot.png", Parent::Folder(l1), 1, b"\x89P"),
+                ),
+                (
+                    ids[4],
+                    attachment("pic.png", Parent::Folder(l1), 1, b"\x89B"),
+                ),
+                (ids[6], note_in(l1, "Empty.md", 1, "")),
+                (ids[8], bytes_note(l1)),
+                (
+                    ids[10],
+                    at(note_in(l1, "t1.md", 1, "same\n"), "Projects/t1.md"),
+                ),
+                (
+                    ids[12],
+                    at(note_in(l1, "t2.md", 1, "same\n"), "Projects/t2.md"),
+                ),
+                (
+                    ids[14],
+                    attachment("x.png", Parent::Folder(l3), 1, b"\x89X"),
+                ),
+                (
+                    ids[16],
+                    at(note_in(l1, "Mine.md", 1, "mine\n"), "Projects/Mine.md"),
+                ),
+            ];
+            let mut shared_files = vec![
+                (
+                    ids[3],
+                    attachment("plot.png", Parent::Folder(s1), 1, b"\x89P"),
+                ),
+                (
+                    ids[5],
+                    attachment("pic.png", Parent::Folder(s1), 1, b"\x89A"),
+                ),
+                (ids[7], note_in(s1, "Empty.md", 1, "")),
+                (ids[9], bytes_note(s1)),
+                (
+                    ids[11],
+                    at(note_in(s1, "t1.md", 1, "same\n"), "Projects/t1.md"),
+                ),
+                (
+                    ids[13],
+                    at(note_in(s1, "t2.md", 1, "same\n"), "Projects/t2.md"),
+                ),
+                (
+                    ids[15],
+                    attachment("x.png", Parent::Folder(s3), 1, b"\x89X"),
+                ),
+            ];
+            let mut local_notes = vec![
+                (ids[6], "", ""),
+                (ids[10], "same\n", "same\n"),
+                (ids[12], "same\n", "same\n"),
+                (ids[16], "mine\n", "mine\n"),
+            ];
+            let mut shared_notes = vec![
+                (ids[7], "", ""),
+                (ids[11], "same\n", "same\n"),
+                (ids[13], "same\n", "same\n"),
+            ];
+            if vote {
+                local_files.push((
+                    ids[0],
+                    at(note_in(l1, "Ideas.md", 1, "t\n"), "Projects/Ideas.md"),
+                ));
+                shared_files.push((
+                    ids[1],
+                    at(note_in(s1, "Ideas.md", 1, "t\n"), "Projects/Ideas.md"),
+                ));
+                local_notes.push((ids[0], "t\n", "t\n"));
+                shared_notes.push((ids[1], "t\n", "t\n"));
+            }
+            let local_side: Side = (
+                vec![
+                    (l1, dir("Projects", 1, 0, 1, 0)),
+                    (l3, dir_in(l1, "Sub", 1, 0, 1, 0)),
+                ],
+                local_files,
+            );
+            let shared_side: Side = (
+                vec![
+                    (s1, dir("Work", 2, 1, 1, 0)),
+                    (s3, dir_in(s1, "Sub", 1, 0, 1, 0)),
+                ],
+                shared_files,
+            );
+            let (loc, sh) = sides(
+                &env,
+                (
+                    &local_side,
+                    &local_notes,
+                    &[
+                        (ids[2], record(b"\x89P")),
+                        (ids[4], record(b"\x89B")),
+                        (ids[8], record(bin)),
+                        (ids[14], record(b"\x89X")),
+                    ],
+                ),
+                (&shared_side, &shared_notes),
+                CaseMode::Exact,
+            );
+            let plan = plan_join(&loc, &sh, CaseMode::Exact, &env).unwrap();
+            let snap = planned(&sh, &plan, &env);
+            if !vote {
+                assert!(plan.folders.is_empty(), "{:?}", plan.folders);
+                for l in [2, 4, 6, 8, 10, 12, 14, 16] {
+                    assert_eq!(plan.local[&ids[l]], LocalPlan::Kept, "{l}");
+                }
+                assert!(plan.copies.is_empty());
+                continue;
+            }
+            assert_eq!(plan.folders, BTreeMap::from([(l1, s1), (l3, s3)]));
+            assert_eq!(plan.local[&ids[0]], LocalPlan::Matched(ids[1]));
+            assert_eq!(plan.rules[&ids[1]].0, Rule::R0);
+            // Equal bytes are one entry; other bytes make a copy in the shared folder.
+            assert_eq!(plan.local[&ids[2]], LocalPlan::Matched(ids[3]));
+            let LocalPlan::Copied { alias, copy } = plan.local[&ids[4]] else {
+                panic!("pic.png: {:?}", plan.local[&ids[4]]);
+            };
+            assert_eq!(alias, ids[5]);
+            assert_eq!(snap.files[&copy].parent.value, Parent::Folder(s1));
+            assert_eq!(plan.copies.len(), 1);
+            // An empty note is R1; a note held as bytes with equal bytes is one entry; two
+            // notes from one text, which step 3 leaves, are R0 by name.
+            assert_eq!(plan.local[&ids[6]], LocalPlan::Matched(ids[7]));
+            assert_eq!(plan.rules[&ids[7]].0, Rule::R1);
+            assert_eq!(plan.local[&ids[8]], LocalPlan::Matched(ids[9]));
+            for (l, s) in [(10, 11), (12, 13)] {
+                assert_eq!(plan.local[&ids[l]], LocalPlan::Matched(ids[s]), "t{l}");
+                assert_eq!(plan.rules[&ids[s]].0, Rule::R0);
+            }
+            // A file in a subfolder below the pair.
+            assert_eq!(plan.local[&ids[14]], LocalPlan::Matched(ids[15]));
+            // An entry the shared folder lacks joins it.
+            assert_eq!(plan.local[&ids[16]], LocalPlan::Kept);
+            assert_eq!(snap.files[&ids[16]].parent.value, Parent::Folder(s1));
+            assert!(!snap.folders.contains_key(&l1));
+        }
+    }
+
+    /// Step 6 under a folder paired through notes (P1-02o, the advisor's N6): the joiner
+    /// deleted `Projects/Old.md`, and the creator renamed `Projects` to `Work`. The
+    /// tombstone is looked for in the paired folder: the shared note at its genesis is
+    /// trashed, and an edited one stays.
+    #[test]
+    fn step_6_reads_the_path_in_the_plan() {
+        let env = ManualEnv::new(42);
+        let (l1, s1) = (dir_id(1), dir_id(11));
+        let (ideas_l, old_l, ideas_s, old_s) = (fid(1), fid(3), fid(2), fid(4));
+        let mut gone = at(note_in(l1, "Old.md", 1, "old\n"), "Projects/Old.md");
+        gone.set_state(FileState::Trashed(StateVector::default().encode_v1()));
+        let local_side: Side = (
+            vec![(l1, dir("Projects", 1, 0, 1, 0))],
+            vec![
+                (
+                    ideas_l,
+                    at(note_in(l1, "Ideas.md", 1, "t\n"), "Projects/Ideas.md"),
+                ),
+                (old_l, gone),
+            ],
+        );
+        let shared_side: Side = (
+            vec![(s1, dir("Work", 2, 1, 1, 0))],
+            vec![
+                (
+                    ideas_s,
+                    at(note_in(s1, "Ideas.md", 1, "t\n"), "Projects/Ideas.md"),
+                ),
+                (
+                    old_s,
+                    at(note_in(s1, "Old.md", 1, "old\n"), "Projects/Old.md"),
+                ),
+            ],
+        );
+        for edited in [false, true] {
+            let text = if edited { "old\nA\n" } else { "old\n" };
+            let (loc, sh) = sides(
+                &env,
+                (
+                    &local_side,
+                    &[(ideas_l, "t\n", "t\n"), (old_l, "old\n", "old\n")],
+                    &[],
+                ),
+                (
+                    &shared_side,
+                    &[(ideas_s, "t\n", "t\n"), (old_s, "old\n", text)],
+                ),
+                CaseMode::Exact,
+            );
+            let plan = plan_join(&loc, &sh, CaseMode::Exact, &env).unwrap();
+            assert_eq!(plan.folders, BTreeMap::from([(l1, s1)]));
+            assert_eq!(plan.local[&old_l], LocalPlan::Dropped(Some(old_s)));
+            let state = planned(&sh, &plan, &env).files[&old_s].state();
+            if edited {
+                assert_eq!(plan.trashed, vec![]);
+                assert_eq!(state, FileState::Live);
+            } else {
+                assert_eq!(plan.trashed, [old_s]);
+                assert!(matches!(state, FileState::Trashed(_)));
+            }
+        }
+    }
+
+    /// The advisor's N4 (P1-02o): the joiner moved `B` into `X`, and the creator moved `X`
+    /// into `B`. Both are paired through notes, and the joiner's `parent` is written onto
+    /// the shared `B`: the planned registers hold a cycle. The view breaks it at the
+    /// greatest `rev`, the join's write, so the creator's move stands; step 5 puts the
+    /// joiner's new note in the shared `B`, and every note shows once.
+    #[test]
+    fn a_folder_cycle_from_the_folder_registers_plans_stably() {
+        let env = ManualEnv::new(43);
+        let (lb, lx, sb, sx) = (dir_id(1), dir_id(2), dir_id(11), dir_id(12));
+        let mut own = at(note_in(lb, "own.md", 3, "v\n"), "X/B/own.md");
+        own.parent.rev = 3;
+        let local_side: Side = (
+            vec![
+                (lx, dir("X", 1, 0, 1, 0)),
+                (lb, dir_in(lx, "B", 1, 0, 2, 1)),
+            ],
+            vec![
+                (fid(1), at(note_in(lb, "N.md", 1, "t\n"), "B/N.md")),
+                (fid(3), at(note_in(lx, "M.md", 1, "u\n"), "X/M.md")),
+                (fid(5), own),
+            ],
+        );
+        let shared_side: Side = (
+            vec![
+                (sb, dir("B", 1, 0, 1, 0)),
+                (sx, dir_in(sb, "X", 1, 0, 2, 1)),
+            ],
+            vec![
+                (fid(2), at(note_in(sb, "N.md", 1, "t\n"), "B/N.md")),
+                (fid(4), at(note_in(sx, "M.md", 1, "u\n"), "X/M.md")),
+            ],
+        );
+        let (plan, snap, _) = plan_folders(&env, &local_side, &shared_side);
+        assert_eq!(plan.folders, BTreeMap::from([(lb, sb), (lx, sx)]));
+        assert_eq!(snap.folders[&sb].parent.value, Parent::Folder(sx));
+        assert_eq!(snap.folders[&sx].parent.value, Parent::Folder(sb));
+        assert_eq!(snap.files[&fid(5)].parent.value, Parent::Folder(sb));
+        let (view, _) = view::compute(
+            &snap,
+            &LocalFacts {
+                case: CaseMode::Exact,
+                past_gone: BTreeSet::new(),
+            },
+        );
+        let shown: BTreeSet<&str> = view.files.values().map(VaultPath::as_str).collect();
+        assert_eq!(shown, BTreeSet::from(["B/N.md", "B/X/M.md", "B/own.md"]));
+        let (again, _, _) = plan_folders(&env, &local_side, &shared_side);
+        assert_eq!(again.folders, plan.folders);
     }
 
     // -----------------------------------------------------------------------------------
@@ -2460,7 +3266,12 @@ mod tests {
                     true
                 };
                 let targets: Vec<Parent> = core::iter::once(Parent::Root)
-                    .chain(folders.iter().filter(|c| !inside(**c)).map(|c| Parent::Folder(*c)))
+                    .chain(
+                        folders
+                            .iter()
+                            .filter(|c| !inside(**c))
+                            .map(|c| Parent::Folder(*c)),
+                    )
                     .filter(|t| *t != snap.folders[&f].parent.value)
                     .collect();
                 if targets.is_empty() {
@@ -2666,6 +3477,9 @@ mod tests {
             );
             noted += plan.through.len();
         }
-        assert!(runs < 100 || noted > runs as usize / 10, "{noted} pairs through notes");
+        assert!(
+            runs < 100 || noted > runs as usize / 10,
+            "{noted} pairs through notes"
+        );
     }
 }
