@@ -267,6 +267,16 @@ fn first_path(s: &Snapshot, view: &View, id: FileId) -> Option<VaultPath> {
     None
 }
 
+/// A note's first path as step 3 reads it (P1-02s): its `first`, written with the entry;
+/// for an entry a format-3 core made, which has none, the one its registers and the view
+/// show ([`first_path`]).
+fn first_of(s: &Snapshot, view: &View, id: FileId) -> Option<VaultPath> {
+    s.files
+        .get(&id)
+        .and_then(|rec| rec.first.clone())
+        .or_else(|| first_path(s, view, id))
+}
+
 fn depth(path: &VaultPath) -> usize {
     path.as_str().matches('/').count()
 }
@@ -438,37 +448,43 @@ impl Planner<'_> {
         pairs
     }
 
-    /// Whether the registers show that local `l` and shared `s` were created at two paths:
-    /// both first paths known, with different keys (P1-02i). Two notes made from one
-    /// template under different names are two notes.
+    /// Whether local `l` and shared `s` were created at two paths: both first paths known,
+    /// with different keys (P1-02i, read from `first` since P1-02s). Two notes made from one
+    /// template at two paths are two notes, whatever moved since.
     fn created_apart(&self, l: FileId, s: FileId) -> bool {
         match (
-            first_path(&self.local.snapshot, &self.local.view, l),
-            first_path(&self.snap, &self.sview, s),
+            first_of(&self.local.snapshot, &self.local.view, l),
+            first_of(&self.snap, &self.sview, s),
         ) {
             (Some(a), Some(b)) => a.key() != b.key(),
             _ => false,
         }
     }
 
-    /// The `base` of the `name` and `parent` registers step 5 inserts for local note `l`. A
-    /// note step 3 could read (a document and a non-null genesis) whose first path is not
-    /// known here keeps it unknown in the shared vault, so that a later joiner does not take
-    /// its path for the one it was created at: `base` 1 on the register the joiner changed,
-    /// its `name` when it renamed the note, its `parent` when it moved it, and its `parent`
-    /// when neither changed and a folder above it, a repair or the view moved it. Marking
-    /// only what changed leaves the other register to a later joiner's rename or move (step
-    /// 3's registers).
+    /// The first path step 5 writes on the entry it adds for local `l` (P1-02s): the local
+    /// note's own, for every note with a genesis, so that a later joiner reads it.
+    fn first_for(&self, l: FileId) -> Option<VaultPath> {
+        let rec = &self.local.snapshot.files[&l];
+        if rec.kind != FileKind::Note || rec.genesis.is_none() {
+            return None;
+        }
+        first_of(&self.local.snapshot, &self.local.view, l)
+    }
+
+    /// The `base` of the `name` and `parent` registers step 5 inserts for local note `l`
+    /// with a document (0 for any other entry): 1 on a register the joiner wrote (its `name` when it renamed the note, its `parent`
+    /// when it moved it), so that `base` stays true for step 3's registers and the twin
+    /// merge. A note step 3 could read (a document and a non-null genesis) with no first
+    /// path known here, so none to write (an entry a format-3 core made), keeps it unknown
+    /// in the shared vault as P1-02i did: `base` 1 on its `parent` also when neither
+    /// register changed and a folder above it, a repair or the view moved it.
     fn first_path_marks(&self, l: FileId) -> (u64, u64) {
         let rec = &self.local.snapshot.files[&l];
-        if self.local_form(l) != Form::Text
-            || rec.genesis.is_none()
-            || first_path(&self.local.snapshot, &self.local.view, l).is_some()
-        {
+        if self.local_form(l) != Form::Text || rec.genesis.is_none() {
             return (0, 0);
         }
         let name = rec.name.base > 0;
-        let parent = rec.parent.base > 0 || !name;
+        let parent = rec.parent.base > 0 || (!name && self.first_for(l).is_none());
         (u64::from(name), u64::from(parent))
     }
 
@@ -788,6 +804,10 @@ impl Planner<'_> {
                         seen: Vec::new(),
                     }),
                     marks: BTreeMap::new(),
+                    first: (req.kind == FileKind::Note)
+                        .then(|| req.text.as_deref().and_then(genesis_id))
+                        .flatten()
+                        .map(|_| path.clone()),
                 },
             );
             if self
@@ -905,6 +925,7 @@ pub(crate) fn plan_join(
             genesis: lrec.genesis,
             blob: lrec.blob.clone(),
             marks: BTreeMap::new(),
+            first: p.first_for(l),
         };
         vd.insert_file(&mut txn, l, &rec);
         p.plan.local.insert(l, LocalPlan::Kept);
@@ -979,6 +1000,7 @@ mod tests {
             genesis: genesis_id(first),
             blob: None,
             marks: BTreeMap::new(),
+            first: None,
         }
     }
 
@@ -1559,6 +1581,250 @@ mod tests {
         ] {
             assert_eq!(plan.local[&fid(id)], LocalPlan::Kept);
             let rec = &snap.files[&fid(id)];
+            assert_eq!(
+                (rec.name.base, rec.parent.base),
+                bases,
+                "{}",
+                rec.name.value
+            );
+        }
+    }
+
+    /// `rec` with its first path.
+    fn at(mut rec: FileRec, first: &str) -> FileRec {
+        rec.first = Some(VaultPath::new(first).unwrap());
+        rec
+    }
+
+    /// P1-02s, step 3 reads `first`: two notes from one template created at two paths are
+    /// kept apart whatever moved on either side; a note and its renamed copy, created at one
+    /// path, are matched (E32, E32a, E32c). So are two notes from one template created at
+    /// one path and renamed apart (the advisor's N1, what remains of Known limit 22). An entry with no
+    /// `first` (a format-3 core's) is read by its registers. Local `fid(1)`, shared `fid(2)`.
+    #[test]
+    #[allow(clippy::too_many_lines, reason = "one entry per case")]
+    fn step_3_reads_first_paths() {
+        let env = ManualEnv::new(10);
+        let (here, there, other) = (fid(1), fid(2), fid(3));
+        let (dir_a, dir_b) = (dir_id(1), dir_id(2));
+        let one = |rec: FileRec| -> Side { (vec![], vec![(here, rec)]) };
+        let two = |rec: FileRec| -> Side { (vec![], vec![(there, rec)]) };
+        let ana = || two(at(note("Meeting Ana.md", 2, 0, "t\n"), "Meeting Ana.md"));
+        let bob = |name: &str, base: u64| one(at(note(name, 2, base, "t\n"), "Meeting Bob.md"));
+        let moved_here = {
+            let mut rec = at(note_in(dir_a, "Meeting Bob.md", 2, "t\n"), "Meeting Bob.md");
+            rec.parent = Reg::user(Parent::Folder(dir_a), 3, 2);
+            (vec![(dir_a, dir("Archive", 1, 0, 1, 0))], vec![(here, rec)])
+        };
+        let under_renamed = |name: &str, first: &str, id: FileId| -> Side {
+            (
+                vec![(dir_b, dir("Work", 5, 1, 1, 0))],
+                vec![(id, at(note_in(dir_b, name, 2, "t\n"), first))],
+            )
+        };
+        let repaired = {
+            let mut rec = at(note("Meeting Bob 1.md", 4, 0, "t\n"), "Meeting Bob.md");
+            rec.name = Reg::repair("Meeting Bob 1.md".into(), 4, 2);
+            one(rec)
+        };
+        // The view renames `A.md` (storage ignoring case): a repair not written.
+        let clash: Side = (
+            vec![],
+            vec![
+                (other, at(note("a.md", 1, 0, "u\n"), "a.md")),
+                (there, at(note("A.md", 2, 0, "t\n"), "A.md")),
+            ],
+        );
+        let (exact, key) = (CaseMode::Exact, CaseMode::Key);
+        let cases: Vec<(&str, Side, Side, CaseMode, bool)> = vec![
+            ("renamed here", bob("Plan.md", 1), ana(), exact, false),
+            ("moved here", moved_here, ana(), exact, false),
+            (
+                "under a folder renamed here after it",
+                under_renamed("Meeting Bob.md", "Projects/Meeting Bob.md", here),
+                ana(),
+                exact,
+                false,
+            ),
+            ("renamed here by a repair", repaired, ana(), exact, false),
+            (
+                "renamed there by the view's repair",
+                one(at(note("y.md", 2, 0, "t\n"), "y.md")),
+                clash,
+                key,
+                false,
+            ),
+            (
+                "renamed there",
+                bob("Meeting Bob.md", 0),
+                two(at(note("Plan.md", 3, 2, "t\n"), "Meeting Ana.md")),
+                exact,
+                false,
+            ),
+            (
+                "added there by an earlier joiner after a rename",
+                bob("Meeting Bob.md", 0),
+                two(at(note("Plan.md", 2, 1, "t\n"), "Meeting Ana.md")),
+                exact,
+                false,
+            ),
+            (
+                "E32: renamed here",
+                one(at(note("Ideas 2025.md", 2, 1, "t\n"), "Ideas.md")),
+                two(at(note("Ideas.md", 2, 0, "t\n"), "Ideas.md")),
+                exact,
+                true,
+            ),
+            (
+                "E32a: renamed there",
+                one(at(note("Ideas.md", 2, 0, "t\n"), "Ideas.md")),
+                two(at(note("Ideas 2025.md", 3, 2, "t\n"), "Ideas.md")),
+                exact,
+                true,
+            ),
+            (
+                "E32c: under a folder renamed here",
+                under_renamed("Ideas.md", "Projects/Ideas.md", here),
+                (
+                    vec![(dir_a, dir("Projects", 1, 0, 1, 0))],
+                    vec![(
+                        there,
+                        at(note_in(dir_a, "Ideas.md", 2, "t\n"), "Projects/Ideas.md"),
+                    )],
+                ),
+                exact,
+                true,
+            ),
+            (
+                "E32c: under a folder renamed there",
+                (
+                    vec![(dir_a, dir("Projects", 1, 0, 1, 0))],
+                    vec![(
+                        here,
+                        at(note_in(dir_a, "Ideas.md", 2, "t\n"), "Projects/Ideas.md"),
+                    )],
+                ),
+                under_renamed("Ideas.md", "Projects/Ideas.md", there),
+                exact,
+                true,
+            ),
+            (
+                "first paths equal by key",
+                one(at(note("Ideas 2025.md", 2, 1, "t\n"), "IDEAS.md")),
+                two(at(note("Ideas.md", 2, 0, "t\n"), "ideas.md")),
+                exact,
+                true,
+            ),
+            (
+                "one template, made at one path, renamed apart (what remains of Known limit 22)",
+                one(at(note("Meeting Bob.md", 2, 1, "t\n"), "Untitled.md")),
+                two(at(note("Meeting Ana.md", 3, 2, "t\n"), "Untitled.md")),
+                exact,
+                true,
+            ),
+            (
+                "format 3 there, at its first path",
+                bob("Plan.md", 1),
+                two(note("Meeting Ana.md", 2, 0, "t\n")),
+                exact,
+                false,
+            ),
+            (
+                "format 3 there, renamed",
+                bob("Plan.md", 1),
+                two(note("Meeting Ana.md", 3, 2, "t\n")),
+                exact,
+                true,
+            ),
+            (
+                "format 3 here, renamed",
+                one(note("Plan.md", 2, 1, "t\n")),
+                ana(),
+                exact,
+                true,
+            ),
+        ];
+        for (what, here_side, there_side, case, matched) in cases {
+            let plan = plan_sides(&env, &here_side, &there_side, case);
+            if matched {
+                assert_eq!(
+                    plan.local.get(&here),
+                    Some(&LocalPlan::Matched(there)),
+                    "{what}"
+                );
+            } else {
+                assert_eq!(plan.local.get(&here), Some(&LocalPlan::Kept), "{what}");
+                assert!(!plan.rules.contains_key(&there), "{what}");
+            }
+        }
+    }
+
+    /// P1-02s, step 5: the entry it adds has the joiner's first path, and `base` 1 only on
+    /// a register the joiner wrote. A note with no `first` (a format-3 core's) gets its
+    /// first path from its registers when they show it, and else none and P1-02i's marks.
+    #[test]
+    fn step_5_copies_the_first_path() {
+        let env = ManualEnv::new(11);
+        let (dir_a, dir_c) = (dir_id(1), dir_id(3));
+        let moved = |rec: FileRec| {
+            let mut rec = rec;
+            rec.parent = Reg::user(Parent::Folder(dir_c), 3, 2);
+            rec
+        };
+        let files = [
+            (fid(1), at(note("renamed.md", 3, 2, "r\n"), "r.md")),
+            (
+                fid(2),
+                moved(at(note_in(dir_c, "moved.md", 2, "m\n"), "moved.md")),
+            ),
+            (
+                fid(3),
+                at(note_in(dir_a, "under.md", 2, "o\n"), "p/under.md"),
+            ),
+            (fid(4), note("old renamed.md", 3, 2, "k\n")),
+            (fid(5), note_in(dir_a, "old under.md", 2, "l\n")),
+            (fid(6), note("old kept.md", 2, 0, "n\n")),
+            (fid(7), note("empty.md", 2, 0, "")),
+        ];
+        let folders = [(dir_a, dir("w", 5, 1, 1, 0)), (dir_c, dir("u", 1, 0, 1, 0))];
+        let notes = files
+            .iter()
+            .map(|(id, rec)| {
+                let first = ["r\n", "m\n", "o\n", "k\n", "l\n", "n\n", ""]
+                    .into_iter()
+                    .find(|t| genesis_id(t) == rec.genesis)
+                    .unwrap();
+                (
+                    *id,
+                    LocalNote {
+                        state: doc(&env, first, first),
+                        first: None,
+                    },
+                )
+            })
+            .collect();
+        let vault = vault_with(&env, &folders, &files);
+        let loc = Provisional::of(&vault, notes, BTreeMap::new(), &env).unwrap();
+        let sh = shared(&env, &[], &[]);
+        let plan = plan_join(&loc, &sh, CaseMode::Exact, &env).unwrap();
+        let snap = planned(&sh, &plan, &env);
+        for (id, first, bases) in [
+            (1, Some("r.md"), (1, 0)),
+            (2, Some("moved.md"), (0, 1)),
+            (3, Some("p/under.md"), (0, 0)),
+            (4, None, (1, 0)),
+            (5, None, (0, 1)),
+            (6, Some("old kept.md"), (0, 0)),
+            (7, None, (0, 0)),
+        ] {
+            assert_eq!(plan.local[&fid(id)], LocalPlan::Kept);
+            let rec = &snap.files[&fid(id)];
+            assert_eq!(
+                rec.first.as_ref().map(VaultPath::as_str),
+                first,
+                "{}",
+                rec.name.value
+            );
             assert_eq!(
                 (rec.name.base, rec.parent.base),
                 bases,

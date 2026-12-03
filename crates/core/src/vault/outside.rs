@@ -395,9 +395,10 @@ async fn bytes_changed(
         // E22 (b): the old entry is trashed, a new note takes the path and the file. Its
         // `gone` is the version its `blob` register names, as for any delete of bytes.
         let del = Delete::of_bytes(false, rec.blob.as_ref(), record.hash);
-        let (new_id, mut rows) = super::ops::new_note_at(m, &rec, &text, source, |vd, txn| {
-            vd.delete_file(txn, id, &del);
-        });
+        let (new_id, mut rows) =
+            super::ops::new_note_at(m, &rec, &path, &text, source, |vd, txn| {
+                vd.delete_file(txn, id, &del);
+            });
         rows.push(Row::DeleteFile(id));
         rows.push(Row::PutFile(
             new_id,

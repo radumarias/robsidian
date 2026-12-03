@@ -6,7 +6,8 @@
 //! `get_or_init`). User writes replace a register; repairs use `Map::try_update`, which
 //! writes nothing when the register already holds an equal value. A twin merge's mark
 //! (`merged:<FileId>`) is a key of its own on the loser's entry, inserted only when absent
-//! and never removed (P1-02e).
+//! and never removed (P1-02e). A note entry with a genesis carries `first`, the path it
+//! was created at, inserted with the entry and never written again (P1-02s).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -15,7 +16,7 @@ use yrs::any::Number;
 use yrs::{Any, Doc, Map, MapPrelim, MapRef, Out, ReadTxn, TransactionMut};
 
 use super::{FolderId, Hash};
-use crate::api::{FileId, FileKind};
+use crate::api::{FileId, FileKind, VaultPath};
 
 const FILES: &str = "files";
 const FOLDERS: &str = "folders";
@@ -23,8 +24,33 @@ const META: &str = "meta";
 /// The vault document format this core writes. A higher one opens the vault read-only;
 /// a lower one is raised with the first local transaction. Format 2 (P1-02e) keeps file
 /// merges as marks, not in `state`; format 3 (P1-02l) keeps every delete under a key of
-/// its own, `del:<client>`.
-pub(crate) const FORMAT: i64 = 3;
+/// its own, `del:<client>`; format 4 (P1-02s) gives a note entry with a genesis its first
+/// path, `first`.
+pub(crate) const FORMAT: i64 = 4;
+/// The key of a note entry's first path: one string, the path it was created at.
+const FIRST: &str = "first";
+
+#[cfg(test)]
+thread_local! {
+    static FORMAT_3: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+}
+
+/// Makes this thread write the vault document as a format-3 core did: `meta.format` 3 and
+/// no `first`, until `on` is false. For tests of a format-3 vault.
+#[cfg(test)]
+pub(crate) fn write_format_3(on: bool) {
+    FORMAT_3.with(|f| f.set(on));
+}
+
+#[cfg(test)]
+fn format_3() -> bool {
+    FORMAT_3.with(core::cell::Cell::get)
+}
+
+#[cfg(not(test))]
+fn format_3() -> bool {
+    false
+}
 /// The prefix of a mark's key: `merged:<keeper FileId>`.
 const MARK: &str = "merged:";
 /// The prefix of a delete's key: `del:<client id of the writer's vault document>`.
@@ -322,6 +348,9 @@ pub(crate) struct FileRec {
     pub(crate) blob: Option<Blob>,
     /// The marks this entry carries, by the keeper each names.
     pub(crate) marks: BTreeMap<FileId, Mark>,
+    /// The path a note with a genesis was created at (P1-02s), written once with the entry.
+    /// `None` for other entries, for one a format-3 core made, and where it does not decode.
+    pub(crate) first: Option<VaultPath>,
 }
 
 impl FileRec {
@@ -763,8 +792,15 @@ fn decode_file<T: ReadTxn>(map: &MapRef, txn: &T) -> Option<FileRec> {
     if let Some(into) = legacy {
         marks.entry(into).or_insert(Mark::LEGACY);
     }
+    // A `first` that is not a vault path reads as unknown, and the entry still decodes: step
+    // 3 then errs toward matching.
+    let first = get_any(map, txn, FIRST)
+        .as_ref()
+        .and_then(as_str)
+        .and_then(|p| VaultPath::new(p).ok());
     Some(FileRec {
         kind,
+        first,
         name: decode_reg(&get_any(map, txn, "name")?, |a| {
             as_str(a).map(str::to_owned)
         })?,
@@ -834,9 +870,10 @@ impl VaultDoc {
             Any::Number(n) => n.as_i64(),
             _ => None,
         });
-        if current.is_none_or(|f| f < FORMAT) {
+        let format = if format_3() { 3 } else { FORMAT };
+        if current.is_none_or(|f| f < format) {
             self.meta
-                .insert(txn, "format", Any::Number(Number::Int(FORMAT)));
+                .insert(txn, "format", Any::Number(Number::Int(format)));
         }
     }
 
@@ -848,6 +885,13 @@ impl VaultDoc {
             ("state", live_any()),
             ("genesis", rec.genesis.map_or(Any::Null, num)),
         ];
+        debug_assert!(
+            rec.first.is_none() || (rec.kind == FileKind::Note && rec.genesis.is_some()),
+            "only a note with a genesis has a first path"
+        );
+        if let Some(first) = rec.first.as_ref().filter(|_| !format_3()) {
+            fields.push((FIRST, Any::from(first.as_str())));
+        }
         // Only entries that tests make are inserted with deletes: every flow inserts a
         // live entry.
         debug_assert!(
@@ -1105,7 +1149,58 @@ mod tests {
             genesis: Some(1_921_648_015_257_371),
             blob: None,
             marks: BTreeMap::new(),
+            first: None,
         }
+    }
+
+    /// P1-02s: `first` is written with the entry and read back; absent, not a string, or not
+    /// a vault path, it reads as `None` and the entry still decodes. A format-3 core's
+    /// entries have none, and its `meta.format` is 3 until a format-4 core raises it.
+    #[test]
+    fn first_round_trips_and_a_bad_one_is_none() {
+        let env = ManualEnv::new(12);
+        let doc = load(&env, "v", []).unwrap();
+        let vd = VaultDoc::new(&doc);
+        let id = FileId::generate(&env);
+        let mut rec = note("Ideas.md", 1);
+        rec.first = Some(VaultPath::new("Projects/Ideas.md").unwrap());
+        {
+            let mut txn = doc.transact_mut();
+            vd.ensure_format(&mut txn);
+            vd.insert_file(&mut txn, id, &rec);
+        }
+        assert_eq!(vd.snapshot(&doc.transact()).files[&id], rec);
+        for bad in [Any::from(5_i64), Any::from("../x.md"), Any::from("")] {
+            {
+                let mut txn = doc.transact_mut();
+                let map = vd.file_map(&txn, id).unwrap();
+                map.insert(&mut txn, FIRST, bad.clone());
+            }
+            let snap = vd.snapshot(&doc.transact());
+            assert!(snap.bad.is_empty(), "{bad:?}");
+            assert_eq!(snap.files[&id].first, None, "{bad:?}");
+        }
+        {
+            let mut txn = doc.transact_mut();
+            let map = vd.file_map(&txn, id).unwrap();
+            map.remove(&mut txn, FIRST);
+        }
+        assert_eq!(vd.snapshot(&doc.transact()).files[&id].first, None);
+
+        write_format_3(true);
+        let old = load(&env, "v", []).unwrap();
+        let ovd = VaultDoc::new(&old);
+        {
+            let mut txn = old.transact_mut();
+            ovd.ensure_format(&mut txn);
+            ovd.insert_file(&mut txn, id, &rec);
+        }
+        write_format_3(false);
+        let snap = ovd.snapshot(&old.transact());
+        assert_eq!(snap.format, Some(3));
+        assert_eq!(snap.files[&id].first, None);
+        ovd.ensure_format(&mut old.transact_mut());
+        assert_eq!(ovd.snapshot(&old.transact()).format, Some(FORMAT));
     }
 
     #[test]

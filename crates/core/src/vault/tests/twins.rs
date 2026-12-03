@@ -212,14 +212,14 @@ fn a_keepers_delete_stands_and_a_members_restore_brings_it_back() {
     assert_eq!(a.view().get(&k).map(String::as_str), Some("t.md"));
 }
 
-/// A vault this core writes is format 3 (P1-02l: every delete under a key of its own).
+/// A vault this core writes is format 4 (P1-02s: a note's first path under `first`).
 #[test]
-fn a_new_vault_is_format_three() {
+fn a_new_vault_is_format_four() {
     let env = env(0x02E9);
     let d = Device::new(&env, Backend::Memory);
     d.create("a.md", "a\n");
     assert_eq!(d.snapshot().0.format, Some(FORMAT));
-    assert_eq!(FORMAT, 3);
+    assert_eq!(FORMAT, 4);
 }
 
 /// A small deterministic random source.

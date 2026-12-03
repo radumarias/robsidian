@@ -61,8 +61,9 @@ and [Changes this note asks of storage.md](#changes-this-note-asks-of-storagemd)
    written survive.
 9. The genesis rule: the first device to attach a vault to sync uploads its history as
    it is. A device that attaches later never uploads its earlier vault document. It
-   matches its files to the shared ones by path, then by genesis, except two notes that
-   the registers show were created at two different paths (P1-02i). For each matched note
+   matches its files to the shared ones by path, then by genesis, except two notes
+   created at two different paths, which each note entry keeps as its first path
+   (P1-02i, P1-02s). For each matched note
    it keeps its own history only when that history holds nothing but the shared
    genesis; it takes the shared document when the texts are equal; it merges the two
    texts by hunks when they have a known common base (the first text, or one side's
@@ -113,7 +114,7 @@ and [Changes this note asks of storage.md](#changes-this-note-asks-of-storagemd)
 | Genesis id | The 53-bit client id of that insert, derived from the text |
 | First text | The text a note's genesis inserted |
 | At its genesis | A note document whose state vector holds only its genesis id and whose delete set is empty: nothing has happened to it since its genesis |
-| First path | The path a file was created at. It is **known** when the file's `name` and `parent` still hold the values they were created with (each `base` 0), no folder its `parent` chain names was renamed or moved after the file was made (a `name` or `parent` with `base` above 0 and a `rev` at or above the file's), and the view shows the file at exactly the path those registers give: it is that path. A rename or move of the file, or of a folder above it since the file was made, by a user or by a repair, written or only decided by the view, leaves it unknown (P1-02i) |
+| First path | The path a note was created at. A note entry with a genesis keeps it in its `first` key, written once with the entry (P1-02s), so it is **known** for the note's whole life. An entry a format-3 core made has no `first`; its first path is then read from its registers (P1-02i): known when the file's `name` and `parent` still hold the values they were created with (each `base` 0), no folder its `parent` chain names was renamed or moved after the file was made (a `name` or `parent` with `base` above 0 and a `rev` at or above the file's), and the view shows the file at exactly the path those registers give: it is that path. A rename or move of the file, or of a folder above it since the file was made, by a user or by a repair, written or only decided by the view, leaves such an entry's first path unknown |
 | Lineage | A random id for one local Yjs history of a note, sent to the editor (core-api.md) |
 | Merge base | The note document's state, as one update v1, from which both the file and the document descend: normally the document as of the last moment its text equalled the file's. "Base" below |
 | Tail | The updates committed to a note document since its base. The document is its base plus its tail; it is **dirty** when the tail is not empty |
@@ -150,8 +151,9 @@ roots:
 ```text
 files:   Y.Map<FileId string, Y.Map>     // one entry per file ever tracked
 folders: Y.Map<FolderId string, Y.Map>   // one entry per folder ever tracked
-meta:    Y.Map { format: 3 }             // 1 until P1-02e: file merges in `state`;
-                                         // 2 until P1-02l: one delete in `state`
+meta:    Y.Map { format: 4 }             // 1 until P1-02e: file merges in `state`;
+                                         // 2 until P1-02l: one delete in `state`;
+                                         // 3 until P1-02s: no `first`
 ```
 
 A file entry. Each register's value is one `Any`, so a field and its metadata are always
@@ -164,6 +166,7 @@ written together and win or lose together:
 | `parent` | `[FolderId or "", rev, base, by]`, or with `rw` | create, move, repair | The folder the file is in; `""` is the vault root |
 | `state` | `["live"]` | the creator, once | Format 2 kept one delete here, `["trashed", gone]` or `["deleted", gone]`; format 3 reads such a value as the delete under the key `state`, and taking it away writes `["live"]` (P1-02l) |
 | `del:<client>` | `["trashed", gone]` or `["deleted", gone]`, and for an entry held as bytes `["trashed" or "deleted", gone, seen]` | a delete, once per delete; removed when the delete is taken away | One **delete**, keyed by the client id of the writer's vault document (P1-02l). `gone`: for a note, the note document's state vector (`StateVector::encode_v1`, a buffer) when it was deleted; for an entry held as bytes (an attachment, or a note held as bytes), the hash its `blob` register held on the deleting device, never its disk record's hash (P1-02h), with that register's `seen`: together they name a **version**. A key whose value does not decode is not a delete |
+| `first` | string | the creator, once, in the insert of the entry; never written again | A note with a non-null `genesis`: the path it was created at, as the creating flow names it (`"Projects/Ideas.md"`): `create_note`'s path, the scanned file's path, the path of the file a note made at an old entry's place is at (E22 b), a join's copy's path, or the joiner's own first path for an entry a join adds (step 5). Absent on other entries, and on entries a format-3 core made; one that is not a string holding a vault path reads as absent. Step 3 of [Matching](#matching) reads it (P1-02s) |
 | `genesis` | number or null | the creator, once, when the document is made | Notes: the genesis id (below 2^53, exact in a JS number). Null while the note's first text is empty, and for a note held as bytes |
 | `blob` | `[hash, size, seen]` | attachments and notes held as bytes: create, change | SHA-256 of the content, its size in bytes, and the hashes the writer had seen for this file, newest first, at most 8 |
 | `merged:<FileId>` | `[born, keeper born]` | a twin merge, once per keeper; never removed | A **mark**: this file was merged into the file the key names ([Twin groups](#twin-groups)). `born` and `keeper born` are the two entries' `rev` when the merge was decided; both were untouched then, so each is the `rev` its entry was created at, which never changes. A file merged into two keepers (on two devices) has two marks |
@@ -173,7 +176,7 @@ The metadata in `name` and `parent`:
 | Item | Meaning |
 |---|---|
 | `rev` | A Lamport counter: one more than the highest `rev` of any register the writer had seen |
-| `base` | The `rev` this register held when the writer replaced it; 0 at creation. `base` 0 means the register was never written after the entry was created. One create writes another: a join adds a note whose first path the joiner did not know with `base` 1 on the register the joiner changed, its `name` or its `parent`, as if renamed or moved ([Matching](#matching), step 5; P1-02i) |
+| `base` | The `rev` this register held when the writer replaced it; 0 at creation. `base` 0 means the register was never written after the entry was created. One create writes another: a join adds a note with `base` 1 on a register the joiner wrote, its `name` when it renamed the note, its `parent` when it moved it, as if renamed or moved ([Matching](#matching), step 5; P1-02i, P1-02s) |
 | `by` | `"user"` or `"repair"` |
 | `rw` | The link rewrites made with this rename or move (P1-08a): a map from each rewritten note's `FileId` to `[client, from, to]`, the core's client id in that note's document and the clock range its rewrite used |
 
@@ -218,7 +221,10 @@ Rules for writing it:
    `into`, and writes nothing for it: the two stay one group, and `into` stays its
    keeper whichever id is smaller. Format 3 (P1-02l) keeps every delete under a
    `del:<client>` key. It reads a format-2 delete in `state` in place, by its hash alone
-   (it has no `seen`), with no migration: no format-2 vault has been synced.
+   (it has no `seen`), with no migration: no format-2 vault has been synced. Format 4
+   (P1-02s) adds `first` to a note entry with a genesis. It reads a format-3 entry, which
+   has none, by its registers, in place, with no backfill when it raises the format: two
+   devices raising one vault could write two values, and `first` is written once.
 6. A mark (`merged:<FileId>`) is written only by a twin merge, inserted only when its key
    is absent (`try_update` would replace a different value), and never removed or
    written again: it is not a register whose value a later write replaces. A delete, a
@@ -232,9 +238,12 @@ Rules for writing it:
    while both entries are untouched, and a repair earlier in the same fixed point makes
    an entry touched. The core asserts this at the write in debug builds.
 
-At 10,000 notes with 30-character names, the encoded vault document is about 2.4 MB
-(update v1, measured with `yrs` 0.28.2), and renaming every note once adds about 0.1 MB.
-P4-14 measures first sync with it.
+At 10,000 notes with 30-character names, the encoded vault document is about 2.27 MB
+without `first` (update v1, measured with `yrs` 0.28.2), and renaming every note once
+adds about 0.1 MB. `first` (P1-02s) adds about 52 bytes a note at the root and about 69
+bytes a note one 17-character folder deep: 2.79 MB with it at the root, and 2.96 MB one
+folder deep. P4-14
+measures first sync with it.
 
 ### Absent registers
 
@@ -998,11 +1007,13 @@ matched shared note's document has not arrived.
    Only visible entries are matched, so a twin group meets the join through its keeper.
 3. Among the files still unmatched on both sides, match a local note to a shared note
    with the same non-null genesis when each is the only one with it on its side, unless
-   both [first paths](#words-used-here) are known and differ (by key). Two notes created
-   at two paths are two notes, even when they started from one text, as notes made from
-   one template do (E32b). A rename or move on either side, of the note or of a folder
-   above it, leaves that side's first path unknown, and the pair is matched: this finds a
-   note renamed or moved on one side before attaching, or on both (E32, E32a, E32c).
+   both [first paths](#words-used-here) are known and differ (by key). A note's first
+   path is its `first`, or for an entry a format-3 core made, the one its registers show.
+   Two notes created at two paths are two notes, even when they started from one text,
+   as notes made from one template do, whatever was renamed or moved since (E32b). A note
+   and its own copy were created at one path, so they are matched however either side
+   renamed or moved it, or a folder above it (E32, E32a, E32c). An entry without `first`
+   that was renamed or moved has an unknown first path, and the pair is matched.
    [Why step 3 compares first paths](#why-step-3-compares-first-paths) says what this
    gives up. For its `name` and `parent` registers, one at a time:
    - local `base` 0 (the joiner never changed it): adopt the shared value; the joiner's
@@ -1012,13 +1023,16 @@ matched shared note's document has not arrived.
    - both above 0: the shared value stays, and the joiner's file moves.
 4. Match folders by path. Local folders not found are created.
 5. Local files still unmatched are added as new shared entries with their own ids. A note
-   among them whose first path the joiner does not know is added with `base` 1 on the
-   register the joiner changed: its `name` when the joiner renamed it, its `parent` when
-   the joiner moved it, and its `parent` when neither changed and a folder above it
-   renamed after it was made, a repair or the view moved it. So a later joiner does not
-   take its path for the one it was created at (P1-02i). The other register stays at
-   `base` 0, so that a later joiner's rename or move of the note is still written there
-   (step 3). Shared files not matched are written to local storage.
+   among them with a genesis takes the joiner's first path as its `first`, so a later
+   joiner reads where it was created (P1-02s). It is added with `base` 1 on a register
+   the joiner wrote: its `name` when the joiner renamed it, its `parent` when the joiner
+   moved it, so that `base` stays true for step 3's registers and the twin merge. The
+   other register stays at `base` 0, so that a later joiner's rename or move of the note
+   is still written there (step 3). A note the joiner knows no first path of (an entry a
+   format-3 core made, renamed or moved since) gets no `first`, and also `base` 1 on its
+   `parent` when neither register changed and a folder above it renamed after it was
+   made, a repair or the view moved it, so that its first path stays unknown (P1-02i).
+   Shared files not matched are written to local storage.
 6. A note the joiner deleted while provisional is matched to a shared note by the path it
    had and its genesis. If that shared note's document is at its genesis, the joiner
    trashes it in the shared vault (E33). If the shared note was edited, the delete is
@@ -1075,71 +1089,74 @@ text, which is one case of R2.
 
 Two devices that import one vault create each note at the same path from the same text,
 and step 2 matches them there. Step 3 is for notes whose paths differ at the join. When
-the two are one note, a side has usually renamed or moved it, or a folder above it, and
-its registers show that. When neither was renamed or moved, they were created at two
-paths and are two notes: most often two notes made from one template on two devices, each
-under its own name (E32b). Before P1-02i step 3 paired those too: the joiner's file moved
-to the shared note's name, R0 or R2 made one note of the two, and a note was gone
-although no text was.
+the two are one note, a side has usually renamed or moved it, or a folder above it, since
+it was created at one path on both. When they were created at two paths they are two
+notes: most often two notes made from one template on two devices, each under its own
+name (E32b). Before P1-02i step 3 paired those too: the joiner's file moved to the shared
+note's name, R0 or R2 made one note of the two, and a note was gone although no text was.
 
-The rule is the twin merge's `base` 0 condition read the other way
-([When a clash is merged](#when-a-clash-is-merged)). There, `base` 0 on both notes shows
-that both were created at the path they share, and only then are they merged. Here,
-`base` 0 along both notes' paths shows that they were created at two paths, and only then
-are they kept apart. Where either side renamed or moved, its registers no longer say
-where it was created, and step 3 pairs as before. In detail:
+So step 3 compares the two notes' first paths. Since P1-02s a note entry with a genesis
+keeps its first path in `first`, written once with the entry, and a rename, a move, a
+folder renamed above the note or a repair leaves it as it is. Two notes from one template
+created at two paths are kept apart whatever moved since, on either side; a note and its
+own copy are matched however each side moved it. In detail:
 
-- **Folders above the note.** A folder renamed or moved changes the paths of the notes in
-  it without touching their registers (E32c), so its registers count, but only when
-  written at or after the note's own `rev`: a note made in a folder renamed before it was
-  made was created at the path it has. Revs are Lamport counters, so this is exact for a
-  provisional vault, which one device wrote. In a shared vault, a rename made on one
-  device while another made the note there can carry the lower `rev`; the first path is
-  then taken as known when it is not, and the pair errs toward being kept apart.
-- **Repairs** count as moves, whether written or only decided by the view: a clash renames
-  an entry, a cycle break moves a folder and everything under it, and a folder merge can
-  show a folder's files under the other folder's name. The path the view shows is
-  compared with the path the registers give exactly, not by key, so a file under a folder
-  merged into one named in another case counts as moved. The decision does not depend on
-  whether a repair was written before the join. It does depend on the joiner's storage:
-  a joiner whose storage ignores case sees a clash in the shared `a.md` and `A.md`, a
-  rename, and matches the renamed note, where a joiner whose storage keeps case keeps it
-  apart. Only the joiner plans, so no two devices disagree.
 - **Equal first paths.** Two notes whose first paths are known and equal by key are
   matched: they were created at one path.
 - **Notes the join adds.** The join adds a joiner's unmatched notes to the shared vault as
-  new entries, created there at the join (step 5). A note the joiner had renamed or moved
-  would then show a first path it was not created at, and a later joiner holding it
-  unrenamed would keep the two apart. So such a note is added with `base` 1 on the
-  register the joiner changed, as if changed again: its `name` when the joiner renamed it,
-  its `parent` when the joiner moved it, and its `parent` when neither changed and a
-  folder above it, a repair or the view moved it. Its first path stays unknown for every
-  later joiner. Only the register that changed is marked: a later joiner that renamed the
-  note the first joiner moved writes its name onto the shared `name`, still at `base` 0,
-  and the note shows under the later joiner's name in the first joiner's folder. A mark on
-  the `name` every time would drop that rename. Folders are added as they are: a note
-  under a folder renamed after the note was made carries the mark itself, on its `parent`
-  unless its `name` has one. The cost: a marked entry is not untouched, so it is never
-  merged as a twin ([When a clash is merged](#when-a-clash-is-merged)), and a clash with
-  an entry of the same genesis renames the newer one `Name 1.md` instead. That happens
-  when two joiners add one renamed note at one path at the same time, and inside a single
-  join when two of the joiner's notes whose paths are equal by key face one shared note:
-  step 2 matches one, and the other, if it carries the mark, is added beside it and
-  renamed.
+  new entries (step 5), with the joiner's own first path as their `first`. A later joiner
+  reads it there: a note it holds as it was imported is matched to the one the first
+  joiner renamed, and another note from the same template is kept apart. The entry is
+  added with `base` 1 on a register the joiner wrote, its `name` when the joiner renamed
+  the note, its `parent` when the joiner moved it, so that `base` stays true: step 3's
+  registers read it, and a later joiner's rename of a note the first joiner also renamed
+  leaves the first joiner's name (E32's third case), while its rename of a note the first
+  joiner only moved is written onto the shared `name`, still at `base` 0. The cost: an
+  entry with `base` 1 is not untouched, so it is never merged as a twin
+  ([When a clash is merged](#when-a-clash-is-merged)), and a clash with an entry of the
+  same genesis renames the newer one `Name 1.md` instead. That happens when two joiners
+  add one renamed note at one path at the same time, and inside a single join when two
+  of the joiner's notes whose paths are equal by key face one shared note: step 2 matches
+  one, and the other, if it carries the mark, is added beside it and renamed. A note the
+  joiner did not rename or move, under a folder renamed after it was made, gets no mark
+  (P1-02i marked its `parent` only to hide its first path).
+- **Entries a format-3 core made** have no `first`. Their first path is read from the
+  registers, as P1-02i did: `base` 0 along the note's path shows that it was created at
+  the path it has, the twin merge's `base` 0 condition read the other way
+  ([When a clash is merged](#when-a-clash-is-merged)). Where its registers no longer say
+  where it was created, the first path is unknown and step 3 pairs as before.
+  - A folder renamed or moved changes the paths of the notes in it without touching
+    their registers (E32c), so its registers count, but only when written at or after
+    the note's own `rev`: a note made in a folder renamed before it was made was created
+    at the path it has. Revs are Lamport counters, so this is exact for a provisional
+    vault, which one device wrote.
+  - Repairs count as moves, whether written or only decided by the view. The path the
+    view shows is compared with the path the registers give exactly, not by key, so a
+    file under a folder merged into one named in another case counts as moved. This
+    depends on the joiner's storage: a joiner whose storage ignores case sees a clash in
+    `a.md` and `A.md`, a rename, and matches the renamed note, where a joiner whose
+    storage keeps case keeps it apart. Only the joiner plans, so no two devices disagree.
+  - A step 5 entry whose first path the joiner did not know gets no `first` and keeps it
+    unknown with `base` 1 on its `parent` also when neither register changed, as P1-02i
+    did.
 
-What it gives up is a rename that the registers did not record. A note renamed or moved
-that way has a known first path at its new place on one side and at its old place on the
-other, and shows twice:
+What it gives up is a note whose two copies were created at two paths although they are
+one note. It shows twice:
 
-- **Made outside the app before a device imported the file.** That device created the
+- **Renamed outside the app before a device imported the file.** That device created the
   note at the new path, as a template's note is created under its own name. This covers a
   vault opened at two different roots on two devices (one device's vault is a folder of
   the other's), and a vault reorganized outside the app on one device before its first
-  import: then every note whose first text no other note has, which step 3 used to match,
-  shows twice. Keeping notes apart only when their file names differ by key would match
-  those, and would join two notes made from one template under one name in two folders;
-  it is left for later.
-- **Made outside the app after the import, when the scan reads it as a delete and a
+  import: then every note whose first text no other note has, which step 3 matched before
+  P1-02i, shows twice. Keeping notes apart only when their file names differ by key would
+  match those, and would join two notes made from one template under one name in two
+  folders; it is left for later.
+- **Renamed in the app, and carried by another tool before the other device's import**
+  (Known limit 28). A renames `a.md` to `b.md`; a folder-sync tool carries the file to B
+  before B imports it, so B creates it at `b.md`. Step 2 matches them at `b.md` unless
+  one of them moves again before the join; then their first paths are `a.md` and `b.md`.
+  P1-02i matched such a pair, as A's first path was unknown.
+- **Renamed outside the app after the import, when the scan reads it as a delete and a
   create**: until P2-04 matches moves by file identity or content, and where that cannot
   pair the files (two vanished files with one content). The entry at the old path is
   trashed and a new one is created at the new path, at its first path (E32d). The join
@@ -1151,17 +1168,19 @@ other, and shows twice:
   limit 14), where step 3 used to match it with the new entry: both names show, and two
   copies edited on both sides stay two notes, where R2 used to merge them.
 
-No text is lost in either case: the user sees the note twice and deletes one. Two notes
-from one template where one of them was renamed or moved, or a folder above it after it
-was made, are still matched (Known limit 22).
+No text is lost in any case: the user sees the note twice and deletes one. The other way
+round, two notes from one template created at one path on two devices (each made as
+`Untitled.md` and renamed apart) have one first path, and are matched into one note, as
+the twin merge would merge them had they met at that path.
 
-**Crash windows.** None is added. Step 3 reads the registers and the views of the two
-vault documents. A rename or move commits its registers with its op-log rows before any
-file moves, and recovery at open finishes the moves, so no file is at a new path while
-its registers still hold the old one. The plan is pure and is committed in one
-transaction, as before; the `base` 1 of step 5 is part of the plan's one vault update. A
-crash before the commit plans again from the same state and decides the same, and after
-it step 3 does not run again.
+**Crash windows.** None is added. Step 3 reads `first`, the registers and the views of
+the two vault documents. `first` is written in the transaction that inserts its entry and
+never again. A rename or move commits its registers with its op-log rows before any file
+moves, and recovery at open finishes the moves, so no file is at a new path while its
+registers still hold the old one. The plan is pure and is committed in one transaction,
+as before; step 5's `first` and `base` 1 are part of the plan's one vault update. A crash
+before the commit plans again from the same state and decides the same, and after it
+step 3 does not run again.
 
 ### When a `FileId` is replaced
 
@@ -1940,7 +1959,7 @@ would move to it.
 **E32b. Two notes from one template under different names.** [P1-02i]
 Before: A imported `Meeting Ana.md` and B imported `Meeting Bob.md`, both holding the
 template text `# Meeting\n## Notes\n` (genesis `g3`). No other note has `g3` on either
-side, and neither note was renamed or moved: both first paths are known.
+side. Each entry's `first` is the path it was imported at.
 Operation: A attaches; B attaches.
 After: no path match. Step 3 finds `g3` once on each side, but the first paths `Meeting
 Ana.md` and `Meeting Bob.md` are known and differ, so the notes are not matched. Step 5
@@ -1948,7 +1967,9 @@ adds B's note to the shared vault with its own id: no alias, no `FileIdReplaced`
 file stays where it is. Both devices show both notes, each with the template text. Had A
 added `- Ana\n` and B `- Bob\n` before attaching, each note would keep its own line.
 Before P1-02i, B's file moved to `Meeting Ana.md` and the two became one note: by R0, or
-by R2 with both lines in it (Known limit 17).
+by R2 with both lines in it (Known limit 17). Had B renamed its note `Plan.md`, moved it,
+or renamed a folder above it before attaching, the first paths would still differ and the
+notes would still be two (P1-02s); before P1-02s they became one note (Known limit 22).
 
 **E32c. A folder renamed on one side before attaching.** [P1-02i]
 Before: A and B imported `Projects/Ideas.md` (genesis `g1`). A renamed the folder
@@ -1956,15 +1977,16 @@ Before: A and B imported `Projects/Ideas.md` (genesis `g1`). A renamed the folde
 untouched on both sides.
 Operation: A attaches; B attaches.
 After: B's folder `Projects` does not match the shared `Work` by path, and joins as a
-folder of its own (step 4); the note does not match by path either. Step 3: A's first
-path is not known, since a folder above the note was renamed, so the notes are matched.
+folder of its own (step 4); the note does not match by path either. Step 3: both notes'
+`first` is `Projects/Ideas.md`, so they are matched (before P1-02s: A's first path was
+not known, since a folder above the note was renamed).
 The note's registers are `base` 0 on both sides, so B adopts the shared ones and its file
 moves to `Work/Ideas.md`. One note, as before P1-02i. B's `Projects` stays on both
 devices, here with nothing left in it (Known limit 23). Had B renamed the folder instead,
 the notes would be matched too, and B's file would move back to `Projects/Ideas.md`,
 leaving B's `Work` behind (Known limit 23). Had A renamed the folder before it imported
-`Ideas.md` into it, A's first path would be known, and the two notes would be kept
-apart.
+`Ideas.md` into it, A's first path would be `Work/Ideas.md`, and the two notes would be
+kept apart.
 
 **E32d. A rename outside the app read as a delete and a create.** [P1-02i]
 Before: A and B imported `Ideas.md` (genesis `g1`). On B, the file was renamed to `Ideas
@@ -2215,7 +2237,8 @@ rule 6, and [Changes made by P1-02h](#changes-made-by-p1-02h)); the number is no
 Known limit 17 (step 3 of [Matching](#matching) paired two notes made from one template
 text under different names into one note) was fixed by P1-02i
 ([Why step 3 compares first paths](#why-step-3-compares-first-paths)); the number is not
-reused. What remains, when one of the two was renamed or moved, is Known limit 22.
+reused. What remained, when one of the two was renamed or moved, was Known limit 22,
+fixed by P1-02s.
 
 Known limit 18 (the file of a note that became bytes that are not UTF-8, removed by a
 permanent delete made on another device although no document held those bytes) was fixed
@@ -2237,14 +2260,15 @@ Known limit 21 (two deletes of one entry, or a delete and a resurrection, made a
 where the one `state` register kept one of them) was fixed by P1-02l
 ([Changes made by P1-02l](#changes-made-by-p1-02l)); the number is not reused.
 
-22. Step 3 of [Matching](#matching) still matches two notes made from one template text,
-    each the only one with that text on its side, when one of them was renamed or moved
-    before attaching, or a folder above it was after the note was made, or a repair moved
-    it, or an earlier joiner added it to the shared vault after renaming or moving it
-    (step 5's `base` 1): its first path is not known, so nothing shows that the two were
-    created apart. They become one note, by R0 or R2; no text is lost. Keeping each
-    entry's first path in the vault document would decide every case, and is a change of
-    its schema. Found by P1-02i; left to row P1-02s, which lands before P4-08.
+Known limit 22 (step 3 of [Matching](#matching) matched two notes made from one template
+text when one of them was renamed or moved before attaching, a folder above it was after
+it was made, a repair moved it, or an earlier joiner added it after a rename, because its
+first path was not known) was fixed by P1-02s, which keeps each note's first path in the
+vault document ([Why step 3 compares first paths](#why-step-3-compares-first-paths) and
+[Changes made by P1-02s](#changes-made-by-p1-02s)); the number is not reused. What
+remains is Known limit 29. An entry a format-3 core made has no `first`, and is read by
+its registers as before.
+
 23. Step 4 of [Matching](#matching) matches folders by path only. A folder renamed or
     moved on one side before attaching does not match, and the joiner's folder joins as
     a folder of its own (E32c), so the folder is split. Only the notes step 3 matches
@@ -2288,6 +2312,22 @@ where the one `state` register kept one of them) was fixed by P1-02l
     text is in the keeper, so its file is removed as before P1-02m, though the bytes are in
     no document ([Changes made by P1-02m](#changes-made-by-p1-02m)). Found by P1-02m;
     left to row P1-02r, which lands before P4-08.
+28. A note renamed in the app on one device, and carried under its new name by another
+    tool (a folder-sync tool, or a copy of the vault) to a second device before that
+    device imported it, was created at two paths: its first path is the old name on the
+    first device and the new one on the second. Step 2 matches the two at the new name.
+    But when either moves again before the join (a rename on the second device after
+    the other tool stopped is the plain case), step 3 finds two different first paths
+    and keeps them apart: the note shows twice. P1-02i matched such a pair, since the
+    first device's first path was unknown. No text is lost; the user deletes one.
+    Matching also when one note's first path is the other's current path would cover
+    the case where only the second device moved it; a later row may add it, or keep
+    every path a note has had. Found by P1-02s's review (N2).
+29. Two notes from one template created at one path on two devices (each made as
+    `Untitled.md` from the template, then renamed apart) have one first path, and step 3
+    still makes one note of them, by R0 or R2, as the twin merge would had they met at
+    that path. No text is lost. What remained of Known limit 22 after P1-02s; found by
+    P1-02s's review (N1).
 
 ## Changes this note asks of core-api.md
 
@@ -2336,7 +2376,7 @@ where the one `state` register kept one of them) was fixed by P1-02l
 
 | Row | Needs from this note |
 |---|---|
-| P1-01a, P1-01b, P2-04 | `WriteCondition::Unchanged`; case-only renames on storage that ignores case; `StorageCaps::case_insensitive`; `FileStat` version token and file identity; a move matched by identity or content written to the entry's `name` and `parent` registers, as a rename in the app is, since step 3 of [Matching](#matching) reads them (P1-02i); watch coalescing; streamed SHA-256 for large attachments; cloud placeholders reported as present; the `Write` op-log rules above; on the web, files and private state in one SQLite transaction; device-local substitute names for names the OS cannot hold |
+| P1-01a, P1-01b, P2-04 | `WriteCondition::Unchanged`; case-only renames on storage that ignores case; `StorageCaps::case_insensitive`; `FileStat` version token and file identity; a move matched by identity or content written to the entry's `name` and `parent` registers, as a rename in the app is, keeping the entry and its `first`, since step 3 of [Matching](#matching) reads them (P1-02i, P1-02s); watch coalescing; streamed SHA-256 for large attachments; cloud placeholders reported as present; the `Write` op-log rules above; on the web, files and private state in one SQLite transaction; device-local substitute names for names the OS cannot hold |
 | P1-04a | Link resolution through the view, case-insensitive as in Obsidian; unresolved links reported, including links left by L4 and by three-way renames |
 | P1-05a | Apply core updates with the `CORE` symbol origin, never `null`; leave CodeMirror's `history()` out; handle `Reset` by lineage; keep the `Y.Text` free of `\r` |
 | P1-08a | L1 to L4: segment-only rewrites replaced whole, `rw` ranges in the register, trashed and deleted notes skipped, the journal with the produced path, the L3 trigger on a changed path, each note's rewrite committed with its progress mark. Built: L1, L2, L4, `rw`, E7a, one commit for the rename and its rewrites; the journal and L3 (E37, E38) are left to P1-08c |
@@ -2344,11 +2384,13 @@ where the one `state` register kept one of them) was fixed by P1-02l
 | P1-02d | Built: the join as a function and its application in one transaction, local aliases, attachment conflict copies and merges (E17's alias half, E27 to E35), as in [Changes made by P1-02d](#changes-made-by-p1-02d). E35's merge is a mark. A local alias resolves first to its entry, then through that entry's twin group. An attachment twin whose bytes a device changed after the merge, before it saw the merge, is hidden with its member, and that device writes its bytes as a conflict copy, as in E34 |
 | P1-02f | Twin groups are part of the view. Written groups only grow, but the view's groups also hold merges decided and not written, which dissolve when a twin is renamed before its mark: an incremental view handles both, a mark that names an entry not arrived yet (it joins nothing until the entry comes), and a keeper switch, which gives a whole group a new path and id at once. It leaves members out of the trashed notes it looks at, and counts every member's `rw` ranges for the keeper |
 | P1-02c | Random edits, renames, moves, folder operations, deletes, outside changes, imports and (once P1-02d is merged) joins across several replicas, checking I1 to I7. Outside changes are events of one device; a folder-sync tool between devices is not modelled, since E26a (d) is a known limit. Each random insert carries a unique marker token, and I2 is checked as "every marker appears at most once". With P1-02h, attachments are created and changed in the app and outside it, twins included, and deleted to the trash and for good. Every version a device wrote is in one of that device's files at the end (its entry's, or a conflict copy's), unless the same device replaced it later, a change that saw it replaced it (its device's register of its entry, its keeper or its copy named it in the `seen` of another hash after the write), a permanent delete named it as `gone`, or a delete to the trash named it and its bytes are in that device's `.trash/` (for twins, Known limit 19). A delete counts only when the writing device saw it after the write: bytes written on an entry the device already held as deleted must stay. A write that failed but whose bytes the register names was committed, and counts. No version written once is the `blob` of two visible entries, every conflict copy holds bytes its device wrote, and every attachment shown has its bytes in a visible file of some device, unless the entry was restored while a delete for good of it named them (P4-09 fetches them), or they were removed outside the app. With P1-02l the oracle reads every delete each device holds, and a run of 10,000 must reach the resurrection, written and not, the copies of a deleted entry and of a twin member, a settled delete taken away while another hides the entry, a delete of an entry brought back, and (P1-02k) a `state` read while the write that replaced it has not arrived ([Absent registers](#absent-registers)) |
-| P4-02 | An entry is a tombstone only while one of its deletes applies (P1-02l; for an entry held as bytes, its `blob` is the version the delete names): no purge of tombstones or of blobs may take any other entry for deleted, whatever deletes it still carries. A delete that does not apply and can never settle (Known limit 25) is not a tombstone; P4-02 decides when its key may be dropped, which is safe only once no write of the version it names can still win the `blob` register. Ids, names, genesis ids, client ids and state vectors stay inside the AEAD envelope; the creator uploads its state as it is and joiners never upload a provisional vault document; every attached device holds the document of every live note and of every member of a twin group whose keeper is live, whatever the member's own state; a fetch of one note's pending updates with a bounded wait (step 4); tombstoned notes' histories kept until purged, a member's history only once it has been applied everywhere, and an entry that carries a mark or that a mark names never purged; compaction merges updates and never restarts a history; a way to know that every device has seen an update (tombstone purge, journal expiry); blob addresses that do not reveal a plain content hash; a twin merge's mark and the keeper's update made with it are one commit, the outbox uploads a commit's vault update no later than its note updates, and the inbox applies vault updates before note updates. A device that gets the note update first shows the copied text in two notes until the mark arrives: that is transient, and P4-12 does not count it as a failure. A delayed mark strands nothing |
+| P4-02 | An entry is a tombstone only while one of its deletes applies (P1-02l; for an entry held as bytes, its `blob` is the version the delete names): no purge of tombstones or of blobs may take any other entry for deleted, whatever deletes it still carries. A delete that does not apply and can never settle (Known limit 25) is not a tombstone; P4-02 decides when its key may be dropped, which is safe only once no write of the version it names can still win the `blob` register. Ids, names, first paths, genesis ids, client ids and state vectors stay inside the AEAD envelope; the creator uploads its state as it is and joiners never upload a provisional vault document; every attached device holds the document of every live note and of every member of a twin group whose keeper is live, whatever the member's own state; a fetch of one note's pending updates with a bounded wait (step 4); tombstoned notes' histories kept until purged, a member's history only once it has been applied everywhere, and an entry that carries a mark or that a mark names never purged; compaction merges updates and never restarts a history; the purge of an entry is what removes its `first`, the path the note was created at (P1-02s), and a compaction keeps it like `name`; a way to know that every device has seen an update (tombstone purge, journal expiry); blob addresses that do not reveal a plain content hash; a twin merge's mark and the keeper's update made with it are one commit, the outbox uploads a commit's vault update no later than its note updates, and the inbox applies vault updates before note updates. A device that gets the note update first shows the copied text in two notes until the mark arrives: that is transient, and P4-12 does not count it as a failure. A delayed mark strands nothing |
 | P4-08 | A join through `attach_as_joiner` once the first download has brought the shared vault document and every note document. Open editors are held read-only while it runs: an update sent between its flush and the `Reset` is refused with `lineageChanged`. A join refused as `busy` is retried. The join's copies, from its result or `join_copies`, are shown and then acknowledged (`acknowledge_join`); until then each open sends their warning again |
 | P4-09 | A disk record for bytes fetched from another device is marked as fetched, and E34's check skips it, so that only the device that wrote bytes copies them (rule 3 of [Attachments](#attachments)). The check runs wherever a file held as bytes has a record, a trashed or deleted entry's included (P1-02h), so the mark is read in `lost` itself. An entry brought back by a change (E34a) has no file on a device that removed its own until the fetch, as after any change made elsewhere. A device whose bytes are stale deletes the version its register names, which its user never saw (rule 6 of [Attachments](#attachments)): P4-09 decides whether such a device may delete for good or overwrite before it fetches, or must fetch first. A rule for a file that appears at an attachment's path while its entry has no record there: after E34's copy or a join's, the path is empty until the fetch, and embeds of it do not show meanwhile |
 | P4-12 | E6a and E26a with sync; joins under dropped and repeated messages. A twin merge's copied text shown in two notes while its mark is on its way (P4-02's row) is transient, not a failure |
-| S-01 | A person a note is shared with learns its genesis id, and with it can confirm a guess of the note's first text, even if that text was later deleted. The sharing spec decides whether a shared note starts a new history from its current text |
+| S-01 | A person a note is shared with learns its genesis id, and with it can confirm a guess of the note's first text, even if that text was later deleted. The sharing spec decides whether a shared note starts a new history from its current text. A person given a vault document, or the entries of a folder, also reads each note's `first` (P1-02s): the path the note was created at, which can hold a title or a folder name the user renamed away, also one renamed before the vault was attached. S-01 treats `first` as it treats `name`, and decides whether a shared entry carries it |
+| P1-02o | Step 4's folder matching may read first paths. Notes carry them since P1-02s: the key `first` on a file entry, one `Any::String` holding the vault path (`/`-separated, as `VaultPath` writes it) the note was created at, inserted with the entry and never written again; absent, or not a valid vault path, it reads as unknown. Only notes with a non-null `genesis` carry it; a key for folders or attachments would be P1-02o's own, with its own format |
+| P4-01 | The threat model's list of the metadata in the vault document names `first` (P1-02s): the one field that keeps a note's title, and the folder names above it, after the user renamed them out of view. It is inside the AEAD envelope like `name`, so it is plaintext only on a device that holds the vault key: a stolen or compromised device reads the titles a user renamed away, until the entry is purged. A joiner's step 5 uploads the first paths of its notes, renamed ones included. The ciphertext of a note's insert grows with its first path's length, its folders' names included, where it carried the name and a folder id before |
 
 ## Crate versions
 
@@ -2810,6 +2852,83 @@ Considered and not used:
 - **Keeping notes on the one register.** Two ways to store a delete, and the note side
   keeps the fault of point 8.
 
+## Changes made by P1-02s
+
+P1-02s ([#246](https://github.com/radumarias/robsidian/issues/246)) fixes Known limit 22:
+step 3 of [Matching](#matching) made one note of two notes from one template text when one
+of them was renamed or moved before attaching, a folder above it was after it was made, a
+repair moved it, or an earlier joiner added it after a rename. P1-02i read the first path
+from the registers, and a rename leaves it unknown there. Now each note entry keeps its
+first path in a key of its own, written once, and step 3 reads it. Proposed before the
+code and revised after the [advisor's review](#advisor-review-p1-02s); the
+[implementation plan](document-model-impl-plan.md#first-paths-in-the-vault-document-p1-02s)
+says where each point goes.
+
+| # | Was | Now | Why |
+|---|---|---|---|
+| 1 | A note entry held no path; the [first path](#words-used-here) was read from `name` and `parent` at `base` 0, the folders above, and the view | A note entry with a non-null `genesis` has a key `first`: the path it was created at, as one string (`"Projects/Ideas.md"`), written in the `MapPrelim` that inserts the entry and never written again. It is not a register: no `rev`, `base` or `by`, and no device replaces or removes it | A rename, a move, a folder rename above the note or a repair changes `name`, `parent` or a folder's registers. None of them touches `first`, so the first path stays known for the note's whole life |
+| 2 | - | Every flow that inserts such an entry writes `first`: `create_note` and `write_file` (the path given), a note copy made by an outside change, the scan's import (the file's path), a note made at an old entry's place (E22 b: the path of the file it takes, which a hidden entry still has), a join's note copy (the copy's path), and step 5 of a join (point 4). Entries without a genesis (attachments, notes held as bytes, notes whose first text is empty) and folders get none | Step 3 reads only notes with a non-null genesis. A path kept on other entries would be read by nothing, and would only keep more names (point 7) |
+| 3 | Step 3 kept a pair apart when both first paths were known from the registers and differed by key | A note's first path is its `first` when it has one; otherwise it is read from the registers as P1-02i does. The pair is kept apart when both are known and differ by key, as before. Two notes from one template created at two paths are now kept apart whatever was renamed or moved since, on either side. A note and its own renamed copy have one `first`, and are matched (E32, E32a, E32c). So are two notes from one template created at one path and renamed apart (each made as `Untitled.md`): they have one first path, and stay one note, Known limit 29 | The first path is the fact step 3 needs; the registers only show it while nothing moved. Notes created at one path from one text are what the twin merge joins too |
+| 4 | Step 5 added a note whose first path the joiner did not know with `base` 1 on the register the joiner changed, so that a later joiner would not take its path for its first path | Step 5 writes `first` on every entry it adds for a note with a genesis, whatever its form here: the joiner's own `first`, or the first path read from its registers for an entry a format-3 core made. A later joiner reads that. The `base` 1 on `name` or `parent` stays where the joiner really renamed or moved the note. The third case (neither register changed, but a folder above, a repair or the view moved the note) gets no `base` 1 when `first` is written. When no first path is known at all (an entry a format-3 core made, renamed since), the entry gets no `first` and the marks of P1-02i | A later joiner now reads the first path from `first`. A `base` 1 on a register the joiner did write keeps `base` true: step 3's register rule (E32, E32a) and the twin merge's untouched test read it. The third case marked a register nobody wrote, only to hide the first path. Without it, a later joiner's move of that note is written onto the shared `parent` (E32), as a move and a folder rename made at once both stick in sync (E8, E9). An entry step 5 adds at `base` 0 can now be merged as a twin with another joiner's entry at the same path, which agrees with step 2 |
+| 5 | `meta.format` 3 | `meta.format` 4. A format-4 core reads a format-3 entry, which has no `first`, by the registers (P1-02i's rule), in place, with no migration and no backfill. A format-3 core opens a format-4 vault read-only (rule 5). A `first` that does not decode, or is not a valid vault path, reads as unknown and the entry still decodes: step 3 errs toward matching, as P1-02i did and as an undecodable `del:` value is read | Only tests and vaults on one device hold format 3: sync is not built. A backfill could be written twice with two values by two devices raising one vault, and the registers give the same answer for every entry not moved since |
+| 6 | The twin merge's eligibility is `base` 0 on all four registers ([When a clash is merged](#when-a-clash-is-merged)) | Unchanged | Out of this row. Reading `first` there would let two notes created at one path and renamed into one path be merged; that is a change of the merge, not of the join |
+| 7 | - | Privacy: `first` lives only in the vault document, inside its AEAD envelope like `name`, and is read only by step 3 on the joiner. It is not in the API (`FileEntry`), any event or warning, the search index, the op log, the disk records, logs, or anything the agent's tools read. Two things change inside the envelope. An insert carried a note's name and a folder id; it now also carries the folder path, so the ciphertext of an insert grows with the depth and names of the folders above the note. And step 5 uploads the first path of each note a joiner adds, also a title the joiner renamed away before it ever attached | No plaintext title leaves a device. Servers see only ciphertext, whose length now says a little more about the path at creation. Requirements on S-01, P4-01 and P4-02 cover who can read `first` and when it goes |
+
+What `first` keeps that the vault document did not before: the name a note was created
+under, and the names of the folders above it then, after the user renamed them. The old
+`name` value is deleted and garbage collected in the current state, though the update that
+wrote it stays in the log until compaction. `first` keeps it in the current state too, on
+every device of the vault, until P4-02's purge drops the entry. That is inside the
+end-to-end boundary, and so allowed by the fixed rule, but it is a title the user may have
+renamed to hide it. S-01 must treat `first` as it treats `name` when a vault document
+reaches another person, P4-01's threat model names it as the one field that keeps a title
+after the user removed it from view, and P4-02's purge is what removes it
+([Requirements on other rows](#requirements-on-other-rows)).
+
+What it gives up: a note whose two copies were created at two paths, though they are one
+note, shows twice. Beyond the cases P1-02i already gave up, this is a rename made in the
+app and carried by another tool to the other device before its import, when one of the two
+moves again before the join (Known limit 28). P1-02i matched it. No text is lost.
+
+The vault document grows by about 52 bytes a note at the root and 69 one folder deep
+(measured: 2.27 MB, 2.79 MB and 2.96 MB at 10,000 notes, [Shape](#shape)).
+
+**Crash windows.** None is added. `first` is written in the transaction that inserts its
+entry, and nothing writes it later. A join that crashes before its commit plans again from
+the same state, and step 5's `first` is part of the plan's one vault update.
+
+Considered and not used:
+
+- **A hash of the first path's key** (SHA-256 of `VaultPath::key()`), so that a title
+  renamed away is not kept as text. Step 3 only compares by key, and 32 bytes is no
+  bigger than most paths. But the only readers are the vault's members, who read every
+  current name and text and can confirm a guess of a hashed title. It would also freeze
+  the key function for good: a later change of NFC or case folding would make two equal
+  first paths differ. And it rules out the later refinement P1-02i left open (keeping
+  notes apart only when their file names differ by key). The cost of the plain path, a
+  title renamed away kept until the purge, is written down instead.
+- **The first path as a `name` and a `parent` folder id.** It would follow a folder rename
+  above the note, which `first` must not, and folder ids differ between a joiner and the
+  shared vault.
+- **A `first` on every entry**, attachments and folders included. Nothing reads it, and
+  every entry would keep its first name for good. Matching attachments or folders by
+  first path is a change of steps 2 and 4 (Known limit 23, row P1-02o), which can add the
+  key with its own format.
+- **Backfilling `first` on format-3 entries when the format is raised.** See point 5.
+- **Dropping step 5's `base` 1 entirely**, now that step 3 does not need it. A register the
+  joiner did write would read `base` 0: a later joiner's rename of the same note would
+  then be written over the first joiner's (E32's rule reads only `base`), and the entry
+  would count as untouched for the twin merge although it was renamed.
+- **Pairing by genesis and `first` together**, so that step 3 also matches notes whose
+  first text another note has too, each with its own first path. It widens step 3 beyond
+  the row, and Known limit 23 names those notes.
+- **Also matching when one note's first path is the other's current path**, which covers
+  one of the two symmetric halves of Known limit 28. It makes step 3 harder to state and
+  to model in the random joins, and is not what the row asks; Known limit 28 names it for
+  a later row.
+- **The joiner's first paths in private state**, as P1-02i considered: they cover only the
+  joiner's side, and a later joiner needs the first joiner's.
+
 ## Advisor review
 
 The advisor reviewed the first version of this note. Each point, and what was done.
@@ -3042,3 +3161,27 @@ The advisor reviewed the diff a second time and approved it, with nothing blocki
 | N5 | Renumber the new known limit when main is merged | Done in this note, `core-api.md` and the plan |
 | N6 | Say plainly that the owner was told of the widening | The plan's row and the issue text say so |
 | N7 | Quote the exact lib test count | Done in the pull request |
+
+## Advisor review (P1-02s)
+
+The advisor reviewed P1-02s's plan before the code: nothing blocking. The insert sites,
+the format-3 read in place and the change to step 5's marks were checked against the code.
+Each point, and what was done.
+
+| # | Point | What was done |
+|---|---|---|
+| N1 | "Kept apart whatever was renamed or moved" is false for two notes from one template created at one path (`Untitled.md` on both, then renamed apart): one `first`, matched | Point 3 says "created at two paths"; the shape is a matched case of `step_3_reads_first_paths`; it is Known limit 29 |
+| N2 | The carried rename is a regression in a plausible history, and needs a known limit of its own | Known limit 28 |
+| N3 | `new_note_at` must take the path of the file it takes, which both callers hold, not the old entry's path in the view, absent for a hidden entry | Done: both callers pass it (`at` in `write_file`, `path` in an outside change) |
+| N4 | Step 5 must write `first` for every local entry with a genesis, not only for a note with a document | Done: `first_for` checks the kind and the genesis, not the form |
+| N5 | Record the size for P4-14 | Measured at 10,000 notes: 2.27 MB, 2.79 MB with `first` at the root, 2.96 MB one folder deep ([Shape](#shape)) |
+| N6 | Point 7 overclaims: an insert now carries the folder path too, so its ciphertext grows with depth; step 5 uploads a title the joiner renamed away before attaching | Point 7 says both plainly |
+| N7 | Test that `first` stays through a rename, a move, a folder rename and a repair on a real device | `first_stays_through_renames_moves_and_repairs`, with an import, an attachment and an empty note |
+| Q1 | The plain path. A hash hides nothing from the only readers and freezes the key function; write the cost down | Kept; the cost is in point 7 and the requirement rows |
+| Q2 | Only notes with a non-null genesis; tell P1-02o the key name and encoding | Kept; P1-02o's row and requirement row |
+| Q3 | Step 5's marks as proposed | Done |
+| Q4 | Accept the carried rename as a known limit; the half rule is for a later row | Known limit 28 names it |
+| Q5 | No backfill | Kept |
+| Q6 | The twin merge out of this row | Kept |
+| Q7 | An undecodable `first` is unknown and the entry still decodes | Kept, with its test |
+| Q8 | Requirements on S-01, P4-01 and P4-02 | Rows in [Requirements on other rows](#requirements-on-other-rows) and in the plan |
