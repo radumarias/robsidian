@@ -1211,7 +1211,14 @@ Every file whose extension is not `md` (compared without case) is an attachment.
    then shows again, as with any new file in it (E12).
 4. Two attachments added at one path with the same hash are merged with a mark (E35). A
    member whose bytes its device changed after the merge, before it saw the merge, is
-   hidden with the member; that device keeps its bytes as a copy, as in rule 3.
+   hidden with the member; that device keeps its bytes as a copy, as in rule 3. Until the
+   mark is written the merge is the view's, and on a device where the keeper has no file
+   the member's file stands for it ([Twin groups](#twin-groups), rule 5). When the keeper
+   is trashed or deleted before the mark, the merge dissolves and the member shows again
+   at that path: a trashed or deleted attachment whose file is at the path of a visible
+   attachment with the same hash and no file here gives that file back to it. The file
+   stays where it is, and is neither moved into `.trash/` nor removed; the keeper has no
+   file on that device, as under Known limit 19, and its bytes are the member's (P1-02n).
 5. How the bytes travel is P4-09's. P4-02 must not use the plain SHA-256 to address blobs
    on the server, where it would let the server confirm a guessed file.
 6. Changed and deleted at once, the change wins (P1-02h). A delete of an entry held as
@@ -2154,13 +2161,12 @@ by P1-02m ([Deletion and tombstones](#deletion-and-tombstones), E22a, and
     bytes are the keeper's or in the keeper's `seen` (other bytes become a copy), and the
     keeper's own device keeps them in its trash. Found by P1-02h's review; it predates
     that row.
-20. Two attachments added with the same bytes at one path are twins in the view as soon as
-    a device sees both, before the mark is written, and a member's file stands for its
-    keeper there (E5). When the keeper is trashed before the mark is written, the group
-    dissolves: the member shows again, and its file has gone to `.trash/` with the keeper
-    on that device, which has no file at the member's path until P4-09's fetch. No bytes
-    are lost: they are the trashed keeper's, in that device's trash. Found by P1-02h's
-    random runs; it predates that row, and is left to a later row.
+
+Known limit 20 (a member's file that stood for its keeper went to `.trash/` with the
+keeper when the keeper was trashed before the twins' mark was written, and the member
+showed again with no file) was fixed by P1-02n ([Attachments](#attachments), rule 4, and
+[Changes made by P1-02n](#changes-made-by-p1-02n)); the number is not reused.
+
 21. Rule 6 of [Attachments](#attachments) reads only the `gone` the `state` register
     keeps, so a delete that saw a change can be undone, or one that did not can stand:
     - Two permanent deletes of one attachment made at once, one after a change and one
@@ -2255,7 +2261,7 @@ by P1-02m ([Deletion and tombstones](#deletion-and-tombstones), E22a, and
 | P1-08c | The journal and L3 (E37, E38). L3 also covers two cases of twin groups (E5a, after P1-02e): a renamed entry that became a member of a group whose keeper is another entry, whose rename is dropped, so that its own spans take the keeper's segment, as after a repair (Known limit 10); and a link rewritten in two twins before the mark that joins them arrived, which reads both new names run together once the group forms (Known limit 12) |
 | P1-02d | Built: the join as a function and its application in one transaction, local aliases, attachment conflict copies and merges (E17's alias half, E27 to E35), as in [Changes made by P1-02d](#changes-made-by-p1-02d). E35's merge is a mark. A local alias resolves first to its entry, then through that entry's twin group. An attachment twin whose bytes a device changed after the merge, before it saw the merge, is hidden with its member, and that device writes its bytes as a conflict copy, as in E34 |
 | P1-02f | Twin groups are part of the view. Written groups only grow, but the view's groups also hold merges decided and not written, which dissolve when a twin is renamed before its mark: an incremental view handles both, a mark that names an entry not arrived yet (it joins nothing until the entry comes), and a keeper switch, which gives a whole group a new path and id at once. It leaves members out of the trashed notes it looks at, and counts every member's `rw` ranges for the keeper |
-| P1-02c | Random edits, renames, moves, folder operations, deletes, outside changes, imports and (once P1-02d is merged) joins across several replicas, checking I1 to I7. Outside changes are events of one device; a folder-sync tool between devices is not modelled, since E26a (d) is a known limit. Each random insert carries a unique marker token, and I2 is checked as "every marker appears at most once". With P1-02h, attachments are created and changed in the app and outside it, twins included, and deleted to the trash and for good. Every version a device wrote is in one of that device's files at the end (its entry's, or a conflict copy's), unless the same device replaced it later, a change that saw it replaced it (its device's register of its entry, its keeper or its copy named it in the `seen` of another hash after the write), a permanent delete named it as `gone`, or a delete to the trash named it and its bytes are in that device's `.trash/` (for twins, Known limits 19 and 20). A delete counts only when the writing device saw it after the write: bytes written on an entry the device already held as deleted must stay. A write that failed but whose bytes the register names was committed, and counts. No version written once is the `blob` of two visible entries, every conflict copy holds bytes its device wrote, and every attachment shown has its bytes in a visible file of some device, unless a permanent delete of it named them (a restore, or Known limit 21), they were removed outside the app, or they are a twin's in a trash (Known limit 20). A run of 10,000 must reach the resurrection, written and not, and the copies of a deleted entry and of a twin member |
+| P1-02c | Random edits, renames, moves, folder operations, deletes, outside changes, imports and (once P1-02d is merged) joins across several replicas, checking I1 to I7. Outside changes are events of one device; a folder-sync tool between devices is not modelled, since E26a (d) is a known limit. Each random insert carries a unique marker token, and I2 is checked as "every marker appears at most once". With P1-02h, attachments are created and changed in the app and outside it, twins included, and deleted to the trash and for good. Every version a device wrote is in one of that device's files at the end (its entry's, or a conflict copy's), unless the same device replaced it later, a change that saw it replaced it (its device's register of its entry, its keeper or its copy named it in the `seen` of another hash after the write), a permanent delete named it as `gone`, or a delete to the trash named it and its bytes are in that device's `.trash/` (for twins, Known limit 19). A delete counts only when the writing device saw it after the write: bytes written on an entry the device already held as deleted must stay. A write that failed but whose bytes the register names was committed, and counts. No version written once is the `blob` of two visible entries, every conflict copy holds bytes its device wrote, and every attachment shown has its bytes in a visible file of some device, unless a permanent delete of it named them (a restore, or Known limit 21), or they were removed outside the app. A run of 10,000 must reach the resurrection, written and not, and the copies of a deleted entry and of a twin member |
 | P4-02 | An entry held as bytes whose `blob` hash is not its `gone` is live, whatever its `state` register says (P1-02h): no purge of tombstones or of blobs may take it for deleted. Ids, names, genesis ids, client ids and state vectors stay inside the AEAD envelope; the creator uploads its state as it is and joiners never upload a provisional vault document; every attached device holds the document of every live note and of every member of a twin group whose keeper is live, whatever the member's own state; a fetch of one note's pending updates with a bounded wait (step 4); tombstoned notes' histories kept until purged, a member's history only once it has been applied everywhere, and an entry that carries a mark or that a mark names never purged; compaction merges updates and never restarts a history; a way to know that every device has seen an update (tombstone purge, journal expiry); blob addresses that do not reveal a plain content hash; a twin merge's mark and the keeper's update made with it are one commit, the outbox uploads a commit's vault update no later than its note updates, and the inbox applies vault updates before note updates. A device that gets the note update first shows the copied text in two notes until the mark arrives: that is transient, and P4-12 does not count it as a failure. A delayed mark strands nothing |
 | P4-08 | A join through `attach_as_joiner` once the first download has brought the shared vault document and every note document. Open editors are held read-only while it runs: an update sent between its flush and the `Reset` is refused with `lineageChanged`. A join refused as `busy` is retried. The join's copies, from its result or `join_copies`, are shown and then acknowledged (`acknowledge_join`); until then each open sends their warning again |
 | P4-09 | A disk record for bytes fetched from another device is marked as fetched, and E34's check skips it, so that only the device that wrote bytes copies them (rule 3 of [Attachments](#attachments)). The check runs wherever a file held as bytes has a record, a trashed or deleted entry's included (P1-02h), so the mark is read in `lost` itself. An entry brought back by a change (E34a) has no file on a device that removed its own until the fetch, as after any change made elsewhere. A device whose bytes are stale deletes the version its register names, which its user never saw (rule 6 of [Attachments](#attachments)): P4-09 decides whether such a device may delete for good or overwrite before it fetches, or must fetch first. A rule for a file that appears at an attachment's path while its entry has no record there: after E34's copy or a join's, the path is empty until the fetch, and embeds of it do not show meanwhile |
@@ -2557,6 +2563,42 @@ Considered and not used:
   bytes.
 - **A copy on every delete for good, this device's own included.** The user deleted the
   note where its file is; a copy would bring back what they had just deleted.
+
+## Changes made by P1-02n
+
+P1-02n ([#234](https://github.com/radumarias/robsidian/issues/234)) fixes Known limit 20:
+a twin's file that stood for its keeper no longer goes to `.trash/` with the keeper when
+the keeper is trashed before the mark that joins them is written (rule 4 of
+[Attachments](#attachments)).
+
+| # | Was | Now | Why |
+|---|---|---|---|
+| 1 | On a device where the view merged two attachments added with the same bytes and the keeper had no file, the member's file stood for the keeper and its record became the keeper's (`after::carry`). When the keeper was trashed before the mark was written, the merge dissolved and the member showed again, but the file went to `.trash/` with the keeper (or, deleted for good, was removed) | Files following the view, where a trashed or deleted entry held as bytes leaves the view, first look at the visible entry at its file's path: an attachment with the same hash and no file here takes the file and its record, and the file stays where it is. The check comes after the file is confirmed unchanged, before E34's copy and before the trash or the removal | The member showed with no file at its path until P4-09's fetch; after a delete for good, the bytes the member's device wrote were removed. The file holds exactly the member's bytes at the member's path, whoever's entry it was recorded under |
+
+What does not change: a member of a group the written marks make is never visible, so a
+keeper trashed after the mark takes the group to the trash as before (Known limit 19 for
+a member's file there). The keeper's own device, where the file was the keeper's from the
+start, gives it to the member too when the member is visible at that path with no file
+there: the bytes are the same, and the keeper has none in `.trash/` on that device. The
+group still dissolves, as the view's merges always did when a twin left the view before
+the mark: trashing the one note a device shows leaves the member showing.
+
+Considered and not used:
+
+- **Writing the mark in the trashing transaction**, the row's other fix. It covers only a
+  trash made on a device that holds both twins, with a vault it can write. A trash made
+  on the keeper's device before it hears of the member, and one that arrives before this
+  device's repair task writes the mark, both still dissolve the group with the member's
+  file under the keeper. Which entry a file belongs to is decided on the device that
+  holds the file, from what that device sees then, and so is the fix. It would also make
+  a delete write more than the entry's `state`.
+- **Remembering in the disk record that a file was carried from a member.** A change of
+  the private state's layout, for a fact the path and the hash already give: a file at a
+  visible attachment's path holding that attachment's bytes is that attachment's.
+- **Matching on the hash alone**, so that a member renamed before the trash also takes the
+  file. Its file would move to another path when the user trashed something else, and a
+  member renamed before the mark leaves the merge at once: the keeper keeps the file
+  while it shows, which is not this limit.
 
 ## Advisor review
 
