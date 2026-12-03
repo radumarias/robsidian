@@ -359,10 +359,57 @@ async fn leave(cx: &Arc<VaultInner>, m: &mut Model, id: FileId) -> Result<bool> 
             if let Some(kept) = keep_lost(cx, m, id, id).await? {
                 return Ok(kept);
             }
+            if let Some(kept) = keep_suspended(cx, m, id).await? {
+                return Ok(kept);
+            }
             remove(cx, m, id).await?;
             Ok(false)
         }
         FileState::Live => Ok(false),
+    }
+}
+
+/// A note whose file is not UTF-8 any more has a suspended record: those bytes are in no
+/// document, and a delete for good made on another device named only the note's text. So
+/// they are not removed: they become a copy held as bytes next to the entry, as E34's
+/// bytes do, and stay where they are when the copy cannot be written now (E22a).
+/// `Some(again)` when the file was kept, `None` when it may go. A delete made on this
+/// device removes the file itself ([`remove_suspended`]), and comes here only when that
+/// removal did not happen.
+async fn keep_suspended(cx: &Arc<VaultInner>, m: &mut Model, id: FileId) -> Result<Option<bool>> {
+    if !m
+        .files
+        .get(&id)
+        .is_some_and(|r| r.suspended && r.path.is_some())
+    {
+        return Ok(None);
+    }
+    if cx.check_writable(m).is_ok() && super::attachments::copy(m, id, id).await? {
+        return Ok(Some(true));
+    }
+    Ok(Some(false))
+}
+
+/// A delete for good made on this device removes the file of a suspended note with the
+/// delete, after its commit: the user deleted that note on the device that holds those
+/// bytes. A file changed since its record is left to the next step, which merges it
+/// first; one that cannot be removed now stays, and becomes a copy there (E22a).
+pub(crate) async fn remove_suspended(cx: &Arc<VaultInner>, m: &mut Model, id: FileId) {
+    let Some(record) = m.files.get(&id).filter(|r| r.suspended).cloned() else {
+        return;
+    };
+    let Some(path) = record.path.clone() else {
+        return;
+    };
+    let removed = match cx.files().stat(&path).await {
+        Ok(Some(stat)) if record.stat.unchanged(&stat) => {
+            super::ops::remove_file(cx, m, id, &path, record.hash).await
+        }
+        Ok(_) => Ok(()),
+        Err(e) => Err(e.into()),
+    };
+    if let Err(error) = removed {
+        cx.warn(&error);
     }
 }
 
