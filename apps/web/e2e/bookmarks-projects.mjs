@@ -100,6 +100,17 @@ try {
   await left.getByLabel("Folder to add to Journal").fill("Daily");
   await left.getByLabel("Folder to add to Journal").press("Enter");
   await left.getByRole("button", { name: "Remove Folder Daily from Journal" }).waitFor();
+  // Clicking a folder entry shows it in Files; clicking a note entry opens it.
+  await left.getByRole("button", { name: "Show folder Daily in Files" }).click();
+  assert.deepEqual(await rowPaths(page), ["Daily", "Daily/2026-12-02.md"]);
+  await page.getByRole("button", { name: "Projects", exact: true }).click();
+  await actions.click();
+  await projectMenu.getByRole("menuitem", { name: "Add open note" }).click();
+  await page.getByRole("tab", { name: "Robsidian" }).click();
+  assert.equal(await page.getByRole("tab", { name: "Welcome", selected: true }).count(), 0);
+  await left.getByRole("button", { name: "Open note Welcome.md" }).click();
+  await page.getByRole("tab", { name: "Welcome", selected: true }).waitFor();
+  await left.getByRole("button", { name: "Remove Note Welcome.md from Journal" }).click();
   await page.getByRole("button", { name: "Files", exact: true }).click();
   assert.deepEqual(await rowPaths(page), ["Daily", "Daily/2026-12-02.md"]);
   await page.getByRole("button", { name: "Bookmarks", exact: true }).click();
