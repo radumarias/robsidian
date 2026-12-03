@@ -89,6 +89,15 @@ async fn current_envelope(
     })
 }
 
+/// The envelope of bytes `encode` made, as decoding them gives it. They are always UTF-8;
+/// `fallback` only keeps this total.
+fn written_envelope(bytes: &[u8], fallback: Envelope) -> Envelope {
+    match envelope::decode(bytes) {
+        Decoded::Text { envelope, .. } => envelope,
+        Decoded::NotUtf8 => fallback,
+    }
+}
+
 /// Writes a note's current text to its file, through the op log, or in one transaction
 /// with its record when the files are colocated.
 pub(crate) async fn write_note(cx: &Arc<VaultInner>, m: &mut Model, id: FileId) -> Result<Written> {
@@ -109,6 +118,10 @@ pub(crate) async fn write_note(cx: &Arc<VaultInner>, m: &mut Model, id: FileId) 
     };
     let bytes = envelope::encode(&text, &old_text, &envelope);
     let hash = Hash::of(&bytes);
+    // The record takes the envelope of the bytes written, not of the file before: a line
+    // added or removed above an exception moves it, and step 6 of "Merging a change"
+    // checks the base against the record (P1-02q).
+    let envelope = written_envelope(&bytes, envelope);
     if let Some(r) = &record
         && r.hash == hash
     {
