@@ -1348,6 +1348,11 @@ and records each trashed or deleted entry's `gone`, the two kinds apart. At the 
 A write that returns an error but whose bytes the entry's register names was committed
 (its entry may have left the view after it), and counts as `Live`.
 
+A version written outside learns its entry at a poll, and also when its device restarts,
+since the open scans the file (P1-02t). Before that, a delete for good right after a
+restart did not excuse the bytes: `outside_file_deleted_right_after_a_restart`, the shrunk
+case of strict run 19474 under P1-02p's first restart check.
+
 Three checks do not mirror the code and read none of the excuses above: no version
 written once is the `blob` of two visible entries; every conflict copy's file holds bytes
 its device wrote; and every attachment shown has its bytes in a visible file of some
