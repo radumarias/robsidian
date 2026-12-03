@@ -1784,7 +1784,15 @@ change reached T1 from the core with the `CORE` origin. Undo deletes `x`. Both t
    attached: up to the size of the edited notes once more.
 7. After a merge by hunks that leaves in-app edits pending, a second outside change that
    arrives before the core's own write, and whose merge conflicts, becomes a conflict
-   copy rather than a scratch merge. So do `write_file`'s bytes in that window.
+   copy rather than a scratch merge. So do `write_file`'s bytes in that window. The
+   write usually follows the merge at once. But when a note is deleted for good, here or
+   on another device, while it has in-app edits not written and its file an outside
+   change not merged, that change is merged by hunks before the file is removed; when
+   it brings the note back (E7), the merged text is written by the next flush, so the
+   window lasts until then. The copy holds the whole file: the text the file shared with
+   the note is in both notes afterwards, and an edit in one of them, a delete included,
+   does not reach the other. Text deleted in the app and not written yet is in the copy
+   too (P1-02g).
 
 Known limits 8 (three or more twins decided apart) and 9 (a `merged` mark overwritten by
 a concurrent restore) were fixed by P1-02e ([Twin groups](#twin-groups)); the numbers are
@@ -2001,6 +2009,35 @@ the sections above say the same.
 | 11 | E34: "A device whose write lost knows it" | Each after-change step checks every visible file with no document whose disk record's hash is neither the register's hash nor in its `seen`: the device makes the copy (a new entry with `blob [hash, size, []]`, the record moved to it, the file moved), with one `conflictCopy` warning. The original then has no record here, so it is done once | The disk record is what this device wrote or read; a device whose record is in `seen`, or that never had the bytes, makes no copy |
 | 12 | P1-02d's row: whether a twin attachment member whose bytes a device changed before it saw the merge is written as a conflict copy | It is: when leaving the view, a member whose record hash is neither its keeper's `blob` hash nor in its `seen` is copied as in point 11, not removed and not standing in for the keeper | Its bytes exist only on that device |
 | 13 | Nothing asked of P4-08 and P4-09 about joins and copies | P4-08's row: editors held read-only during a join, `busy` retried, copies shown and acknowledged. P4-09's row: a disk record for fetched bytes is marked as fetched and skipped by point 11's check; a rule for a file that appears at a copied attachment's path before its fetch | Only the writer holds its bytes for certain (rule 3 of [Attachments](#attachments)), and the core cannot hold an editor still |
+
+## Changes made by P1-02g
+
+P1-02g ([#221](https://github.com/radumarias/robsidian/issues/221)) looked at strict runs
+11631 and 16981 of P1-02c's random test, which failed with "zombie: deleted … is back in
+a.md" on `main` before and after P1-02e. **The test's oracle was wrong. The model is
+right, and its code is unchanged.**
+
+Both runs shrink to one device. A note has in-app edits not yet written, and its file an
+outside edit left for a later scan. A permanent delete finds the file changed and merges
+it by hunks first; the merged text is past `gone`, so the note comes back (E7), and the
+write of that merge waits for the next flush. A second outside edit arrives before it,
+its merge conflicts, and it goes to a conflict copy that holds the whole file (Known
+limit 7). The markers the file shared with the note were then in both notes, and the run
+deleted some of them from the copy: by an outside edit in one run, in the app in the
+other. The test took that for a delete everywhere and reported the note's own markers
+as deleted text come back. Nothing was deleted from the note, and nothing was lost or
+doubled beyond the copy that Known limit 7 makes.
+
+| # | Was | Now | Why |
+|---|---|---|---|
+| 1 | Known limit 7: a second outside change "before the core's own write" | Also: after a delete for good that an outside change brings back, the window lasts until the next flush; the copy and its note each keep the text they shared, so a delete in one leaves the other; text deleted in the app and not written yet is in the copy | What the two runs did. It is the behaviour this note describes: the edit wins over the delete, and a conflicting change in that window goes to a copy |
+
+The test now counts a marker that a copy held when it was made as being in two notes:
+a delete from one of them leaves it in the other, where it is still checked. Its check of
+deleted text also knows a renamed copy by its id, as I2 does.
+`delete_in_a_conflict_copy_leaves_its_note` and
+`in_app_delete_in_a_conflict_copy_leaves_its_note` replay the two shrunk runs in strict
+mode; both fail with the old oracle.
 
 ## Advisor review
 
