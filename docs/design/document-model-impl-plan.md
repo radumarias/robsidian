@@ -1293,7 +1293,7 @@ the register's hash. The record's hash stays the fallback for an entry with no `
 | `vault/after.rs` | `report` warns `resurrected` for the ids that enter `View.revived` since the view the last events went out for, not for `Resurrect` repairs, so an entry shown with nothing written is warned about once; `Model::revived` is gone |
 | `vault/files.rs` | `leave`: an entry in `View.revived` keeps its file, as a live one does (B1). A member whose keeper is live or brought back and shows nowhere keeps its file instead of falling through to `remove` (B1). `keep_lost(id, beside)`, called by the member branch against the keeper and by the `Trashed` and `Deleted` arms against the entry itself, after `confirm`: a file with no document whose record `attachments::lost` against `beside`'s `blob` becomes a copy, or stays where it is when the vault cannot write (B2). `restores` asks for another pass when it took back a file held as bytes, so E34's check sees it in the same step (N3) |
 | `vault/attachments.rs` | `copy_rows(m, id, beside)` places the copy at `beside`'s view path when it is visible, as before; otherwise in the folder `beside`'s `parent` register names (through `view.folder_into`), under `conflict_name` of its `name` register, at the root when that chain does not resolve here (`path_in`). `taken` is the names of the visible entries in that folder. `copies` is unchanged: the visible entries |
-| `vault/ops.rs` | `overwrite_entry`: the commit that writes the `blob` also writes `state ["live"]` when the entry's `state` is not `live` (B3). `merge_before_delete`: `delete` and `delete_folder` merge the file of an entry with no document first (`outside::merge_file`, then the after-change step when it changed), and read the entry again for its `gone` (N2) |
+| `vault/ops.rs` | `overwrite_entry`: the commit that writes the `blob` also writes `state ["live"]` when the entry's `state` is not `live` (B3). `merge_before_delete`: `delete` and `delete_folder` merge the file of an entry with no document first (`outside::merge_file`, then the after-change step when it changed), and read the entry again for its `gone` (N2). A file that cannot be read fails the delete, a folder's included, before anything is deleted: going on would only move the error to the after-change step, which confirms the file before it trashes or removes it |
 | `vault/outside.rs` | `bytes_changed`: the same `live` with the `blob` (B3); its E22 (b) writes the `blob` register's hash as `gone`, else the record's |
 | `vault/scan.rs` | `gone_here`: for an entry with no document, the `blob` register's hash, else the record's |
 | `vault/testkit.rs` | `probe(what)` and `probes()`: per-thread counts of the rare paths above, read by the random runs' statistics; called under `#[cfg(test)]` only |
@@ -1346,8 +1346,13 @@ and records each trashed or deleted entry's `gone`, the two kinds apart. At the 
 A write that returns an error but whose bytes the entry's register names was committed
 (its entry may have left the view after it), and counts as `Live`.
 
-Two checks do not mirror the code: no version written once is the `blob` of two visible
-entries, and every conflict copy's file holds bytes its device wrote. The harness has no
+Three checks do not mirror the code and read none of the excuses above: no version
+written once is the `blob` of two visible entries; every conflict copy's file holds bytes
+its device wrote; and every attachment shown has its bytes in a visible file of some
+device (the advisor's second review, point 3), unless they went for good: a permanent
+delete of the entry named them (a restore of a deleted entry, or Known limit 21), or the
+user removed or overwrote them outside the app; or they are a twin's, in a trash (Known
+limit 20). Each excuse is counted in the statistics. The harness has no
 fetch (P4-09), so the existing check that a visible attachment's file holds the register's
 hash is relaxed to "the register's hash or one in its `seen`": a device keeps the version
 it had until the fetch. A file whose hash is neither is a lost record the after-change
@@ -1406,9 +1411,9 @@ and fails there.
 
 | File | Change |
 |---|---|
-| `docs/design/document-model.md` | Decision 11, the `state` register's `gone`, The view's resurrection paragraph and its written-back list, the deletion table and the paragraph after it, Attachments rules 3 and 6, E34a to E34d, Known limit 15 removed, Known limits 18 to 21, the P1-02c, P4-02 and P4-09 requirement rows, [Changes made by P1-02h](document-model.md#changes-made-by-p1-02h) and [Advisor review (P1-02h)](document-model.md#advisor-review-p1-02h) |
-| `docs/design/core-api.md` | `resurrected`: also an attachment changed while it was deleted |
-| `docs/plan/tasks-v1.md` | P1-02h's row names the disk half, E34b and E34c; P4-09's row decides whether a stale device may delete for good or overwrite before it fetches. The issue bodies of #225 and #82 are prepared for the owner, not applied |
+| `docs/design/document-model.md` | Decision 11, the `state` register's `gone`, The view's resurrection paragraph and its written-back list, the deletion table and the paragraph after it, Attachments rules 3 and 6, E34a to E34d, Known limit 15 removed, Known limits 18 to 21, the P1-02c, P4-02 and P4-09 requirement rows, [Changes made by P1-02h](document-model.md#changes-made-by-p1-02h), [Advisor review (P1-02h)](document-model.md#advisor-review-p1-02h) and [Advisor review 2 (P1-02h)](document-model.md#advisor-review-2-p1-02h) |
+| `docs/design/core-api.md` | `resurrected`: also an attachment changed while it was deleted, and when it repeats; `delete` and `delete_folder` merge an outside change first, and fail on a file that cannot be read |
+| `docs/plan/tasks-v1.md` | P1-02h's row names the disk half, E34b and E34c; P4-09's row decides whether a stale device may delete for good or overwrite before it fetches; P4-02's row keeps no purge from taking an entry brought back by a change for deleted. The issue bodies of #225, #82 and #73 are prepared for the owner, not applied |
 
 ### Checks
 
@@ -1426,7 +1431,8 @@ All pass but the strict runs, where runs 16164 and 19564 fail, strict or not, on
 before P1-02h too (checked). The attachment ops change the case each seed makes, and these
 two are note cases outside this row: I4 on a CRLF file after a lazy outside edit (16164),
 and a marker doubled when a trashed note edited on another device comes back while a new
-note takes its path (19564). They are reported for a row of their own.
+note takes its path (19564). Both are left to a later row; the row's "Done when" asks for
+the 10,000 runs, which pass.
 
 ### Questions for the advisor
 
@@ -1438,3 +1444,6 @@ Answered by the review ([Advisor review (P1-02h)](document-model.md#advisor-revi
 5. A member's bytes become a copy: kept.
 6. E22 (b) racing a change: acceptable; the test asserts `collisionRenamed`.
 7. The oracle: strengthened as asked.
+
+The advisor approved the code with nothing blocking; its eight points and what was
+done are in [Advisor review 2 (P1-02h)](document-model.md#advisor-review-2-p1-02h).

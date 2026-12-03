@@ -411,7 +411,10 @@ in the path map, so what is under it moves with it; the link rewrite still looks
 note that may link into it. Folders have an internal id that never crosses a
 boundary: folders cross as `VaultPath`. `rename_folder` and `delete_folder` act on
 everything under the folder as one operation; the events are one `Folder*` event for the
-folder, and no `Entry*` event for what the folder's event already covers.
+folder, and no `Entry*` event for what the folder's event already covers. `delete` and
+`delete_folder` first merge a change made outside to the file of an attachment they delete
+(P1-02h), so a file that cannot be read fails the delete with its storage error before
+anything is deleted; for a folder, the merges of the files before it stay.
 
 A local create, rename or restore onto a name a sibling holds is refused on every backend,
 as storage.md's collision rule says: the same name is `alreadyExists`, the same key only
@@ -795,7 +798,7 @@ The `Warning`s the document model sends, each a `CoreError` with the target belo
 |---|---|---|---|
 | `collisionRenamed` | `conflict` | `path`: the entry's new path | A clash repair renamed an entry, on the device that wrote the repair and on each device that receives it; once per repair |
 | `conflictCopy` | `conflict` | `path`: the copy's path | An outside change could not be merged safely and was kept as a new note next to the original (one warning per copy); or an attachment's bytes lost a concurrent change and were kept as a new attachment, on the device that wrote them (one per copy, E34). A join sends one, with its first copy's path in path order; the join's result lists every copy, and the warning is sent again at each open until the copies are acknowledged (P1-02d) |
-| `resurrected` | `conflict` | `fileId` | An edit past a delete brought the note back, or a change of an attachment's bytes made at the same time as its delete brought it back; once per delete, on each device whose view brings it back |
+| `resurrected` | `conflict` | `fileId` | An edit past a delete brought the note back, or a change of an attachment's bytes made at the same time as its delete brought it back; once per delete, on each device whose view brings it back. An attachment shown back before the change its delete saw has arrived (its `live` is not written) warns again at each open while it stays so, and has warned even when that change then takes the return back |
 | `massDeleteHeld` | `conflict` | none | A scan would have trashed more files than the guard allows (more than 50 and more than 20 percent of the tracked files, every tracked file of more than 3, or anything when the whole listing came back empty); the entries stay, with no file, until a later scan decides again |
 | `notEditable` | `denied` | `fileId` | A note's file turned into bytes that are not UTF-8; the note's flush is suspended until a text file replaces it |
 

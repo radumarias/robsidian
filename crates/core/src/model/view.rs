@@ -486,7 +486,9 @@ pub(crate) fn apply(s: &mut Snapshot, repair: &Repair) {
 
 /// Whether an entry held as bytes was changed by a write its delete did not see: its
 /// `blob` hash is not the hash its `gone` names (the note's Attachments, rule 6). A `gone`
-/// that is not a hash names none.
+/// that is not a hash names none, so such an entry shows and is never written back
+/// (`final_return` needs a hash). No flow writes one: `gone_of` and `gone_here` take the
+/// `blob` register's hash first; only a corrupt or foreign replica could.
 pub(crate) fn brought_back(rec: &FileRec) -> bool {
     let (FileState::Trashed(gone) | FileState::Deleted(gone)) = &rec.state else {
         return false;
@@ -497,9 +499,14 @@ pub(crate) fn brought_back(rec: &FileRec) -> bool {
 }
 
 /// Whether a resurrection of an entry held as bytes is final, and so written back: its
-/// change descends from the version the delete named (`gone` is in the `blob`'s `seen`),
-/// so no later write can make the hash `gone` again. Otherwise the change the delete saw
-/// may not be here yet (E34d).
+/// change descends from the version the delete named (`gone` is in the `blob`'s `seen`).
+/// No write that saw the delete can then make the entry deleted again, since a change of
+/// bytes on an entry that is not live writes `live` with it. A device that has the change
+/// and not the delete can still change the bytes back to the version the delete named;
+/// the entry then ends live or deleted as the `live` was written first or not (Known limit
+/// 21). Otherwise the change the delete saw may not be here yet (E34d). After more than
+/// `SEEN_MAX` changes past the delete, `gone` has left `seen`: the entry shows and is
+/// written back only with its next change of bytes.
 fn final_return(rec: &FileRec) -> bool {
     let (FileState::Trashed(gone) | FileState::Deleted(gone)) = &rec.state else {
         return false;

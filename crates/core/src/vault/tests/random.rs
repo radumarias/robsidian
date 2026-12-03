@@ -543,6 +543,9 @@ struct World {
     /// The last poll at which each device's `blob` register of an entry named a hash in its
     /// `seen` under another hash: `(device, entry, hash)`.
     replaced_seen: BTreeMap<(usize, FileId, Hash), u64>,
+    /// Attachment bytes a device's file held when it was removed or overwritten outside the
+    /// app: the user threw them away there.
+    removed_outside: BTreeSet<Hash>,
     trace: Vec<String>,
     stats: Stats,
 }
@@ -603,6 +606,7 @@ impl World {
             states_seen: BTreeMap::new(),
             gone_seen: BTreeMap::new(),
             replaced_seen: BTreeMap::new(),
+            removed_outside: BTreeSet::new(),
             trace: Vec::new(),
             stats: Stats::default(),
         }
@@ -1425,6 +1429,7 @@ impl World {
                 self.devs[d].remove_outside(&path);
                 if !is_note(&path) {
                     self.replaced(d, Some(&bytes), false);
+                    self.removed_outside.insert(Hash::of(&bytes));
                 }
                 if let Some(home) = self.devs[d].disk_id(&path) {
                     self.written.remove(&(d, home));
@@ -1722,6 +1727,7 @@ impl World {
             if check { " + check" } else { " (lazy)" }
         ));
         self.replaced(d, Some(&old), false);
+        self.removed_outside.insert(Hash::of(&old));
         self.devs[d].write_outside(&path, &bytes);
         if !check {
             self.version(d, &bytes, St::Lazy, id);
@@ -2583,6 +2589,48 @@ impl World {
         }
         if let Some((h, paths)) = holders.iter().find(|(_, p)| p.len() > 1) {
             return Err(format!("doubled: attachment bytes {h:?} in {paths:?}"));
+        }
+        // Every attachment shown has its bytes in a visible file of some device, unless they
+        // went for good: a permanent delete of the entry named them (a restore of a deleted
+        // entry, or Known limit 21: the `state` register kept another delete's `gone`), or
+        // the user removed or overwrote them outside the app; or a twin's are in a trash
+        // (Known limit 20). This does not read the version excuses above.
+        let shown: BTreeSet<Hash> = (0..n)
+            .flat_map(|d| self.stored_files(d).into_values())
+            .map(|b| Hash::of(&b))
+            .collect();
+        for (id, path) in &view.files {
+            let Some(b) = blob(id) else { continue };
+            if snapshot.files[id].kind != FileKind::Attachment || shown.contains(&b.hash) {
+                continue;
+            }
+            let deleted = self.gone_seen.keys().any(|(_, e, h, deleted)| {
+                *deleted && *h == b.hash && (*e == *id || view.resolve(*e) == *id)
+            });
+            if deleted {
+                self.stats
+                    .bump("shown after a permanent delete named its bytes (or limit 21)");
+                continue;
+            }
+            if self.removed_outside.contains(&b.hash) {
+                self.stats
+                    .bump("shown after its bytes were removed outside");
+                continue;
+            }
+            // Known limit 20: a twin's file went to `.trash/` with its trashed keeper.
+            if in_a_trash.contains(&b.hash)
+                && self.writes.get(&b.hash).is_some_and(|w| *w > 1)
+                && self.trashed_gones.iter().any(|(_, g)| *g == b.hash)
+            {
+                self.stats
+                    .bump("known limit 20: shown, its bytes in a trash");
+                continue;
+            }
+            return Err(format!(
+                "unheld: {} shows bytes {:?} in no visible file",
+                path.as_str(),
+                b.hash
+            ));
         }
         for d in 0..n {
             let files = self.stored_files(d);
@@ -4209,7 +4257,11 @@ fn attachment_two_deletes_one_before_the_change() {
                 ),
             ],
         },
-        &["attachment version deleted", "core: attachment resurrected"],
+        &[
+            "attachment version deleted",
+            "core: attachment resurrected",
+            "shown after a permanent delete named its bytes (or limit 21)",
+        ],
     );
 }
 

@@ -775,7 +775,9 @@ async fn gone_of(m: &mut Model, id: FileId, rec: &FileRec) -> Result<Vec<u8>> {
 /// An entry held as bytes whose file changed outside the app has the change merged before
 /// it is deleted, so that `gone` names the bytes the user has, not the ones before (else
 /// the merge after the delete would bring the entry back). Returns whether it merged one;
-/// the caller then reads the entry again.
+/// the caller then reads the entry again. A file that cannot be read fails the delete, a
+/// folder's included, before anything is deleted: the after-change step would meet the
+/// same error when it confirms the file.
 async fn merge_before_delete(cx: &Arc<VaultInner>, m: &mut Model, id: FileId) -> Result<bool> {
     if has_doc(m, id) {
         return Ok(false);
