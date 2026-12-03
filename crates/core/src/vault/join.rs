@@ -21,6 +21,7 @@ use crate::model::join::{
     JoinPlan, LocalNote, LocalPlan, NotePlan, Provisional, Record, Rule, Shared, plan_join,
 };
 use crate::model::text::Applied;
+use crate::model::vaultdoc::Remembered;
 
 /// What a join did: the plan without its bytes.
 #[derive(Clone, Default, PartialEq, Debug)]
@@ -206,6 +207,7 @@ fn doc_rows(
                         update: update.clone(),
                         source: Source::Received,
                         first_text: None,
+                        remembered: None,
                         session: None,
                     }));
                 }
@@ -315,7 +317,9 @@ async fn join(cx: &Arc<VaultInner>, m: &mut Model, items: Vec<SyncItem>) -> Resu
         report,
         hints,
     } = join_rows(m, &plan, &shared);
-    // Built before the commit, so nothing can fail between the commit and memory.
+    // Built before the commit, so nothing can fail between the commit and memory. Nothing
+    // is remembered for the shared document: `ReplaceDoc` drops what was remembered for the
+    // provisional one (P1-02p).
     let vault = model::load_vault(
         &*env,
         Some(&StoredDoc {
@@ -325,6 +329,7 @@ async fn join(cx: &Arc<VaultInner>, m: &mut Model, items: Vec<SyncItem>) -> Resu
             first_text: None,
             tail: vec![(0, plan.vault.clone())],
         }),
+        &Remembered::new(),
     )?;
     // A failed commit loads the vault document and the touched notes again from state:
     // memory stays the provisional vault's.

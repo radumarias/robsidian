@@ -109,6 +109,7 @@ and [Changes this note asks of storage.md](#changes-this-note-asks-of-storagemd)
 | Note document | The `yrs::Doc` holding one note's text. One per note |
 | Entry | The nested `Y.Map` for one file or folder in the vault document |
 | Register | One key of an entry, whose value is one `Any` holding the field and its metadata |
+| Remembered register | The `name` or `parent` this device read last for an entry whose key is absent in its vault document, read in its place until the write that replaced it arrives ([Absent registers](#absent-registers), P1-02p) |
 | View | The deterministic function from the vault document to paths, used by every device |
 | Repair | A write a device makes because the view found a clash; the same on every device |
 | Genesis | The first update of a note document: one insert of its first text |
@@ -275,8 +276,35 @@ so they arrive with their entry. The others are read so (P1-02k):
   earlier delete did not apply there, so a later write had answered it (a note's item past
   `gone`, or a version that won the `blob` register over the one it named), and it
   applies nowhere once that write arrives.
-- **An absent `name` or `parent` leaves the entry out** of the snapshot until the write
-  arrives: no value stands for a path the device does not know (Known limit 24).
+- **An absent `name` or `parent` reads as the register this device read last**, its
+  **remembered** register (P1-02p). The value, `rev`, `by` and `rw` are the ones it read
+  before the delete set came. Its `base` reads as at least 1: a write replaced it, so the
+  entry is not untouched, and it is never merged as a twin. `base` has one other reader,
+  the join, which reads the shared vault document with nothing remembered. The entry keeps
+  its path until the write arrives, and so do the files under a folder, as if nothing had
+  come. Repairs the view makes meanwhile are those of any partial state
+  ([The view](#the-view)).
+
+  The device keeps its remembered registers in private state. They are stored in the
+  transaction that stores the update that made them absent, so a restart reads them too.
+  One is dropped when its key holds a value again: the write that replaced it, or a write
+  made here meanwhile (a rename, a move, a repair), which races that write as any
+  concurrent write does. So a device whose write never arrives (its author and every
+  device that holds it are lost) is not stuck: the entry keeps its old path, and any
+  rename, move or repair made here gives the key a value again.
+
+  An entry this device never read whole has none: the delete set came with the entry or
+  before it (Yjs held it back until the entry came), or a join has just replaced the
+  document. Such an entry is left out, and reads as an entry that has not arrived. It
+  never showed here, so no file of this device is at its path (the random runs check
+  this). That holds for the entry itself only. An entry that shows here can be moved into
+  a folder left out so, by another device's write that arrives first: it then shows
+  nowhere and its file stays at its old path until the write arrives, as under any folder
+  that has not arrived ([The view](#the-view)).
+
+  Left out instead, as before P1-02p, the entry freed its path while its file was still
+  there. A note created at that path, and a `write_file` of that file's bytes, put the old
+  note's text into both notes once the rename arrived (Known limit 24 before P1-02p).
 - **An absent `blob` reads as none** (E34d).
 
 ### Why names and parents, not paths
@@ -1533,6 +1561,7 @@ the linking notes. Nothing is rewritten twice.
 | Vault document: a base update plus a tail of updates | Private state (`VaultConfig.state`), keyed by `VaultId`, outside the vault folder | yes | Ids, names, folders, tombstones |
 | Per note: lineage, base, tail, candidate (while a write is pending), first text (provisional vaults) | Private state | the updates are | History and merging |
 | Per file: local path, disk record (stat, version token, identity, SHA-256, envelope) | Private state | no | What this device last read or wrote |
+| Remembered registers: the `name` or `parent` this device read last for an entry whose key is absent (P1-02p) | Private state, one `dm_meta` row, stored with the vault update that made them absent | no | Where the entry is on this device until the write that replaced the key arrives |
 | Local aliases, the link-rewrite journal, pending multi-document operations, join progress, the op log | Private state | no | |
 | Loaded documents, sessions, the view | Memory | no | |
 
@@ -2398,17 +2427,11 @@ step 3 matches in it ([Why step 4 pairs folders through notes](#why-step-4-pairs
 and [Changes made by P1-02o](#changes-made-by-p1-02o)); the number is not reused. What
 remains is Known limit 30.
 
-24. An absent `name` or `parent` ([Absent registers](#absent-registers)) leaves its entry
-    out of the snapshot until the rename or move that replaced it arrives. The entry's
-    file stays where it was, and its path is free in this device's view meanwhile. A note
-    created there waits for that file to go, and a `write_file` of that file's bytes at the
-    path goes into the new note: once the rename arrives, the old note's text is in both
-    notes. The shrunk run of strict run 19564, with its delete made a rename to `b.md`,
-    does this (checked: "doubled: J1v in a.md and b.md on d0"). A folder's absent `name`
-    or `parent` hides the files under it the same way. The value the write replaced is not
-    in the document, so a fix reads it from the device, from its last snapshot or the path
-    of the entry's file, and the view takes no such fact for paths now. Found by P1-02k;
-    left to row P1-02p, which lands before P4-08.
+Known limit 24 (an absent `name` or `parent` left its entry out of the snapshot while its
+file stayed, so a note created at that path took the old note's text) was fixed by P1-02p
+([Absent registers](#absent-registers) and
+[Changes made by P1-02p](#changes-made-by-p1-02p)); the number is not reused.
+
 25. A delete that can never settle stays for good: one that names a version which lost
     the `blob` register to a write it had not seen, or one more than eight changes back,
     whose `gone` has left `seen`. It does not apply, so the entry shows; but the entry is
@@ -2513,9 +2536,9 @@ P1-02r ([Deletion and tombstones](#deletion-and-tombstones) and
 | P1-08c | The journal and L3 (E37, E38). L3 also covers two cases of twin groups (E5a, after P1-02e): a renamed entry that became a member of a group whose keeper is another entry, whose rename is dropped, so that its own spans take the keeper's segment, as after a repair (Known limit 10); and a link rewritten in two twins before the mark that joins them arrived, which reads both new names run together once the group forms (Known limit 12) |
 | P1-02d | Built: the join as a function and its application in one transaction, local aliases, attachment conflict copies and merges (E17's alias half, E27 to E35), as in [Changes made by P1-02d](#changes-made-by-p1-02d). E35's merge is a mark. A local alias resolves first to its entry, then through that entry's twin group. An attachment twin whose bytes a device changed after the merge, before it saw the merge, is hidden with its member, and that device writes its bytes as a conflict copy, as in E34 |
 | P1-02f | Twin groups are part of the view. Written groups only grow, but the view's groups also hold merges decided and not written, which dissolve when a twin is renamed before its mark: an incremental view handles both, a mark that names an entry not arrived yet (it joins nothing until the entry comes), and a keeper switch, which gives a whole group a new path and id at once. It leaves members out of the trashed notes it looks at, and counts every member's `rw` ranges for the keeper |
-| P1-02c | Random edits, renames, moves, folder operations, deletes, outside changes, imports and (once P1-02d is merged) joins across several replicas, checking I1 to I7. Outside changes are events of one device; a folder-sync tool between devices is not modelled, since E26a (d) is a known limit. Each random insert carries a unique marker token, and I2 is checked as "every marker appears at most once". With P1-02h, attachments are created and changed in the app and outside it, twins included, and deleted to the trash and for good. Every version a device wrote is in one of that device's files at the end (its entry's, or a conflict copy's), unless the same device replaced it later, a change that saw it replaced it (its device's register of its entry, its keeper or its copy named it in the `seen` of another hash after the write), a permanent delete named it as `gone`, or a delete to the trash named it and its bytes are in that device's `.trash/` (for twins, Known limit 19). A delete counts only when the writing device saw it after the write: bytes written on an entry the device already held as deleted must stay. A write that failed but whose bytes the register names was committed, and counts. No version written once is the `blob` of two visible entries, every conflict copy holds bytes its device wrote, and every attachment shown has its bytes in a visible file of some device, unless the entry was restored while a delete for good of it named them (P4-09 fetches them), or they were removed outside the app. With P1-02l the oracle reads every delete each device holds, and a run of 10,000 must reach the resurrection, written and not, the copies of a deleted entry and of a twin member, a settled delete taken away while another hides the entry, a delete of an entry brought back, and (P1-02k) a `state` read while the write that replaced it has not arrived ([Absent registers](#absent-registers)) |
+| P1-02c | Random edits, renames, moves, folder operations, deletes, outside changes, imports and (once P1-02d is merged) joins across several replicas, checking I1 to I7. Outside changes are events of one device; a folder-sync tool between devices is not modelled, since E26a (d) is a known limit. Each random insert carries a unique marker token, and I2 is checked as "every marker appears at most once". With P1-02h, attachments are created and changed in the app and outside it, twins included, and deleted to the trash and for good. Every version a device wrote is in one of that device's files at the end (its entry's, or a conflict copy's), unless the same device replaced it later, a change that saw it replaced it (its device's register of its entry, its keeper or its copy named it in the `seen` of another hash after the write), a permanent delete named it as `gone`, or a delete to the trash named it and its bytes are in that device's `.trash/` (for twins, Known limit 19). A delete counts only when the writing device saw it after the write: bytes written on an entry the device already held as deleted must stay. A write that failed but whose bytes the register names was committed, and counts. No version written once is the `blob` of two visible entries, every conflict copy holds bytes its device wrote, and every attachment shown has its bytes in a visible file of some device, unless the entry was restored while a delete for good of it named them (P4-09 fetches them), or they were removed outside the app. With P1-02l the oracle reads every delete each device holds, and a run of 10,000 must reach the resurrection, written and not, the copies of a deleted entry and of a twin member, a settled delete taken away while another hides the entry, a delete of an entry brought back, and (P1-02k) a `state` read while the write that replaced it has not arrived ([Absent registers](#absent-registers)). With P1-02p a strict run of 20,000 must also reach a `name` or `parent` read as remembered, and once every update is exchanged no device remembers a register |
 | P4-02 | An entry is a tombstone only while one of its deletes applies (P1-02l; for an entry held as bytes, its `blob` is the version the delete names): no purge of tombstones or of blobs may take any other entry for deleted, whatever deletes it still carries. A delete that does not apply and can never settle (Known limit 25) is not a tombstone; P4-02 decides when its key may be dropped, which is safe only once no write of the version it names can still win the `blob` register. Ids, names, first paths, genesis ids, client ids and state vectors stay inside the AEAD envelope; the creator uploads its state as it is and joiners never upload a provisional vault document; every attached device holds the document of every live note and of every member of a twin group whose keeper is live, whatever the member's own state; a fetch of one note's pending updates with a bounded wait (step 4); tombstoned notes' histories kept until purged, a member's history only once it has been applied everywhere, and an entry that carries a mark or that a mark names never purged; compaction merges updates and never restarts a history; the purge of an entry is what removes its `first`, the path the note was created at (P1-02s), and a compaction keeps it like `name`; a way to know that every device has seen an update (tombstone purge, journal expiry); blob addresses that do not reveal a plain content hash; a twin merge's mark and the keeper's update made with it are one commit, the outbox uploads a commit's vault update no later than its note updates, and the inbox applies vault updates before note updates. A device that gets the note update first shows the copied text in two notes until the mark arrives: that is transient, and P4-12 does not count it as a failure. A delayed mark strands nothing |
-| P4-08 | A join through `attach_as_joiner` once the first download has brought the shared vault document and every note document. Open editors are held read-only while it runs: an update sent between its flush and the `Reset` is refused with `lineageChanged`. A join refused as `busy` is retried. The join's copies, from its result or `join_copies`, are shown and then acknowledged (`acknowledge_join`); until then each open sends their warning again |
+| P4-08 | A join through `attach_as_joiner` once the first download has brought the shared vault document and every note document. Open editors are held read-only while it runs: an update sent between its flush and the `Reset` is refused with `lineageChanged`. A join refused as `busy` is retried. The join's copies, from its result or `join_copies`, are shown and then acknowledged (`acknowledge_join`); until then each open sends their warning again. The shared vault document given to the join is whole, with no struct held back: an entry whose `name` or `parent` is absent there is left out of the plan, and a local file with its first text is not matched to it (P1-02p). Such entries are in the shared snapshot's `left_out`, so the join could refuse a document where it is not empty, to be retried (P1-02p's review 2, F4) |
 | P4-09 | A disk record for bytes fetched from another device is marked as fetched, and E34's check skips it, so that only the device that wrote bytes copies them (rule 3 of [Attachments](#attachments)). The check runs wherever a file held as bytes has a record, a trashed or deleted entry's included (P1-02h), so the mark is read in `lost` itself. An entry brought back by a change (E34a) has no file on a device that removed its own until the fetch, as after any change made elsewhere. A device whose bytes are stale deletes the version its register names, which its user never saw (rule 6 of [Attachments](#attachments)): P4-09 decides whether such a device may delete for good or overwrite before it fetches, or must fetch first. A rule for a file that appears at an attachment's path while its entry has no record there: after E34's copy or a join's, the path is empty until the fetch, and embeds of it do not show meanwhile |
 | P4-12 | E6a and E26a with sync; joins under dropped and repeated messages. A twin merge's copied text shown in two notes while its mark is on its way (P4-02's row) is transient, not a failure |
 | S-01 | A person a note is shared with learns its genesis id, and with it can confirm a guess of the note's first text, even if that text was later deleted. The sharing spec decides whether a shared note starts a new history from its current text. A person given a vault document, or the entries of a folder, also reads each note's `first` (P1-02s): the path the note was created at, which can hold a title or a folder name the user renamed away, also one renamed before the vault was attached. S-01 treats `first` as it treats `name`, and decides whether a shared entry carries it |
@@ -3103,6 +3126,104 @@ Considered and not used: **the copy beside the member's own entry.** The member 
 nowhere, and its `name` may be a rename the group dropped (Known limit 10). The keeper's
 path is where the user sees the note.
 
+## Changes made by P1-02p
+
+P1-02p ([#243](https://github.com/radumarias/robsidian/issues/243)) fixes Known limit 24:
+an absent `name` or `parent` left its entry out of the snapshot while its file stayed
+([Absent registers](#absent-registers)). Proposed before the code and revised after the
+advisor's review ([Advisor review (P1-02p)](#advisor-review-p1-02p)); the
+[implementation plan](document-model-impl-plan.md#absent-names-and-parents-p1-02p) says
+where each point goes.
+
+The row's case is the shrunk run of strict run 19564 with its delete made a rename to
+`b.md` (checked on `main`: "doubled: J1v in a.md and b.md on d0"). d1 creates `a.md`,
+sends it to d0 and renames it `b.md`. d0 edits it, then gets from d2 an update made
+against a state vector ahead of its own: it deletes the item that held the note's `name`,
+and the item of the rename never comes. The entry left d0's snapshot, and `a.md` was free
+in d0's view while the note's file was still there. d0 created a note at `a.md`, whose
+file waited for the old one to go, and a `write_file` of the file's bytes went into the
+new note. When the rename arrived, the old note moved to `b.md` with its text, which was
+now in the new note too. With d0 restarted before the create, it fails the same way
+(checked).
+
+Two routes make a key absent. An update made against a state vector ahead of the
+receiver's holds none of the structs it lacks but the sender's whole delete set, as in the
+case. And an update can arrive before an earlier one of the same client: `yrs` 0.28
+integrates its structs at once, with a skip for the hole, when the items they depend on
+are here, and holds a struct back only when one is missing. A second rename of a note
+that arrives before the first waits for the first's item, while its delete set deletes
+the name this device holds.
+
+The row asked which fact of the device the absent value is read from: the last snapshot,
+or the path of the entry's file. It is the last snapshot, kept in private state.
+
+| # | Was | Now | Why |
+|---|---|---|---|
+| 1 | An absent `name` or `parent` left the entry out of the snapshot; a folder's took every entry under it out of the view too | It reads as the register this device read last, its **remembered** register: taken from the previous snapshot when the key goes absent, and from private state after a restart | The device reads the vault as it was before the delete set came, as P1-02k reads an absent `state`. The entry keeps its path, and the device's files and view agree: a create at that path is refused, and a `write_file` there goes to the entry |
+| 2 | - | A remembered register reads as touched: its `base` is at least 1. Its value, `rev`, `by` and `rw` are the ones read | A write replaced it, so in the whole document the entry's register has `base` 1 or more. A twin merge decided on the old name would write a mark for good, where devices that hold the write see no clash; read as touched, the clash renames one of the two instead. `base` has one other reader, the join, which reads the shared vault document with nothing remembered. No write copies a register from the snapshot: a rename or a repair builds a new one, with the remembered `rev` as its `base` |
+| 3 | - | The remembered registers are kept in private state, in one `dm_meta` row, stored in the transaction that stores the vault update that changed them, and loaded at open with the vault document, in one read. Of several vault commits in one transaction, the last that changed them wins. A key that holds a value again drops its register. A join, which replaces the vault document, drops them all. An entry of the row that does not decode is skipped, with one `corrupt` warning, and open writes the row again without it, so the next open does not warn | The previous snapshot alone is lost on a restart, and the entry would leave the view while its file stays, as before. Stored with the update, the document and the registers agree after any crash |
+| 4 | `delete_file`, `restore_file` and `settle` decoded the whole entry from the document, and an absent `name` gave them no deletes | They read the deletes and the `blob` alone | A remembered entry shows, so the user can delete or restore it. Otherwise a restore did nothing, and a delete kept the deletes it covers |
+| 5 | An entry with an absent register was left out, listed with the entries that do not decode (`Snapshot.bad`) | Left out still when nothing is remembered for it, and not listed in `Snapshot.bad`. It reads as an entry that has not arrived | It never showed here: its create came with the delete set or after it, or a join has just replaced the document. So no file of this device is at its path, which the random runs check on every read. An entry moved under such a folder by a write that arrives first shows nowhere until the write arrives, as under any folder that has not arrived |
+
+What does not change: the view, the repairs and the clash rules read the snapshot as
+before. A repair or a user's write of a remembered key is written as any write is, and it
+races the write that replaced the key, as it would on any device that had not seen that
+write. An absent `state`, `del:` key or `blob` is read as P1-02k, P1-02l and E34d read it.
+
+What it gives up: while it remembers a `name`, the device sees the entry at its old path.
+A note created at that path on another device after the rename can arrive here first. The
+two then clash here, and this device's repair renames one of them `Name 1.md`, a repair
+the devices that hold the rename would not write. It is a register write like any other;
+when it renames the remembered entry, it races the user's rename and one of the two
+stands. No text is lost or doubled. On a remembered folder `name` the clash is written as
+a folder merge, which is not undone, where a note's clash is a rename. That too is what a
+device does that has not seen the rename.
+
+**A join** builds the new vault document from the shared one with nothing remembered,
+and `ReplaceDoc` removes the row in the same transaction. It reads the provisional vault's
+snapshot as it is. A provisional vault gets no partial updates in practice; one that did
+joins a remembered entry at the path it shows, as touched, which it is. The join reads a
+remembered register as the joiner's rename or move (`base` 1), so step 3 of
+[Matching](#matching) may write its old name or folder onto the shared entry, as it
+writes a rename's. The shared vault
+document given to the join must be whole, with no struct held back: an entry whose `name`
+is absent there is left out of the plan, and a local file with its first text is then not
+matched to it (P4-08's row says so).
+
+**Crash windows.** The remembered registers and the update that changed them are one
+transaction. A failed commit loads both again from private state, in one read, as it
+loads the vault document; a test fails the commit of the delete set, and then of the
+write that replaced the key, with no restart. A vault stored by a core before P1-02p could
+hold an absent `name` with nothing remembered; none does, since sync is not built.
+
+Considered and not used:
+
+- **The path of the entry's file**, the row's other source. It survives a restart with no
+  new record. But it gives a name and a folder path only: no `rev` for the clash order and
+  no `base`, and a `parent` must be found again from the folder records by path. An entry
+  with no file at a path here would still leave the view: one in the trash, which then
+  cannot be restored until the write arrives; a note whose document has not arrived,
+  which leaves and comes back with events each way; and a twin keeper whose member's file
+  stands for it, whose group then falls apart and shows the member on its own.
+- **The previous snapshot in memory only**, as P1-02k first put it. A restart loses it,
+  and the entry leaves the view while its file stays: the row's replay with d0 restarted
+  before the create doubles the text, as on `main`.
+- **Holding back a received update's delete set** until the write that replaced the key
+  arrives, so that no key is ever absent. `yrs` gives no way to name the item a map key
+  holds, and the core stores a received update as received.
+- **A remembered register read as it was, `base` 0 included.** A twin merge could then be
+  decided on a name this device knows was replaced. The mark's debug assertion reads the
+  document, where the key is absent.
+- **Not writing repairs to a remembered key** until the write arrives. It spares the
+  user's rename a race with a repair, but the view would show a fix that no device writes,
+  and the race is the one any device runs that had not seen the rename.
+- **`skip_gc` on the vault document**, so that the deleted value stays in it: every old
+  name would stay in the document for good, and `yrs` reads no deleted value through its
+  API.
+- **A table of its own** for the remembered registers. It takes a schema migration for a
+  map that is empty except between a delete set and its write. One `dm_meta` row, as
+  `attached` is, needs none.
+
 ## Changes made by P1-02o
 
 P1-02o ([#242](https://github.com/radumarias/robsidian/issues/242)) fixes Known limit
@@ -3408,3 +3529,39 @@ Each point, and what was done.
 | Q6 | The twin merge out of this row | Kept |
 | Q7 | An undecodable `first` is unknown and the entry still decodes | Kept, with its test |
 | Q8 | Requirements on S-01, P4-01 and P4-02 | Rows in [Requirements on other rows](#requirements-on-other-rows) and in the plan |
+
+## Advisor review (P1-02p)
+
+The advisor reviewed P1-02p's plan before the code: go ahead, with B1 and B2 folded in,
+and agreement with all six choices (Q1 to Q6). Each point, and what was done.
+
+| # | Point | What was done |
+|---|---|---|
+| B1 | "It never showed here, so no file of this device is at its path" holds for the entry itself only: an entry that shows here can be moved under a folder left out so, and then shows nowhere while its file stays. And the claim is asserted, not tested | [Absent registers](#absent-registers) and point 5 say a left-out entry reads as one that has not arrived, and what happens to an entry moved under it. A test-only check runs on every read of the snapshot (`Model::check_left_out`): an entry left out with nothing remembered must have no disk record with a path, nor a folder record. A random run fails when it meets one; it fires on the row's replay with remembering turned off (checked), and in no strict run of 20,000. A probe counts the entries left out so |
+| B2 | No test of a failed commit without a restart | `a_failed_commit_reloads_the_remembered_registers`: the commit of the delete set fails, and the document and the registers come back from state with the key present and nothing remembered; then the commit of the write fails, and the registers come back with the document. It fails with a reload that loads the document alone (checked) |
+| N1 | Read the document and the registers in one `state.read` | Done in `reload`; at open both come from `persist::load`, one read |
+| N2 | Several vault commits in one transaction: the last that carries the registers must win | Each commit that changed them carries them, rows run in order. `two_vault_items_in_one_call_leave_nothing_remembered`: the delete set alone, then the write, in one call; nothing remembered, no row |
+| N3 | Test the route where a client's later update arrives before an earlier one | `a_pending_rename_keeps_a_note_at_its_path`. `yrs` 0.28 integrates such a struct at once when the items it depends on are here, so after an unrelated write the rename arrives whole (the test checks it). With the earlier write a rename of the same note, the second rename's struct waits for its item, and the note keeps its path, also after a restart, until the first arrives |
+| N4 | `REACHED` is asserted from 10,000 runs in either mode; count the probe early | Counted on 2,000 strict runs before the long run, then on the strict 20,000 and on a non-strict 10,000, which reaches it too ([implementation plan](document-model-impl-plan.md#absent-names-and-parents-p1-02p)) |
+| N5 | Compare the registers before a restart with those read back, and check that the row is gone at the end | `Device::restart`, when the device had not crashed and memory was not ahead of state, checks that the registers memory remembers are those the stored document and row read back, without changing the run's schedule or random draws. The random runs' final check wants no register remembered in memory and no row |
+| N6 | "A first path read from its registers is unknown" overclaims for a file under a remembered folder | Removed. [Absent registers](#absent-registers) and point 2 say that `base` has two readers, the twin rule and the join, and that the join reads the shared document with nothing remembered |
+| N7 | A join copies registers from the provisional snapshot: add a debug assertion that nothing is remembered when a join starts, or say what a join does with one; and ask P4-08 for a whole shared document | The note says what a join does ([Changes made by P1-02p](#changes-made-by-p1-02p), "A join"): a remembered entry joins at the path it shows, as touched, which it is, so its old name may be carried to the shared entry (review 2). No assertion: a provisional vault that gets a partial update would panic in debug builds for a state the join handles. P4-08's requirement row asks for a shared document with no struct held back |
+| N8 | Bytes that do not decode should not read as nothing remembered | Each entry of the row is decoded on its own; one that does not decode is skipped, and the vault warns once with `corrupt`. Open then writes the row again without it (review 2's F1) |
+| N9 | A later row that copies a register from the snapshot must not copy a remembered one | Said at `snapshot_remembering`, and in point 2 |
+| N10 | A device whose write never arrives is not stuck | Said in [Absent registers](#absent-registers) |
+| Q1 to Q6 | The last snapshot kept in private state; `base` raised to 1 with no flag; repairs and user writes race as usual; one `dm_meta` row; a join drops the registers; an entry with nothing remembered left out | Kept. Q3's folder case is said in "What it gives up" |
+
+## Advisor review 2 (P1-02p)
+
+The advisor reviewed P1-02p's finished diff and the merge of `main` into it, with nothing
+blocking. It asked for the checks on the merged head, and the pull request shows them. It
+agreed with the decline of N7, and that the oracle gap of run 19474 needs a plan row of
+its own; the coordinator files that row. Each other point, and what was done.
+
+| # | Point | What was done |
+|---|---|---|
+| F1 | An entry of the row that does not decode stays in it for good, so the vault warns at every open | Open writes the row again without it when the vault is not read-only (`Row::SetRemembered`). `undecodable_remembered_registers_are_rewritten_at_open`: a row with one bad entry and one good, and a row that is not a map; the first open warns, the second does not, and the good entry stays. It fails without the rewrite (checked) |
+| F2 | The unrelated branch of the N3 test stops before `p.md` arrives | It sends again, and checks that `p.md` arrives and both devices show the same, so the hole behind the skip is still asked for |
+| F3 | `registers` returns on a bad `name` before it reads `parent`, so a remembered `parent` of that entry is dropped | A comment there says so. The entry is corrupt and out of the view either way |
+| 4 | Say what a join does with a remembered register | "A join" says the join reads it as the joiner's rename or move, so step 3 of [Matching](#matching) may write its old name onto the shared entry |
+| F4 | P4-08 could refuse a shared document whose `left_out` is not empty | One sentence in P4-08's requirement row; P4-08 decides |

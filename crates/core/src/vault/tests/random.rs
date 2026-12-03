@@ -71,6 +71,7 @@ use crate::model::Hash;
 use crate::model::envelope::{self, Decoded};
 use crate::model::vaultdoc::{DelKey, Delete, FileState};
 use crate::vault::Subscription;
+use crate::vault::model::LEFT_OUT_WITH_A_FILE;
 use crate::vault::replica::{ReplicaState, SyncItem};
 
 // ---------------------------------------------------------------------------------------
@@ -2255,6 +2256,16 @@ impl World {
                 return Err(format!("I6: {id} is not in the vault document"));
             }
         }
+        // Every write has arrived everywhere: no device remembers a register, in memory or
+        // in private state (P1-02p).
+        for (d, dev) in self.devs.iter().enumerate() {
+            let (memory, stored) = dev.remembered();
+            if !memory.is_empty() || !stored.is_empty() {
+                return Err(format!(
+                    "remembered: d{d} still remembers {memory:?} (stored: {stored:?})"
+                ));
+            }
+        }
         // Texts.
         let mut docs = Vec::new();
         for d in 0..n {
@@ -2734,16 +2745,27 @@ fn run_strict(case: &Case, trace: bool, strict: bool) -> (Result<(), Fail>, Stat
         || (Stats::default(), Vec::new()),
         |w| (w.stats, if trace { w.trace } else { Vec::new() }),
     );
-    for (what, n) in crate::vault::testkit::probes() {
+    let probes = crate::vault::testkit::probes();
+    // The advisor's B1 on P1-02p: an entry left out with nothing remembered never showed
+    // here, so no file or folder of the device is at its path.
+    let result = match probes.get(LEFT_OUT_WITH_A_FILE) {
+        Some(n) if result.is_ok() => Err(format!(
+            "left out: {n} reads left out an entry with nothing remembered whose file or \
+             folder this device holds"
+        )),
+        _ => result,
+    };
+    for (what, n) in probes {
         *stats.0.entry(format!("core: {what}")).or_default() += n;
     }
     (result, stats, lines)
 }
 
 /// Paths that a run of at least [`REACHED_RUNS`] must take: the races the attachment
-/// oracle is about happened, not only passed (P1-02h, P1-02l), and a `state` register read
-/// while a write that replaced it had not arrived (P1-02k).
-const REACHED: [&str; 9] = [
+/// oracle is about happened, not only passed (P1-02h, P1-02l), and a `state` (P1-02k) and a
+/// `name` or `parent` (P1-02p) register read while a write that replaced it had not
+/// arrived.
+const REACHED: [&str; 10] = [
     "core: settled delete taken away while another hides the entry",
     "core: delete of an entry brought back",
     "core: attachment resurrected",
@@ -2753,7 +2775,12 @@ const REACHED: [&str; 9] = [
     "attachment version deleted",
     "attachment version in the trash",
     ABSENT_STATE,
+    REMEMBERED,
 ];
+
+/// A `name` or `parent` register a write replaced, read before that write arrived as the
+/// register the device read last (P1-02p).
+const REMEMBERED: &str = "core: absent name or parent read as remembered";
 
 /// A `state` register a write replaced, read before that write arrived: Yjs applied the
 /// write's delete set on its own (P1-02k).
@@ -4675,4 +4702,103 @@ fn absent_state_keeps_a_note_at_its_path() {
     }
     // The whole run, as the random test makes it.
     check_case_strict(&Case::generate(0x17035bf104326fab));
+}
+
+/// P1-02p's Done when: [`absent_state_keeps_a_note_at_its_path`] with d1's delete made a
+/// rename of `a.md` to `b.md` (its third word ends in `a1`). d0 gets d2's update made
+/// against a state vector ahead of its own, whose delete set deletes the note's `name`
+/// while the register that replaced it never comes: the key reads as absent. Before
+/// P1-02p the entry was left out of d0's snapshot, `a.md` was free in d0's view while the
+/// note's file was there, d0's create of `a.md` made a new note that took the file's bytes,
+/// and the marker was in both notes ("doubled: J1v in a.md and b.md on d0", checked). Now
+/// the `name` reads as the one d0 read last, so the note keeps `a.md` until the rename
+/// arrives, the create is refused and the write goes to the note. The same with d0
+/// restarted before the create: the register is remembered in private state (with it in
+/// memory only, the run fails as before, checked).
+#[test]
+fn absent_name_keeps_a_note_at_its_path() {
+    for restart in [false, true] {
+        let mut ops = vec![
+            op(
+                Kind::Create,
+                1,
+                [0x32a44660d6e5227a, 0x1dbba805ae3005d7, 0x16d0e5cfd35d6d31],
+            ),
+            op(
+                Kind::Send,
+                1,
+                [0x8bc96ed741daa6a1, 0x78b7372dc2355ecb, 0xb363c87d40574c84],
+            ),
+            op(
+                Kind::Rename,
+                1,
+                [0x98eedafe377c7a5, 0x456eac181a1df0f0, 0x4e53cd1abeb43ea1],
+            ),
+            op(
+                Kind::Deliver,
+                0,
+                [0x26c5c94823d30b7, 0xdec8724fe456286e, 0x3af43bacc9d65e0],
+            ),
+            op(
+                Kind::Send,
+                1,
+                [0x7d21bc851d114c6e, 0xb61212e564f4ed67, 0xf3d8e74b88a094a4],
+            ),
+            op(
+                Kind::Deliver,
+                1,
+                [0xde0835e2b10b3b06, 0xd22a87ccee21ef4, 0x194f0ae1ee99f07d],
+            ),
+            op(
+                Kind::Insert,
+                0,
+                [0xf1a3921b47b9280a, 0x6a567434d9b3eb69, 0xfd8988095922e460],
+            ),
+            op(
+                Kind::Send,
+                2,
+                [0xc8de90d89b0c6d7c, 0x6504914cf964da2f, 0xd64f27adbe9675af],
+            ),
+            op(
+                Kind::Deliver,
+                0,
+                [0x36b36c1d212f89a2, 0x30573b7bd139003a, 0xaed97cb9d7f58b77],
+            ),
+            op(
+                Kind::Deliver,
+                1,
+                [0xa154e11c24f20d80, 0x89d531114a0bd759, 0xcf7560369427f796],
+            ),
+            op(
+                Kind::Create,
+                0,
+                [0x67a10c401f9d330a, 0x827d00ce2f86b7ff, 0x23c338509c602b59],
+            ),
+            op(
+                Kind::WriteFile,
+                0,
+                [0xf6cb2a48712987c6, 0x16ed6f133b39fb11, 0x6bdf122ef55bda59],
+            ),
+        ];
+        if restart {
+            ops.insert(10, op(Kind::Restart, 0, [0, 0, 0]));
+        }
+        let case = Case {
+            seed: 0x17035bf104326fab,
+            backends: vec![Backend::Memory, Backend::Colocated, Backend::Memory],
+            writers: vec![false, false, true],
+            ops,
+        };
+        let (result, stats, trace) = run_strict(&case, true, true);
+        if let Err(fail) = result {
+            panic!("restart {restart}: {fail}\n{}", trace.join("\n"));
+        }
+        for path in ["create AlreadyExists", REMEMBERED] {
+            assert!(
+                stats.0.contains_key(path),
+                "restart {restart}: {path} not reached\n{}",
+                trace.join("\n")
+            );
+        }
+    }
 }

@@ -24,7 +24,7 @@ use crate::error::{Error, Result, Target};
 use crate::model::client::{self, EMPTY_UPDATE, corrupt, full_state, text_of};
 use crate::model::envelope::Envelope;
 use crate::model::genesis::at_genesis;
-use crate::model::vaultdoc::{Snapshot, VaultDoc};
+use crate::model::vaultdoc::{self, Remembered, Snapshot, VaultDoc};
 use crate::model::view::{CaseMode, View};
 use crate::model::{FolderId, Hash, TEXT_ROOT};
 use crate::storage::{FileStat, StateStore};
@@ -79,6 +79,10 @@ pub(crate) struct VaultDocState {
     pub(crate) doc: Doc,
     pub(crate) vd: VaultDoc,
     pub(crate) snapshot: Snapshot,
+    /// The registers this device remembers (the note's "Absent registers", P1-02p): the
+    /// ones `snapshot` read for absent `name` and `parent` keys. Private state keeps them
+    /// with the update that made them so.
+    pub(crate) remembered: Remembered,
     pub(crate) view: View,
 }
 
@@ -137,7 +141,14 @@ pub(crate) struct Tracking {
     pub(crate) index_pending: BTreeSet<FileId>,
     /// The first index build is done: pending files are applied at once from now on.
     pub(crate) index_built: bool,
+    /// Stored remembered registers that did not decode were warned about.
+    pub(crate) remembered_warned: bool,
 }
+
+/// The probe a test-only check fires when an entry left out of the snapshot has a file or
+/// a folder on this device ([`Model::check_left_out`]).
+#[cfg(test)]
+pub(crate) const LEFT_OUT_WITH_A_FILE: &str = "left out with a file or folder here";
 
 fn not_found(id: FileId) -> Error {
     Error::NotFound {
@@ -146,8 +157,13 @@ fn not_found(id: FileId) -> Error {
     }
 }
 
-/// Builds a vault document from its stored base and tail.
-pub(crate) fn load_vault(env: &dyn Env, stored: Option<&StoredDoc>) -> Result<VaultDocState> {
+/// Builds a vault document from its stored base and tail, with the registers private state
+/// remembers for it.
+pub(crate) fn load_vault(
+    env: &dyn Env,
+    stored: Option<&StoredDoc>,
+    remembered: &Remembered,
+) -> Result<VaultDocState> {
     let updates: Vec<&[u8]> = stored.map_or_else(Vec::new, |s| {
         core::iter::once(s.base.as_slice())
             .chain(s.tail.iter().map(|(_, d)| d.as_slice()))
@@ -155,13 +171,32 @@ pub(crate) fn load_vault(env: &dyn Env, stored: Option<&StoredDoc>) -> Result<Va
     });
     let doc = client::load(env, "vault", updates)?;
     let vd = VaultDoc::new(&doc);
-    let snapshot = vd.snapshot(&doc.transact());
+    let (snapshot, remembered) = vd.snapshot_remembering(&doc.transact(), &|entry, field| {
+        remembered.get(&(entry, field)).cloned()
+    });
     Ok(VaultDocState {
         doc,
         vd,
         snapshot,
+        remembered,
         view: View::default(),
     })
+}
+
+/// The registers private state remembers, from their stored bytes, and whether some did
+/// not decode. Those are left out, and warned about once, as `corrupt`; open writes the
+/// row again without them.
+pub(crate) fn decode_remembered(track: &mut Tracking, bytes: &[u8]) -> (Remembered, bool) {
+    let (remembered, bad) = vaultdoc::remembered_of(bytes);
+    if bad && !track.remembered_warned {
+        track.remembered_warned = true;
+        track.warnings.push(Error::Corrupt {
+            code: ErrorCode::PathMap,
+            target: Target::None,
+            source: None,
+        });
+    }
+    (remembered, bad)
 }
 
 impl Model {
@@ -263,6 +298,7 @@ impl Model {
                 update,
                 source,
                 first_text,
+                remembered: None,
                 session: None,
             }),
         ))
@@ -306,6 +342,7 @@ impl Model {
             },
             source,
             first_text,
+            remembered: None,
             session: None,
         }))
     }
@@ -325,7 +362,7 @@ impl Model {
             f(&self.vault.vd, &mut txn);
             txn.encode_update_v1()
         };
-        self.vault.snapshot = self.vault.vd.snapshot(&self.vault.doc.transact());
+        let remembered = self.read_vault();
         if update != EMPTY_UPDATE {
             self.mark(DocKey::Vault);
         }
@@ -334,6 +371,7 @@ impl Model {
             update,
             source,
             first_text: None,
+            remembered,
             session: None,
         })
     }
@@ -346,14 +384,62 @@ impl Model {
             let mut txn = self.vault.doc.transact_mut_with(Source::Received.tag());
             txn.apply_update(decoded).map_err(corrupt)?;
         }
-        self.vault.snapshot = self.vault.vd.snapshot(&self.vault.doc.transact());
+        let remembered = self.read_vault();
         Ok(Commit {
             doc: DocKey::Vault,
             update: update.to_vec(),
             source: Source::Received,
             first_text: None,
+            remembered,
             session: None,
         })
+    }
+
+    /// Reads the vault document's snapshot again after a change. An absent `name` or
+    /// `parent` reads as the register this device read last for it: the one it remembers,
+    /// else the one in the previous snapshot (the note's "Absent registers", P1-02p).
+    /// Returns the remembered registers' bytes when they changed, for the change's commit:
+    /// they are stored with the update that changed them, or with none.
+    fn read_vault(&mut self) -> Option<Vec<u8>> {
+        let vault = &self.vault;
+        let last = |entry, field| {
+            vault
+                .remembered
+                .get(&(entry, field))
+                .cloned()
+                .or_else(|| vault.snapshot.register_any(entry, field))
+        };
+        let (snapshot, remembered) = vault.vd.snapshot_remembering(&vault.doc.transact(), &last);
+        let changed = remembered != vault.remembered;
+        self.vault.snapshot = snapshot;
+        self.vault.remembered = remembered;
+        #[cfg(test)]
+        self.check_left_out();
+        changed.then(|| vaultdoc::remembered_bytes(&self.vault.remembered))
+    }
+
+    /// Tests only: an entry left out of the snapshot with nothing remembered never showed
+    /// here, so this device has no file at a path for it, nor a folder (the advisor's B1).
+    /// The random runs fail a run that meets one.
+    #[cfg(test)]
+    pub(crate) fn check_left_out(&self) {
+        use crate::model::vaultdoc::Entry;
+        use crate::vault::testkit::probe;
+        for entry in &self.vault.snapshot.left_out {
+            probe("absent name or parent, nothing remembered");
+            match entry {
+                Entry::File(id) => {
+                    if self.files.get(id).is_some_and(|r| r.path.is_some()) {
+                        probe(LEFT_OUT_WITH_A_FILE);
+                    }
+                }
+                Entry::Folder(id) => {
+                    if self.folders.contains_key(id) {
+                        probe(LEFT_OUT_WITH_A_FILE);
+                    }
+                }
+            }
+        }
     }
 
     /// A note's state vector, from its loaded document or its stored updates.
@@ -524,16 +610,28 @@ impl Model {
                     }
                 }
                 DocKey::Vault => {
+                    // The document and its remembered registers in one read: one view of
+                    // state.
                     let loaded = self
                         .state
-                        .read(|conn| persist::load_doc(conn, DocKey::Vault))
+                        .read(|conn| {
+                            Ok::<_, Error>((
+                                persist::load_doc(conn, DocKey::Vault)?,
+                                persist::load_remembered(conn)?,
+                            ))
+                        })
                         .await
-                        .and_then(|stored| load_vault(&*self.env, stored.as_ref()));
+                        .and_then(|(stored, bytes)| {
+                            let (remembered, _) = decode_remembered(&mut self.track, &bytes);
+                            load_vault(&*self.env, stored.as_ref(), &remembered)
+                        });
                     match loaded {
                         Ok(mut vault) => {
                             vault.view = core::mem::take(&mut self.vault.view);
                             self.vault = vault;
                             self.track.unstored.remove(doc);
+                            #[cfg(test)]
+                            self.check_left_out();
                         }
                         Err(error) => {
                             if !self.read_only {
@@ -759,6 +857,7 @@ impl Mirror {
             Row::ReplaceDoc { .. }
             | Row::JoinCopies(_)
             | Row::AckJoin
+            | Row::SetRemembered(_)
             | Row::EnsureDoc { .. }
             | Row::SetCandidate { .. }
             | Row::OpBegin(_)
