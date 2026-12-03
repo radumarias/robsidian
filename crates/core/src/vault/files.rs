@@ -346,6 +346,8 @@ async fn leave(cx: &Arc<VaultInner>, m: &mut Model, id: FileId) -> Result<bool> 
                 }
             } else if !confirm(cx, m, id).await? {
                 return Ok(true);
+            } else if give_back(m, id).await? {
+                return Ok(false);
             } else if let Some(kept) = keep_lost(cx, m, id, id).await? {
                 return Ok(kept);
             }
@@ -355,6 +357,9 @@ async fn leave(cx: &Arc<VaultInner>, m: &mut Model, id: FileId) -> Result<bool> 
         Some(_) => {
             if !confirm(cx, m, id).await? {
                 return Ok(true);
+            }
+            if give_back(m, id).await? {
+                return Ok(false);
             }
             if let Some(kept) = keep_lost(cx, m, id, id).await? {
                 return Ok(kept);
@@ -367,6 +372,56 @@ async fn leave(cx: &Arc<VaultInner>, m: &mut Model, id: FileId) -> Result<bool> 
         }
         None => Ok(false),
     }
+}
+
+/// A trashed or deleted attachment whose file is at the path of a visible attachment with
+/// the same bytes and no file here: the file is that entry's, and its record goes to it.
+/// This is a twin's file that stood for its keeper while the view merged the two (E5),
+/// left without a keeper when the keeper was trashed or deleted before the mark was
+/// written: the group dissolved, and the member shows again at that path (P1-02n, once
+/// Known limit 20). The file stays where it is; the keeper has none here, as a trashed
+/// keeper whose member's file was removed has none (Known limit 19), and its bytes are
+/// the member's. Returns whether it gave the record away.
+async fn give_back(m: &mut Model, id: FileId) -> Result<bool> {
+    if has_doc(m, id) {
+        return Ok(false);
+    }
+    let Some(record) = m.files.get(&id).cloned() else {
+        return Ok(false);
+    };
+    let Some(path) = record.path.clone() else {
+        return Ok(false);
+    };
+    let attachment = |m: &Model, f: FileId| {
+        m.vault
+            .snapshot
+            .files
+            .get(&f)
+            .is_some_and(|r| r.kind == FileKind::Attachment)
+    };
+    let Some(member) = m
+        .vault
+        .view
+        .file_at(&path, m.case)
+        .filter(|f| *f != id && !m.files.contains_key(f))
+    else {
+        return Ok(false);
+    };
+    let same = m
+        .vault
+        .snapshot
+        .files
+        .get(&member)
+        .and_then(|r| r.blob.as_ref())
+        .is_some_and(|b| b.hash == record.hash);
+    if !same || !attachment(m, id) || !attachment(m, member) || record.suspended {
+        return Ok(false);
+    }
+    #[cfg(test)]
+    super::testkit::probe("member takes its file back from a trashed or deleted keeper");
+    m.commit(vec![Row::DeleteFile(id), Row::PutFile(member, record)])
+        .await?;
+    Ok(true)
 }
 
 /// A note whose file is not UTF-8 any more has a suspended record: those bytes are in no

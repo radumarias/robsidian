@@ -2616,17 +2616,6 @@ impl World {
                         .bump("known limit 19: a member's file under a trashed keeper");
                     continue;
                 }
-                // Known limit 20: twins merged in the view and not written yet; the member's
-                // file stood for the keeper, and went to the trash with it when the keeper was
-                // trashed before the mark. Only bytes added more than once make twins.
-                if trash.contains(&h)
-                    && self.writes.get(&h).is_some_and(|w| *w > 1)
-                    && self.trashed_gones.iter().any(|(_, g)| *g == h)
-                {
-                    self.stats
-                        .bump("known limit 20: a twin's file in the trash");
-                    continue;
-                }
                 return Err(format!(
                     "lost: attachment bytes {h:?} written on d{d} (to {:?}) are in no file there",
                     v.entry
@@ -2655,8 +2644,8 @@ impl World {
         // Every attachment shown has its bytes in a visible file of some device, unless they
         // went for good: the entry was restored while a delete for good of it named them (a
         // restore brings back bytes P4-09 fetches), or the user removed or overwrote them
-        // outside the app; or a twin's are in a trash (Known limit 20). This does not read
-        // the version excuses above. Known limit 21's excuse is gone (P1-02l).
+        // outside the app. This does not read the version excuses above. Known limit 21's
+        // excuse is gone (P1-02l).
         let shown: BTreeSet<Hash> = (0..n)
             .flat_map(|d| self.stored_files(d).into_values())
             .map(|b| Hash::of(&b))
@@ -2678,15 +2667,6 @@ impl World {
             if self.removed_outside.contains(&b.hash) {
                 self.stats
                     .bump("shown after its bytes were removed outside");
-                continue;
-            }
-            // Known limit 20: a twin's file went to `.trash/` with its trashed keeper.
-            if in_a_trash.contains(&b.hash)
-                && self.writes.get(&b.hash).is_some_and(|w| *w > 1)
-                && self.trashed_gones.iter().any(|(_, g)| *g == b.hash)
-            {
-                self.stats
-                    .bump("known limit 20: shown, its bytes in a trash");
                 continue;
             }
             return Err(format!(
@@ -2760,9 +2740,10 @@ fn run_strict(case: &Case, trace: bool, strict: bool) -> (Result<(), Fail>, Stat
     (result, stats, lines)
 }
 
-/// Paths of P1-02h and P1-02l that a run of at least [`REACHED_RUNS`] must take: the races
-/// the attachment oracle is about happened, not only passed.
-const REACHED: [&str; 8] = [
+/// Paths that a run of at least [`REACHED_RUNS`] must take: the races the attachment
+/// oracle is about happened, not only passed (P1-02h, P1-02l), and a `state` register read
+/// while a write that replaced it had not arrived (P1-02k).
+const REACHED: [&str; 9] = [
     "core: settled delete taken away while another hides the entry",
     "core: delete of an entry brought back",
     "core: attachment resurrected",
@@ -2771,7 +2752,12 @@ const REACHED: [&str; 8] = [
     "core: copy of a member",
     "attachment version deleted",
     "attachment version in the trash",
+    ABSENT_STATE,
 ];
+
+/// A `state` register a write replaced, read before that write arrived: Yjs applied the
+/// write's delete set on its own (P1-02k).
+const ABSENT_STATE: &str = "core: absent state read as live";
 
 /// The number of random runs from which [`REACHED`] is asserted.
 const REACHED_RUNS: u64 = 10_000;
@@ -4592,4 +4578,101 @@ fn crlf_note_left_with_no_line_break_is_written_with_lf() {
     );
     // The whole run, as the random test makes it.
     check_case_strict(&Case::generate(0xe325088dee312fd7));
+}
+
+/// I2, strict seed run 19564 (0x17035bf104326fab), shrunk (P1-02k). d1 creates `a.md`,
+/// sends it to d0 and trashes it; d0 edits it. d0 then gets, from d2, an update made against
+/// a state vector ahead of d0's: it has none of the structs d0 lacks, but it carries d2's
+/// whole delete set, which deletes the `live` item of the note's `state` while the `trashed`
+/// item that replaced it never comes. The key read as absent, and the entry was left out of
+/// d0's snapshot: `a.md` was free in d0's view while the note's file was still there. d0
+/// created a new note at `a.md`, and `write_file` of the file's bytes went into the new
+/// note. When the trash arrived, d0's edit brought the old note back, the clash renamed it
+/// `a 1.md`, and its markers were in both. The model was wrong, not the test: an absent
+/// `state` now reads as `live`, so the note keeps `a.md` until the trash arrives, the
+/// create is refused and the write goes to the note. The case fails on the code before
+/// P1-02k (checked). Since P1-02l the trash adds a `del:` key and replaces no `state`, so
+/// no key reads as absent here: the case must still pass, with the create refused.
+#[test]
+fn absent_state_keeps_a_note_at_its_path() {
+    let case = Case {
+        seed: 0x17035bf104326fab,
+        backends: vec![Backend::Memory, Backend::Colocated, Backend::Memory],
+        writers: vec![false, false, true],
+        ops: vec![
+            op(
+                Kind::Create,
+                1,
+                [0x32a44660d6e5227a, 0x1dbba805ae3005d7, 0x16d0e5cfd35d6d31],
+            ),
+            op(
+                Kind::Send,
+                1,
+                [0x8bc96ed741daa6a1, 0x78b7372dc2355ecb, 0xb363c87d40574c84],
+            ),
+            op(
+                Kind::Delete,
+                1,
+                [0x98eedafe377c7a5, 0x456eac181a1df0f0, 0x4e53cd1abeb43ea2],
+            ),
+            op(
+                Kind::Deliver,
+                0,
+                [0x26c5c94823d30b7, 0xdec8724fe456286e, 0x3af43bacc9d65e0],
+            ),
+            op(
+                Kind::Send,
+                1,
+                [0x7d21bc851d114c6e, 0xb61212e564f4ed67, 0xf3d8e74b88a094a4],
+            ),
+            op(
+                Kind::Deliver,
+                1,
+                [0xde0835e2b10b3b06, 0xd22a87ccee21ef4, 0x194f0ae1ee99f07d],
+            ),
+            op(
+                Kind::Insert,
+                0,
+                [0xf1a3921b47b9280a, 0x6a567434d9b3eb69, 0xfd8988095922e460],
+            ),
+            op(
+                Kind::Send,
+                2,
+                [0xc8de90d89b0c6d7c, 0x6504914cf964da2f, 0xd64f27adbe9675af],
+            ),
+            op(
+                Kind::Deliver,
+                0,
+                [0x36b36c1d212f89a2, 0x30573b7bd139003a, 0xaed97cb9d7f58b77],
+            ),
+            op(
+                Kind::Deliver,
+                1,
+                [0xa154e11c24f20d80, 0x89d531114a0bd759, 0xcf7560369427f796],
+            ),
+            op(
+                Kind::Create,
+                0,
+                [0x67a10c401f9d330a, 0x827d00ce2f86b7ff, 0x23c338509c602b59],
+            ),
+            op(
+                Kind::WriteFile,
+                0,
+                [0xf6cb2a48712987c6, 0x16ed6f133b39fb11, 0x6bdf122ef55bda59],
+            ),
+        ],
+    };
+    let (result, stats, trace) = run_strict(&case, true, true);
+    if let Err(fail) = result {
+        panic!("{fail}\n{}", trace.join("\n"));
+    }
+    for path in ["create AlreadyExists", "warning Resurrected"] {
+        assert!(
+            stats.0.contains_key(path),
+            "{path} not reached\n{}",
+            trace.join("\n")
+        );
+    }
+    // The whole run, as the random test makes it.
+    check_case_strict(&Case::generate(0x17035bf104326fab));
 }

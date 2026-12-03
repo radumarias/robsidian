@@ -691,6 +691,29 @@ fn get_any<T: ReadTxn>(map: &MapRef, txn: &T, key: &str) -> Option<Any> {
     }
 }
 
+/// An entry's `state` register, decoded with `decode`. Registers are replaced, never
+/// removed, so an absent one was replaced by a write that has not arrived here: Yjs applies
+/// an update's delete set on its own, and an update made against a state vector ahead of
+/// this replica's carries its sender's whole delete set without the item that took the
+/// deleted value's place. It reads as `live` (the note's "Absent registers", P1-02k).
+/// `None` when the value does not decode.
+fn decode_state<T: ReadTxn, S>(
+    map: &MapRef,
+    txn: &T,
+    live: S,
+    decode: impl FnOnce(&Any) -> Option<S>,
+) -> Option<S> {
+    match map.get(txn, "state") {
+        None => {
+            #[cfg(test)]
+            crate::vault::testkit::probe("absent state read as live");
+            Some(live)
+        }
+        Some(Out::Any(any)) => decode(&any),
+        Some(_) => None,
+    }
+}
+
 fn decode_file<T: ReadTxn>(map: &MapRef, txn: &T) -> Option<FileRec> {
     let kind = match as_str(&get_any(map, txn, "kind")?)? {
         "note" => FileKind::Note,
@@ -705,7 +728,7 @@ fn decode_file<T: ReadTxn>(map: &MapRef, txn: &T) -> Option<FileRec> {
         None | Some(Any::Null | Any::Undefined) => None,
         Some(any) => Some(decode_blob(&any)?),
     };
-    let (state, legacy) = decode_file_state(&get_any(map, txn, "state")?)?;
+    let (state, legacy) = decode_state(map, txn, (FileState::Live, None), decode_file_state)?;
     let mut deletes = BTreeMap::new();
     // A format-2 delete, in `state`.
     if let Some(d) = Delete::of_state(&state) {
@@ -759,7 +782,7 @@ fn decode_folder<T: ReadTxn>(map: &MapRef, txn: &T) -> Option<FolderRec> {
             as_str(a).map(str::to_owned)
         })?,
         parent: decode_reg(&get_any(map, txn, "parent")?, decode_parent)?,
-        state: decode_folder_state(&get_any(map, txn, "state")?)?,
+        state: decode_state(map, txn, FolderState::Live, decode_folder_state)?,
     })
 }
 
@@ -1176,6 +1199,67 @@ mod tests {
             assert_eq!(rec.state(), FileState::Live);
             assert_eq!(rec.marks, BTreeMap::from([(y, Mark::new(1, 1))]));
         }
+    }
+
+    /// A `state` a write replaced reads as absent on a replica that gets the write's
+    /// delete set before the write: an update made against a state vector ahead of the
+    /// replica's has no structs it lacks, but carries its sender's whole delete set. The
+    /// entry stays, read as `live`, where it was left out before P1-02k (strict run 19564);
+    /// the write, when it arrives, is read as usual. A file's and a folder's alike.
+    #[test]
+    fn absent_state_reads_as_live() {
+        let env = ManualEnv::new(11);
+        let doc = load(&env, "v", []).unwrap();
+        let vd = VaultDoc::new(&doc);
+        let id = FileId::generate(&env);
+        let folder = FolderId::generate(&env);
+        {
+            let mut txn = doc.transact_mut();
+            vd.ensure_format(&mut txn);
+            vd.insert_file(&mut txn, id, &note("a.md", 1));
+            vd.insert_folder(
+                &mut txn,
+                folder,
+                &FolderRec {
+                    name: Reg::user("Work".into(), 1, 0),
+                    parent: Reg::user(Parent::Root, 1, 0),
+                    state: FolderState::Live,
+                },
+            );
+        }
+        let other = load(&env, "v", [full_state(&doc).as_slice()]).unwrap();
+        let ovd = VaultDoc::new(&other);
+        {
+            let mut txn = doc.transact_mut();
+            // Since P1-02l only a format-2 core replaces a file's `state`, with its delete.
+            let map = vd.file_map(&txn, id).unwrap();
+            map.insert(
+                &mut txn,
+                "state",
+                Any::Array(vec![Any::from("trashed"), Any::from(vec![1u8])].into()),
+            );
+            vd.set_folder_state(&mut txn, folder, FolderState::Deleted);
+        }
+        // Made against the writer's own state vector: the delete set alone.
+        let ahead = doc
+            .transact()
+            .encode_state_as_update_v1(&doc.transact().state_vector());
+        apply(&other, &ahead, "sync").unwrap();
+        let txn = other.transact();
+        let entry = ovd.file_map(&txn, id).unwrap();
+        assert!(
+            entry.get(&txn, "state").is_none(),
+            "the old value is deleted"
+        );
+        let snap = ovd.snapshot(&txn);
+        assert_eq!(snap.bad, Vec::<String>::new());
+        assert_eq!(snap.files[&id], note("a.md", 1), "read as live");
+        assert_eq!(snap.folders[&folder].state, FolderState::Live);
+        drop(txn);
+        apply(&other, &full_state(&doc), "sync").unwrap();
+        let snap = ovd.snapshot(&other.transact());
+        assert_eq!(snap.files[&id].state(), FileState::Trashed(vec![1]));
+        assert_eq!(snap.folders[&folder].state, FolderState::Deleted);
     }
 
     /// A format-1 document: a file merge in `state` reads as `live` with a mark that keeps

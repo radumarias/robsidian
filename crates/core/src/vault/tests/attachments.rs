@@ -560,6 +560,48 @@ fn e34c_a_twin_members_bytes_survive_its_keepers_delete() {
     assert_eq!(warnings(&eb, ErrorCode::ConflictCopy), 1, "{eb:?}");
 }
 
+/// P1-02n, once Known limit 20: A and B add `img.png` with the same bytes. B, hearing of
+/// A's first, merges the two in its view and its file stands for A's entry, the keeper
+/// (E5); before B writes the mark, A trashes (or deletes for good) its entry, which it
+/// never saw merged. The group dissolves on B and B's entry shows again: it takes its
+/// file back, which stays at `img.png` and does not go to `.trash/` with the keeper (nor
+/// is removed with it). A's own file goes to its trash, or for good.
+#[test]
+fn a_twin_takes_its_file_back_from_a_keeper_trashed_before_the_mark() {
+    for mode in [DeleteMode::Trash, DeleteMode::Permanent] {
+        let env = env_at(0x0D4E);
+        let (a, b) = pair(&env, Backend::Memory);
+        a.import("img.png", H1);
+        b.create("y.md", "y\n");
+        b.import("img.png", H1);
+        let (keeper, member) = (a.id("img.png"), b.id("img.png"));
+        try_send(&a, &b, false).unwrap();
+        let (snapshot, view) = b.snapshot();
+        assert_eq!(view.merged_into.get(&member), Some(&keeper), "{mode:?}");
+        assert!(snapshot.files[&member].marks.is_empty(), "{mode:?}");
+        assert_eq!(b.bytes("img.png").as_deref(), Some(H1), "{mode:?}");
+        delete(&a, keeper, mode);
+        try_send(&a, &b, false).unwrap();
+        assert!(b.snapshot().0.files[&member].marks.is_empty(), "{mode:?}");
+        let probes = crate::vault::testkit::probes();
+        assert!(
+            probes
+                .get("member takes its file back from a trashed or deleted keeper")
+                .is_some_and(|n| *n > 0),
+            "{mode:?}"
+        );
+        exchanged(&a, &b);
+        for d in [&a, &b] {
+            assert_eq!(paths(d), set(&["img.png", "y.md"]), "{mode:?}");
+            assert_eq!(d.view()[&member], "img.png", "{mode:?}");
+        }
+        assert_eq!(b.bytes("img.png").as_deref(), Some(H1), "{mode:?}");
+        assert_eq!(b.bytes(".trash/img.png"), None, "{mode:?}");
+        let trashed = (mode == DeleteMode::Trash).then_some(H1);
+        assert_eq!(a.bytes(".trash/img.png").as_deref(), trashed, "{mode:?}");
+    }
+}
+
 /// The advisor's N2: A deletes `plot.png` in the app while its file holds `H1` from
 /// outside, not scanned yet. The change is merged first, so `gone` is `H1`: the delete
 /// stands and does not bounce back with a `resurrected` warning.
