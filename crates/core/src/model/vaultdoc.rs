@@ -9,7 +9,7 @@
 //! and never removed (P1-02e). A note entry with a genesis carries `first`, the path it
 //! was created at, inserted with the entry and never written again (P1-02s).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use yrs::any::Number;
@@ -395,40 +395,41 @@ impl FileRec {
         };
         self.deletes.insert(DelKey::Client(0), d);
     }
+}
 
-    /// The deletes a new delete `new` covers, and so takes away (the note's P1-02l, change
-    /// 4): for an entry held as bytes, those that name the version it names or one that
-    /// version settles; for a note, those whose `gone` its own contains; else those with its
-    /// `gone`.
-    pub(crate) fn covered_by(&self, new: &Delete) -> Vec<DelKey> {
-        let new_sv = super::client::sv_of(&new.gone);
-        self.deletes
-            .iter()
-            .filter(|(_, d)| {
-                if d.gone == new.gone && d.seen == new.seen {
-                    return true;
-                }
-                if let Some(blob) = &self.blob {
-                    return d.names(blob) || d.settled_by(blob);
-                }
-                match (&new_sv, super::client::sv_of(&d.gone)) {
-                    (Some(new), Some(old)) => super::client::covers_except(new, &old, &[]),
-                    _ => false,
-                }
-            })
-            .map(|(k, _)| *k)
-            .collect()
-    }
+/// The deletes of an entry, with `deletes` and `blob`, that a new delete `new` covers, and
+/// so takes away (the note's P1-02l, change 4): for an entry held as bytes, those that name
+/// the version it names or one that version settles; for a note, those whose `gone` its
+/// own contains; else those with its `gone`. Read from the document whatever the entry's
+/// `name` and `parent` are (P1-02p).
+fn covered(deletes: &BTreeMap<DelKey, Delete>, blob: Option<&Blob>, new: &Delete) -> Vec<DelKey> {
+    let new_sv = super::client::sv_of(&new.gone);
+    deletes
+        .iter()
+        .filter(|(_, d)| {
+            if d.gone == new.gone && d.seen == new.seen {
+                return true;
+            }
+            if let Some(blob) = blob {
+                return d.names(blob) || d.settled_by(blob);
+            }
+            match (&new_sv, super::client::sv_of(&d.gone)) {
+                (Some(new), Some(old)) => super::client::covers_except(new, &old, &[]),
+                _ => false,
+            }
+        })
+        .map(|(k, _)| *k)
+        .collect()
+}
 
-    /// The deletes the version `blob` settles: what a change of bytes to it takes away
-    /// (change 5).
-    pub(crate) fn settled_by(&self, blob: &Blob) -> Vec<DelKey> {
-        self.deletes
-            .iter()
-            .filter(|(_, d)| d.settled_by(blob))
-            .map(|(k, _)| *k)
-            .collect()
-    }
+/// The deletes among `deletes` that the version `blob` settles: what a change of bytes to
+/// it takes away (change 5).
+fn settled(deletes: &BTreeMap<DelKey, Delete>, blob: &Blob) -> Vec<DelKey> {
+    deletes
+        .iter()
+        .filter(|(_, d)| d.settled_by(blob))
+        .map(|(k, _)| *k)
+        .collect()
 }
 
 /// One folder entry, decoded.
@@ -453,6 +454,10 @@ pub(crate) struct Snapshot {
     pub(crate) format: Option<i64>,
     /// Keys whose entries did not decode; left out of the view.
     pub(crate) bad: Vec<String>,
+    /// Entries left out because their `name` or `parent` is absent and nothing is
+    /// remembered for it (P1-02p): they never showed on this device, and read as entries
+    /// that have not arrived.
+    pub(crate) left_out: BTreeSet<Entry>,
 }
 
 impl Snapshot {
@@ -462,6 +467,114 @@ impl Snapshot {
         let folders = self.folders.values().map(FolderRec::rev);
         files.chain(folders).max().unwrap_or(0)
     }
+
+    /// The `name` or `parent` of `entry` as the document stores it, or `None` when the
+    /// snapshot has no such entry: what a later read remembers when the key goes absent.
+    /// A remembered one comes back with its `base` raised; the remembered registers, which
+    /// a read looks up first, keep it as stored.
+    pub(crate) fn register_any(&self, entry: Entry, field: Field) -> Option<Any> {
+        let (name, parent) = match entry {
+            Entry::File(id) => self.files.get(&id).map(|r| (&r.name, &r.parent))?,
+            Entry::Folder(id) => self.folders.get(&id).map(|r| (&r.name, &r.parent))?,
+        };
+        Some(match field {
+            Field::Name => name_any(name),
+            Field::Parent => parent_any(parent),
+        })
+    }
+}
+
+/// One entry of the vault document.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub(crate) enum Entry {
+    File(FileId),
+    Folder(FolderId),
+}
+
+/// A register that can read as absent and be remembered (P1-02p).
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub(crate) enum Field {
+    Name,
+    Parent,
+}
+
+impl Field {
+    fn key(self) -> &'static str {
+        match self {
+            Self::Name => "name",
+            Self::Parent => "parent",
+        }
+    }
+}
+
+/// The registers this device remembers (the note's "Absent registers", P1-02p): for each
+/// entry whose `name` or `parent` key is absent in the document, the register it read last
+/// there, as the document stored it.
+pub(crate) type Remembered = BTreeMap<(Entry, Field), Any>;
+
+fn remembered_key(entry: Entry, field: Field) -> String {
+    match entry {
+        Entry::File(id) => format!("file:{id}:{}", field.key()),
+        Entry::Folder(id) => format!("folder:{id}:{}", field.key()),
+    }
+}
+
+fn remembered_entry(key: &str) -> Option<(Entry, Field)> {
+    let mut parts = key.splitn(3, ':');
+    let (kind, id, field) = (parts.next()?, parts.next()?, parts.next()?);
+    let entry = match kind {
+        "file" => Entry::File(FileId::parse(id).ok()?),
+        "folder" => Entry::Folder(FolderId::parse(id)?),
+        _ => return None,
+    };
+    let field = match field {
+        "name" => Field::Name,
+        "parent" => Field::Parent,
+        _ => return None,
+    };
+    (remembered_key(entry, field) == key).then_some((entry, field))
+}
+
+/// The remembered registers as private state keeps them: one `Any::Map` keyed
+/// `file:<id>:name` and the like, encoded. An empty map is no bytes: its row is removed.
+pub(crate) fn remembered_bytes(map: &Remembered) -> Vec<u8> {
+    if map.is_empty() {
+        return Vec::new();
+    }
+    let entries: std::collections::HashMap<String, Any> = map
+        .iter()
+        .map(|((entry, field), any)| (remembered_key(*entry, *field), any.clone()))
+        .collect();
+    let mut out = Vec::new();
+    Any::Map(Arc::new(entries)).encode(&mut out);
+    out
+}
+
+/// The remembered registers in `bytes`, and whether anything in them did not decode: an
+/// entry whose key or register does not decode is left out (the caller warns once).
+pub(crate) fn remembered_of(bytes: &[u8]) -> (Remembered, bool) {
+    if bytes.is_empty() {
+        return (Remembered::new(), false);
+    }
+    let mut cursor = yrs::encoding::read::Cursor::new(bytes);
+    let Ok(Any::Map(entries)) = Any::decode(&mut cursor) else {
+        return (Remembered::new(), true);
+    };
+    let mut out = Remembered::new();
+    let mut bad = false;
+    for (key, any) in entries.iter() {
+        let good = remembered_entry(key).filter(|(_, field)| match field {
+            Field::Name => decode_reg(any, |a| as_str(a).map(str::to_owned)).is_some(),
+            Field::Parent => decode_reg(any, decode_parent).is_some(),
+        });
+        match good {
+            Some(k) => {
+                out.insert(k, any.clone());
+            }
+            None => bad = true,
+        }
+    }
+    (out, bad)
 }
 
 /// A register write that a repair needs (the view's step 1, 2 and 5 written back).
@@ -743,7 +856,144 @@ fn decode_state<T: ReadTxn, S>(
     }
 }
 
-fn decode_file<T: ReadTxn>(map: &MapRef, txn: &T) -> Option<FileRec> {
+/// What an entry's `name` or `parent` key holds.
+enum Key {
+    Value(Any),
+    /// The key is absent: a write replaced the register and has not arrived here.
+    Absent,
+    /// The key holds something that is not a plain value.
+    Bad,
+}
+
+fn key_any<T: ReadTxn>(map: &MapRef, txn: &T, key: &str) -> Key {
+    match map.get(txn, key) {
+        None => Key::Absent,
+        Some(Out::Any(any)) => Key::Value(any),
+        Some(_) => Key::Bad,
+    }
+}
+
+/// How [`VaultDoc::snapshot_remembering`] reads an absent `name` or `parent`: the register
+/// this device read last for it, as the document stored it, if any.
+pub(crate) type Last<'a> = &'a dyn Fn(Entry, Field) -> Option<Any>;
+
+/// An entry's `name` and `parent` registers, each as the document stores it or as
+/// remembered.
+struct Regs {
+    name: Any,
+    parent: Any,
+    /// Whether each was read as remembered: its `base` is then raised to 1.
+    remembered: [bool; 2],
+}
+
+/// Why an entry is not decoded.
+enum Skip {
+    /// A `name` or `parent` is absent and nothing is remembered for it.
+    LeftOut,
+    /// It does not decode.
+    Bad,
+}
+
+/// Reads `entry`'s `name` and `parent` keys. Registers are replaced, never removed, so an
+/// absent one was replaced by a write that has not arrived here, as for `state`. It reads
+/// as the register `last` gives, the one this device read last, which `kept` then
+/// remembers (the note's "Absent registers", P1-02p).
+fn registers<T: ReadTxn>(
+    map: &MapRef,
+    txn: &T,
+    entry: Entry,
+    last: Last<'_>,
+    kept: &mut Remembered,
+) -> Result<Regs, Skip> {
+    let mut left_out = false;
+    let mut read = |field: Field| match key_any(map, txn, field.key()) {
+        Key::Value(any) => Ok((any, false)),
+        Key::Bad => Err(Skip::Bad),
+        Key::Absent => {
+            if let Some(any) = last(entry, field) {
+                #[cfg(test)]
+                crate::vault::testkit::probe("absent name or parent read as remembered");
+                kept.insert((entry, field), any.clone());
+                Ok((any, true))
+            } else {
+                left_out = true;
+                Ok((Any::Null, false))
+            }
+        }
+    };
+    let (name, name_kept) = read(Field::Name)?;
+    let (parent, parent_kept) = read(Field::Parent)?;
+    if left_out {
+        return Err(Skip::LeftOut);
+    }
+    Ok(Regs {
+        name,
+        parent,
+        remembered: [name_kept, parent_kept],
+    })
+}
+
+impl Regs {
+    /// The two registers decoded. A remembered one reads as touched: its `base` is raised
+    /// to 1, which is true of the key, since the write that replaced it has a `base` of at
+    /// least 1. So no twin merge is decided for the entry.
+    fn decode(&self) -> Option<(Reg<String>, Reg<Parent>)> {
+        let mut name = decode_reg(&self.name, |a| as_str(a).map(str::to_owned))?;
+        let mut parent = decode_reg(&self.parent, decode_parent)?;
+        if self.remembered[0] {
+            name.base = name.base.max(1);
+        }
+        if self.remembered[1] {
+            parent.base = parent.base.max(1);
+        }
+        Some((name, parent))
+    }
+}
+
+/// An entry's `blob`; `Err` when it does not decode.
+fn blob_of<T: ReadTxn>(map: &MapRef, txn: &T) -> Result<Option<Blob>, Skip> {
+    match get_any(map, txn, "blob") {
+        None | Some(Any::Null | Any::Undefined) => Ok(None),
+        Some(any) => decode_blob(&any).map(Some).ok_or(Skip::Bad),
+    }
+}
+
+/// An entry's deletes: a format-2 one in `state`, and every `del:<client>` key whose
+/// value decodes. The key must be the one `del_key` writes, so `del:05` or `del:+5` is not
+/// read: `undelete` could not remove it.
+fn deletes_in<T: ReadTxn>(map: &MapRef, txn: &T, state: &FileState) -> BTreeMap<DelKey, Delete> {
+    let mut deletes = BTreeMap::new();
+    if let Some(d) = Delete::of_state(state) {
+        deletes.insert(DelKey::State, d);
+    }
+    for (key, out) in map.iter(txn) {
+        if let Some(client) = key
+            .strip_prefix(DEL)
+            .and_then(|k| k.parse::<u64>().ok())
+            .filter(|&c| del_key(c) == key)
+            && let Out::Any(any) = &out
+            && let Some(d) = decode_delete(any)
+        {
+            deletes.insert(DelKey::Client(client), d);
+        }
+    }
+    deletes
+}
+
+/// An entry's deletes and its `blob`, read whatever its `name` and `parent` are: what
+/// `delete_file`, `restore_file` and `settle` take away, for an entry that shows with a
+/// remembered register too (P1-02p). `None` where `state` or `blob` does not decode.
+fn deletes_of<T: ReadTxn>(
+    map: &MapRef,
+    txn: &T,
+) -> Option<(BTreeMap<DelKey, Delete>, Option<Blob>)> {
+    let blob = blob_of(map, txn).ok()?;
+    let (state, _) = decode_state(map, txn, (FileState::Live, None), decode_file_state)?;
+    Some((deletes_in(map, txn, &state), blob))
+}
+
+/// Decodes a file entry whose `name` and `parent` are `regs`.
+fn decode_file<T: ReadTxn>(map: &MapRef, txn: &T, regs: &Regs) -> Option<FileRec> {
     let kind = match as_str(&get_any(map, txn, "kind")?)? {
         "note" => FileKind::Note,
         "attachment" => FileKind::Attachment,
@@ -753,33 +1003,12 @@ fn decode_file<T: ReadTxn>(map: &MapRef, txn: &T) -> Option<FileRec> {
         None | Some(Any::Null | Any::Undefined) => None,
         Some(any) => Some(as_u64(&any)?),
     };
-    let blob = match get_any(map, txn, "blob") {
-        None | Some(Any::Null | Any::Undefined) => None,
-        Some(any) => Some(decode_blob(&any)?),
-    };
+    let blob = blob_of(map, txn).ok()?;
     let (state, legacy) = decode_state(map, txn, (FileState::Live, None), decode_file_state)?;
-    let mut deletes = BTreeMap::new();
-    // A format-2 delete, in `state`.
-    if let Some(d) = Delete::of_state(&state) {
-        deletes.insert(DelKey::State, d);
-    }
+    let deletes = deletes_in(map, txn, &state);
     // Every `merged:<FileId>` key is a mark; a key whose suffix is not a `FileId` is not.
-    // Every `del:<client>` key whose value decodes is a delete. The key must be the one
-    // `del_key` writes, so `del:05` or `del:+5` is not read: `undelete` could not remove it.
     let mut marks = BTreeMap::new();
     for (key, out) in map.iter(txn) {
-        if let Some(client) = key
-            .strip_prefix(DEL)
-            .and_then(|k| k.parse::<u64>().ok())
-            .filter(|&c| del_key(c) == key)
-        {
-            if let Out::Any(any) = &out
-                && let Some(d) = decode_delete(any)
-            {
-                deletes.insert(DelKey::Client(client), d);
-            }
-            continue;
-        }
         let Some(keeper) = key.strip_prefix(MARK).and_then(|k| FileId::parse(k).ok()) else {
             continue;
         };
@@ -798,26 +1027,38 @@ fn decode_file<T: ReadTxn>(map: &MapRef, txn: &T) -> Option<FileRec> {
         .as_ref()
         .and_then(as_str)
         .and_then(|p| VaultPath::new(p).ok());
+    let (name, parent) = regs.decode()?;
     Some(FileRec {
         kind,
-        first,
-        name: decode_reg(&get_any(map, txn, "name")?, |a| {
-            as_str(a).map(str::to_owned)
-        })?,
-        parent: decode_reg(&get_any(map, txn, "parent")?, decode_parent)?,
+        name,
+        parent,
         deletes,
         genesis,
         blob,
         marks,
+        first,
     })
 }
 
-fn decode_folder<T: ReadTxn>(map: &MapRef, txn: &T) -> Option<FolderRec> {
+/// A file entry as the document stores it, with nothing remembered: what a write reads
+/// back. `None` where a `name` or `parent` is absent.
+fn stored_file<T: ReadTxn>(map: &MapRef, txn: &T, id: FileId) -> Option<FileRec> {
+    let regs = registers(
+        map,
+        txn,
+        Entry::File(id),
+        &|_, _| None,
+        &mut Remembered::new(),
+    )
+    .ok()?;
+    decode_file(map, txn, &regs)
+}
+
+fn decode_folder<T: ReadTxn>(map: &MapRef, txn: &T, regs: &Regs) -> Option<FolderRec> {
+    let (name, parent) = regs.decode()?;
     Some(FolderRec {
-        name: decode_reg(&get_any(map, txn, "name")?, |a| {
-            as_str(a).map(str::to_owned)
-        })?,
-        parent: decode_reg(&get_any(map, txn, "parent")?, decode_parent)?,
+        name,
+        parent,
         state: decode_state(map, txn, FolderState::Live, decode_folder_state)?,
     })
 }
@@ -831,37 +1072,68 @@ impl VaultDoc {
         }
     }
 
+    /// The snapshot with nothing remembered: an entry whose `name` or `parent` is absent
+    /// is left out. For the join's documents and for tests.
     pub(crate) fn snapshot<T: ReadTxn>(&self, txn: &T) -> Snapshot {
+        self.snapshot_remembering(txn, &|_, _| None).0
+    }
+
+    /// The snapshot, where an absent `name` or `parent` reads as the register `last` gives
+    /// for it, and the registers so read: what the device remembers from then on (P1-02p).
+    /// An absent one that `last` has nothing for leaves its entry out, in
+    /// `Snapshot.left_out`.
+    ///
+    /// A remembered register is never written back as it is: a write builds a new one, with
+    /// the remembered `rev` as its `base`. A later write that copies a register from the
+    /// snapshot must not copy a remembered one, which reads with `base` 1 and the old value.
+    pub(crate) fn snapshot_remembering<T: ReadTxn>(
+        &self,
+        txn: &T,
+        last: Last<'_>,
+    ) -> (Snapshot, Remembered) {
         let mut snapshot = Snapshot::default();
+        let mut kept = Remembered::new();
         for (key, out) in self.files.iter(txn) {
-            let rec = match (&out, FileId::parse(key)) {
-                (Out::YMap(map), Ok(id)) => decode_file(map, txn).map(|rec| (id, rec)),
-                _ => None,
+            let (Out::YMap(map), Ok(id)) = (&out, FileId::parse(key)) else {
+                snapshot.bad.push(key.to_owned());
+                continue;
             };
-            match rec {
-                Some((id, rec)) => {
-                    snapshot.files.insert(id, rec);
+            match registers(map, txn, Entry::File(id), last, &mut kept) {
+                Ok(regs) => match decode_file(map, txn, &regs) {
+                    Some(rec) => {
+                        snapshot.files.insert(id, rec);
+                    }
+                    None => snapshot.bad.push(key.to_owned()),
+                },
+                Err(Skip::LeftOut) => {
+                    snapshot.left_out.insert(Entry::File(id));
                 }
-                None => snapshot.bad.push(key.to_owned()),
+                Err(Skip::Bad) => snapshot.bad.push(key.to_owned()),
             }
         }
         for (key, out) in self.folders.iter(txn) {
-            let rec = match (&out, FolderId::parse(key)) {
-                (Out::YMap(map), Some(id)) => decode_folder(map, txn).map(|rec| (id, rec)),
-                _ => None,
+            let (Out::YMap(map), Some(id)) = (&out, FolderId::parse(key)) else {
+                snapshot.bad.push(key.to_owned());
+                continue;
             };
-            match rec {
-                Some((id, rec)) => {
-                    snapshot.folders.insert(id, rec);
+            match registers(map, txn, Entry::Folder(id), last, &mut kept) {
+                Ok(regs) => match decode_folder(map, txn, &regs) {
+                    Some(rec) => {
+                        snapshot.folders.insert(id, rec);
+                    }
+                    None => snapshot.bad.push(key.to_owned()),
+                },
+                Err(Skip::LeftOut) => {
+                    snapshot.left_out.insert(Entry::Folder(id));
                 }
-                None => snapshot.bad.push(key.to_owned()),
+                Err(Skip::Bad) => snapshot.bad.push(key.to_owned()),
             }
         }
         snapshot.format = get_any(&self.meta, txn, "format").and_then(|a| match a {
             Any::Number(n) => n.as_i64(),
             _ => None,
         });
-        snapshot
+        (snapshot, kept)
     }
 
     /// Writes `meta.format` if no one has, and raises a lower one to [`FORMAT`].
@@ -982,15 +1254,16 @@ impl VaultDoc {
     }
 
     /// Writes a delete of `id` under this document's client id, and takes away the deletes
-    /// it covers ([`FileRec::covered_by`]), read from this transaction. The key is always
-    /// inserted, never `try_update`d: an equal value would write no new item, and a removal
-    /// of the old item made at once would then take this delete away too.
+    /// it covers ([`covered`]), read from this transaction whatever the entry's `name` and
+    /// `parent` are. The key is always inserted, never `try_update`d: an equal value would
+    /// write no new item, and a removal of the old item made at once would then take this
+    /// delete away too.
     pub(crate) fn delete_file(&self, txn: &mut TransactionMut<'_>, id: FileId, del: &Delete) {
         let Some(map) = self.file_map(txn, id) else {
             return;
         };
-        if let Some(rec) = decode_file(&map, txn) {
-            let covered = rec.covered_by(del);
+        if let Some((deletes, blob)) = deletes_of(&map, txn) {
+            let covered = covered(&deletes, blob.as_ref(), del);
             self.undelete(txn, id, &covered);
         }
         let client = txn.doc().client_id();
@@ -1023,8 +1296,8 @@ impl VaultDoc {
     pub(crate) fn restore_file(&self, txn: &mut TransactionMut<'_>, id: FileId) -> bool {
         let keys: Vec<DelKey> = self
             .file_map(txn, id)
-            .and_then(|map| decode_file(&map, txn))
-            .map_or_else(Vec::new, |rec| rec.deletes.keys().copied().collect());
+            .and_then(|map| deletes_of(&map, txn))
+            .map_or_else(Vec::new, |(deletes, _)| deletes.keys().copied().collect());
         self.undelete(txn, id, &keys)
     }
 
@@ -1033,8 +1306,8 @@ impl VaultDoc {
     pub(crate) fn settle(&self, txn: &mut TransactionMut<'_>, id: FileId, blob: &Blob) -> bool {
         let keys = self
             .file_map(txn, id)
-            .and_then(|map| decode_file(&map, txn))
-            .map_or_else(Vec::new, |rec| rec.settled_by(blob));
+            .and_then(|map| deletes_of(&map, txn))
+            .map_or_else(Vec::new, |(deletes, _)| settled(&deletes, blob));
         self.undelete(txn, id, &keys)
     }
 
@@ -1078,7 +1351,7 @@ impl VaultDoc {
     /// says of both its entries when it is written (the note's rule 6).
     fn untouched_since<T: ReadTxn>(&self, txn: &T, id: FileId, born: Option<u64>) -> bool {
         self.file_map(txn, id)
-            .and_then(|map| decode_file(&map, txn))
+            .and_then(|map| stored_file(&map, txn, id))
             .is_some_and(|r| r.name.base == 0 && r.parent.base == 0 && Some(r.rev()) == born)
     }
 
@@ -1546,5 +1819,204 @@ mod tests {
             !vd.repair(&mut doc.transact_mut(), &repairs[0]),
             "written once"
         );
+    }
+
+    /// P1-02p: a `name` or `parent` a write replaced reads as absent until that write
+    /// arrives, as `state` does ([`absent_state_reads_as_live`]). `snapshot` leaves such an
+    /// entry out, in `left_out` and not in `bad`. `snapshot_remembering` reads the register
+    /// `last` gives, as it was stored (value, `rev`, `by`, `rw`) with `base` raised to 1, and
+    /// returns the registers it read so; with none for a key, the entry is left out. Once the
+    /// writes arrive: their registers, and nothing remembered.
+    #[test]
+    fn absent_name_and_parent_read_as_remembered() {
+        let env = ManualEnv::new(14);
+        let doc = load(&env, "v", []).unwrap();
+        let vd = VaultDoc::new(&doc);
+        let id = FileId::generate(&env);
+        let folder = FolderId::generate(&env);
+        let mut rec = note("a.md", 1);
+        rec.parent = Reg::repair(Parent::Root, 1, 0);
+        rec.parent.rw = Some(Any::from(vec![1u8]));
+        let dir = FolderRec {
+            name: Reg::user("Work".into(), 4, 3),
+            parent: Reg::user(Parent::Root, 4, 0),
+            state: FolderState::Live,
+        };
+        {
+            let mut txn = doc.transact_mut();
+            vd.ensure_format(&mut txn);
+            vd.insert_file(&mut txn, id, &rec);
+            vd.insert_folder(&mut txn, folder, &dir);
+        }
+        let other = load(&env, "v", [full_state(&doc).as_slice()]).unwrap();
+        let ovd = VaultDoc::new(&other);
+        let before = ovd.snapshot(&other.transact());
+        let (name, parent) = (
+            Reg::user("b.md".into(), 5, 1),
+            Reg::user(Parent::Folder(folder), 5, 1),
+        );
+        let (dir_name, dir_parent) = (
+            Reg::user("Play".into(), 5, 4),
+            Reg::user(Parent::Root, 5, 4),
+        );
+        {
+            let mut txn = doc.transact_mut();
+            vd.set_file_name(&mut txn, id, &name);
+            vd.set_file_parent(&mut txn, id, &parent);
+            vd.set_folder_name(&mut txn, folder, &dir_name);
+            vd.set_folder_parent(&mut txn, folder, &dir_parent);
+        }
+        // Made against the writer's own state vector: the delete set alone.
+        let ahead = doc
+            .transact()
+            .encode_state_as_update_v1(&doc.transact().state_vector());
+        apply(&other, &ahead, "sync").unwrap();
+        let txn = other.transact();
+        assert!(ovd.file_map(&txn, id).unwrap().get(&txn, "name").is_none());
+        let both = BTreeSet::from([Entry::File(id), Entry::Folder(folder)]);
+        let snap = ovd.snapshot(&txn);
+        assert!(snap.files.is_empty() && snap.folders.is_empty());
+        assert_eq!(snap.bad, Vec::<String>::new());
+        assert_eq!(snap.left_out, both);
+        // Read as the previous snapshot's registers.
+        let last = |entry, field| before.register_any(entry, field);
+        let (snap, kept) = ovd.snapshot_remembering(&txn, &last);
+        let mut want = rec.clone();
+        want.name.base = 1;
+        want.parent.base = 1;
+        assert_eq!(snap.files[&id], want);
+        let mut want_dir = dir.clone();
+        want_dir.parent.base = 1;
+        assert_eq!(snap.folders[&folder], want_dir, "a `base` above 0 stays");
+        assert!(snap.left_out.is_empty() && snap.bad.is_empty());
+        assert_eq!(kept.len(), 4);
+        assert_eq!(kept[&(Entry::File(id), Field::Name)], name_any(&rec.name));
+        assert_eq!(
+            kept[&(Entry::File(id), Field::Parent)],
+            parent_any(&rec.parent)
+        );
+        // Read again from what was remembered alone: the same.
+        let again =
+            ovd.snapshot_remembering(&txn, &|entry, field| kept.get(&(entry, field)).cloned());
+        assert_eq!(again, (snap, kept.clone()));
+        // Only the parents remembered: both entries are left out, their parents kept.
+        let parents = |entry, field| {
+            (field == Field::Parent)
+                .then(|| last(entry, field))
+                .flatten()
+        };
+        let (snap, kept) = ovd.snapshot_remembering(&txn, &parents);
+        assert_eq!(snap.left_out, both);
+        assert_eq!(
+            kept.keys().map(|(_, f)| *f).collect::<Vec<_>>(),
+            vec![Field::Parent; 2]
+        );
+        drop(txn);
+        apply(&other, &full_state(&doc), "sync").unwrap();
+        let (snap, kept) = ovd.snapshot_remembering(&other.transact(), &last);
+        assert!(kept.is_empty());
+        assert_eq!(
+            (&snap.files[&id].name, &snap.files[&id].parent),
+            (&name, &parent)
+        );
+        assert_eq!(
+            (&snap.folders[&folder].name, &snap.folders[&folder].parent),
+            (&dir_name, &dir_parent)
+        );
+    }
+
+    /// P1-02p: the writes that take deletes away read them whatever the entry's `name` is.
+    /// On an entry whose `name` is absent, `settle` takes away the deletes the new version
+    /// settles, `delete_file` those the new delete covers, and `restore_file` every one.
+    #[test]
+    fn deletes_of_an_entry_with_an_absent_name() {
+        let env = ManualEnv::new(15);
+        let doc = load(&env, "v", []).unwrap();
+        let vd = VaultDoc::new(&doc);
+        let x = FileId::generate(&env);
+        let (h0, h1) = (Hash::of(b"h0"), Hash::of(b"h1"));
+        let b0 = Blob::after(None, h0, 1);
+        let mut rec = note("x.png", 1);
+        rec.kind = FileKind::Attachment;
+        rec.blob = Some(b0.clone());
+        rec.deletes
+            .insert(DelKey::Client(5), Delete::of_bytes(false, Some(&b0), h0));
+        rec.deletes
+            .insert(DelKey::Client(6), Delete::new(true, vec![3]));
+        {
+            let mut txn = doc.transact_mut();
+            vd.ensure_format(&mut txn);
+            vd.insert_file(&mut txn, x, &rec);
+        }
+        let other = load(&env, "v", [full_state(&doc).as_slice()]).unwrap();
+        let ovd = VaultDoc::new(&other);
+        vd.set_file_name(&mut doc.transact_mut(), x, &Reg::user("y.png".into(), 2, 1));
+        let ahead = doc
+            .transact()
+            .encode_state_as_update_v1(&doc.transact().state_vector());
+        apply(&other, &ahead, "sync").unwrap();
+        let keys = || {
+            let txn = other.transact();
+            let map = ovd.file_map(&txn, x).unwrap();
+            assert!(map.get(&txn, "name").is_none(), "the name stays absent");
+            deletes_of(&map, &txn)
+                .unwrap()
+                .0
+                .into_keys()
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(keys(), vec![DelKey::Client(5), DelKey::Client(6)]);
+        let b1 = Blob::after(Some(&b0), h1, 1);
+        assert!(ovd.settle(&mut other.transact_mut(), x, &b1));
+        assert_eq!(keys(), vec![DelKey::Client(6)]);
+        ovd.delete_file(&mut other.transact_mut(), x, &Delete::new(true, vec![3]));
+        let client = other.client_id().get();
+        assert_eq!(keys(), vec![DelKey::Client(client)]);
+        assert!(ovd.restore_file(&mut other.transact_mut(), x));
+        assert_eq!(keys(), Vec::<DelKey>::new());
+    }
+
+    /// P1-02p: the remembered registers' bytes read back; no bytes are none remembered.
+    /// Bytes that do not decode read as none, and an entry whose key or register does not
+    /// decode is left out while the others stay, both flagged for the warning.
+    #[test]
+    fn remembered_round_trips() {
+        let env = ManualEnv::new(16);
+        let (f, d) = (FileId::generate(&env), FolderId::generate(&env));
+        let mut parent = Reg::repair(Parent::Folder(d), 2, 0);
+        parent.rw = Some(Any::from(vec![1u8]));
+        let map = Remembered::from([
+            (
+                (Entry::File(f), Field::Name),
+                name_any(&Reg::user("a.md".into(), 3, 1)),
+            ),
+            ((Entry::File(f), Field::Parent), parent_any(&parent)),
+            (
+                (Entry::Folder(d), Field::Name),
+                name_any(&Reg::user("Work".into(), 1, 0)),
+            ),
+        ]);
+        let bytes = remembered_bytes(&map);
+        assert_eq!(remembered_of(&bytes), (map.clone(), false));
+        assert_eq!(remembered_bytes(&Remembered::new()), Vec::<u8>::new());
+        assert_eq!(remembered_of(&[]), (Remembered::new(), false));
+        assert_eq!(remembered_of(&[0xFF]), (Remembered::new(), true));
+        let mut entries: std::collections::HashMap<String, Any> = map
+            .iter()
+            .map(|((e, k), any)| (remembered_key(*e, *k), any.clone()))
+            .collect();
+        let good = name_any(&Reg::user("b.md".into(), 1, 0));
+        for key in [
+            "file:nonsense:name".to_owned(),
+            format!("file:{f}:size"),
+            format!("note:{f}:name"),
+            format!("file:{f}:name:x"),
+        ] {
+            entries.insert(key, good.clone());
+        }
+        entries.insert(format!("folder:{d}:parent"), Any::from("not a register"));
+        let mut bytes = Vec::new();
+        Any::Map(Arc::new(entries)).encode(&mut bytes);
+        assert_eq!(remembered_of(&bytes), (map, true));
     }
 }

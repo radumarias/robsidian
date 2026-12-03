@@ -1,10 +1,13 @@
 //! The path map: E1 to E13 and E17.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use super::*;
-use crate::api::{Event, Origin};
+use crate::api::{ErrorKind, Event, Origin};
 use crate::model::genesis::genesis_id;
-use crate::model::vaultdoc::{FileState, Mark, Parent};
-use crate::vault::testkit::{assert_converged, exchange};
+use crate::model::vaultdoc::{Entry, Field, FileState, Mark, Parent, Remembered};
+use crate::vault::replica::SyncItem;
+use crate::vault::testkit::{assert_converged, exchange, send, try_send};
 
 #[test]
 fn e01_create_note_in_new_folder() {
@@ -510,4 +513,319 @@ fn e17_old_id_reads_the_keeper() {
         assert_eq!(entry.id, da);
         assert_eq!(entry.path.as_str(), "Daily/2026-12-02.md");
     }
+}
+
+// P1-02p: a `name` or `parent` that a write replaced, read before that write arrives.
+
+/// Sends `to` the vault update `from` makes against its own state vector: no structs, and
+/// `from`'s whole delete set. The registers its writes replaced read as absent on `to`.
+fn delete_set_alone(from: &Device, to: &Device) -> crate::error::Result<()> {
+    let since = from.run(from.vault.replica_state())?;
+    let mut items = from.run(from.vault.export_since(since))?;
+    items.retain(|i| matches!(i, SyncItem::Vault(_)));
+    let res = to.run(to.vault.apply_remote(items));
+    to.settle();
+    res
+}
+
+/// The registers `d` remembers; private state keeps the same.
+fn remembered(d: &Device) -> BTreeSet<(Entry, Field)> {
+    let (memory, stored) = d.remembered();
+    assert_eq!(memory, stored, "private state keeps what memory remembers");
+    memory.into_keys().collect()
+}
+
+/// P1-02p's Done when. A renames folder `x` to `y`; B gets A's delete set alone, so the
+/// folder's `name` reads as absent there. Before P1-02p the folder, and with it both files
+/// under it, were left out of B's snapshot while the files stayed (checked). Now they keep
+/// their paths, a create of `x/n.md` is refused and a `write_file` of it goes to the note,
+/// and the same after a restart. When the rename arrives, the folder moves with both files
+/// and nothing is remembered.
+#[test]
+fn absent_folder_name_keeps_its_files() {
+    let env = env(240);
+    let (a, mut b) = pair(&env, Backend::Memory);
+    let n = a.create("x/n.md", "n\n");
+    let png = a
+        .run(
+            a.vault
+                .write_file(Device::path("x/p.png"), vec![1, 2, 3], false, None),
+        )
+        .unwrap()
+        .id;
+    exchange(&a, &b);
+    let (folder, _) = folder_rec(&b, "x");
+    // B shows the attachment with no file: no fetch gets its bytes in these tests.
+    assert_eq!(names(&b), vec!["x/n.md"]);
+    rename_folder(&a, "x", "y");
+    delete_set_alone(&a, &b).unwrap();
+    let want = BTreeMap::from([(n, "x/n.md".to_owned()), (png, "x/p.png".to_owned())]);
+    for restarted in [false, true] {
+        if restarted {
+            b.restart();
+        }
+        assert_eq!(b.view(), want, "restarted {restarted}");
+        assert_eq!(b.folders(), BTreeSet::from(["x".to_owned()]));
+        assert_eq!(names(&b), vec!["x/n.md"]);
+        assert_eq!(
+            remembered(&b),
+            BTreeSet::from([(Entry::Folder(folder), Field::Name)])
+        );
+        let err = b
+            .run(b.vault.create_note(Device::path("x/n.md"), "new\n".into()))
+            .unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::AlreadyExists);
+        let written = b
+            .run(
+                b.vault
+                    .write_file(Device::path("x/n.md"), b"n\nB\n".to_vec(), true, None),
+            )
+            .unwrap();
+        assert_eq!(written.id, n);
+        assert_eq!(b.file("x/n.md").as_deref(), Some("n\nB\n"));
+    }
+    send(&a, &b, false);
+    let want = BTreeMap::from([(n, "y/n.md".to_owned()), (png, "y/p.png".to_owned())]);
+    assert_eq!(b.view(), want);
+    assert!(remembered(&b).is_empty());
+    exchange(&a, &b);
+    assert_converged(&a, &b);
+    assert_eq!(a.file("y/n.md").as_deref(), Some("n\nB\n"));
+    assert_eq!(names(&b), vec!["y/n.md"]);
+}
+
+/// P1-02p: the other registers, each read as absent on B from A's delete set alone: a
+/// note's `name` (a rename), a note's `parent` (a move into a folder), and a folder's
+/// `parent` (a move into another). The entry keeps its path, also after a restart, until
+/// the write arrives.
+#[test]
+fn absent_name_or_parent_keeps_an_entry_at_its_path() {
+    for write in 0..3 {
+        let env = env(241 + write);
+        let (a, mut b) = pair(&env, Backend::Memory);
+        let n = a.create("n.md", "n\n");
+        a.create("f/o.md", "o\n");
+        a.create("g/q.md", "q\n");
+        exchange(&a, &b);
+        let key = match write {
+            0 => {
+                rename(&a, n, "m.md");
+                (Entry::File(n), Field::Name)
+            }
+            1 => {
+                rename(&a, n, "f/n.md");
+                (Entry::File(n), Field::Parent)
+            }
+            _ => {
+                let (g, _) = folder_rec(&a, "g");
+                rename_folder(&a, "g", "f/g");
+                (Entry::Folder(g), Field::Parent)
+            }
+        };
+        let (view, tree) = (b.view(), b.tree());
+        delete_set_alone(&a, &b).unwrap();
+        for restarted in [false, true] {
+            if restarted {
+                b.restart();
+            }
+            assert_eq!(b.view(), view, "write {write}, restarted {restarted}");
+            assert_eq!(b.tree(), tree, "write {write}, restarted {restarted}");
+            assert_eq!(remembered(&b), BTreeSet::from([key]), "write {write}");
+        }
+        exchange(&a, &b);
+        assert_eq!(b.view(), a.view(), "write {write}");
+        assert!(remembered(&b).is_empty(), "write {write}");
+        assert_converged(&a, &b);
+    }
+}
+
+/// P1-02p: a remembered register reads as touched, so its entry is not merged with a twin.
+/// A creates `a.md`, sends it to B and renames it `b.md`; B gets the delete set alone. C,
+/// which never saw A's note, creates `a.md` from the same text and sends it to B. On B the
+/// two clash at `a.md` and one is renamed; neither is merged into the other. With the
+/// remembered `base` left at 0, B decided a merge (checked: the debug assertion that a mark
+/// is written only for untouched entries fails). Once everything is exchanged: no mark,
+/// each note's own text in it alone, nothing remembered, and the devices agree.
+#[test]
+fn a_remembered_note_is_not_merged_with_its_twin() {
+    let env = env(244);
+    let (a, b) = pair(&env, Backend::Memory);
+    let c = Device::new(&env, Backend::Memory);
+    c.run(c.vault.attach_as_creator()).unwrap();
+    let an = a.create("a.md", "T\n");
+    a.append(an, "A1\n");
+    a.settle();
+    exchange(&a, &b);
+    rename(&a, an, "b.md");
+    delete_set_alone(&a, &b).unwrap();
+    let cn = c.create("a.md", "T\n");
+    c.append(cn, "C1\n");
+    c.settle();
+    send(&c, &b, false);
+    let check = |d: &Device| {
+        let (snap, view) = d.snapshot();
+        assert!(snap.files.values().all(|r| r.marks.is_empty()), "no mark");
+        assert!(view.files.contains_key(&an) && view.files.contains_key(&cn));
+        assert_ne!(view.files[&an], view.files[&cn]);
+        let (ta, tc) = (d.text(an), d.text(cn));
+        assert!(ta.contains("A1") && !ta.contains("C1"), "{ta:?}");
+        assert!(tc.contains("C1") && !tc.contains("A1"), "{tc:?}");
+    };
+    check(&b);
+    for _ in 0..2 {
+        exchange(&a, &b);
+        exchange(&b, &c);
+        exchange(&a, &c);
+    }
+    for d in [&a, &b, &c] {
+        check(d);
+        assert!(remembered(d).is_empty());
+    }
+    assert_converged(&a, &b);
+    assert_converged(&b, &c);
+}
+
+/// The advisor's B2 on P1-02p: a failed state write with no restart, both ways. The commit
+/// of the delete set fails: the vault document and the remembered registers are loaded
+/// again from state, with the key present and nothing remembered; applying it again
+/// remembers the register. Then the commit of the write that replaced it fails: the read
+/// had emptied the registers in memory, and the reload brings them back from state with
+/// the document, so the note still shows at its old path.
+#[test]
+fn a_failed_commit_reloads_the_remembered_registers() {
+    let env = env(245);
+    let (a, b) = pair(&env, Backend::Memory);
+    let n = a.create("a.md", "a\n");
+    exchange(&a, &b);
+    rename(&a, n, "b.md");
+    let name = |d: &Device| {
+        let r = rec(d, n);
+        (r.name.value, r.name.base)
+    };
+    b.state.fail_writes(1);
+    assert!(delete_set_alone(&a, &b).is_err());
+    assert_eq!(
+        name(&b),
+        ("a.md".to_owned(), 0),
+        "the key holds its value again"
+    );
+    assert!(remembered(&b).is_empty());
+    delete_set_alone(&a, &b).unwrap();
+    assert_eq!(name(&b), ("a.md".to_owned(), 1), "remembered");
+    let key = BTreeSet::from([(Entry::File(n), Field::Name)]);
+    assert_eq!(remembered(&b), key);
+
+    b.state.fail_writes(1);
+    assert!(try_send(&a, &b, false).is_err());
+    assert_eq!(name(&b), ("a.md".to_owned(), 1), "remembered again");
+    assert_eq!(remembered(&b), key);
+    b.run(b.vault.rescan()).unwrap();
+    b.settle();
+    assert_eq!(b.view(), BTreeMap::from([(n, "a.md".to_owned())]));
+    assert_eq!(names(&b), vec!["a.md"]);
+    send(&a, &b, false);
+    assert_eq!(b.view(), BTreeMap::from([(n, "b.md".to_owned())]));
+    assert!(remembered(&b).is_empty());
+}
+
+/// The advisor's N2 on P1-02p: two vault items in one `apply_remote` call, the delete set
+/// alone and then the write that replaced the register. Each commit carries the registers
+/// it changed and the last one wins: nothing is remembered, in memory or in state.
+#[test]
+fn two_vault_items_in_one_call_leave_nothing_remembered() {
+    let env = env(246);
+    let (a, b) = pair(&env, Backend::Memory);
+    let n = a.create("a.md", "a\n");
+    exchange(&a, &b);
+    rename(&a, n, "b.md");
+    let vault = |items: Vec<SyncItem>| -> Vec<SyncItem> {
+        items
+            .into_iter()
+            .filter(|i| matches!(i, SyncItem::Vault(_)))
+            .collect()
+    };
+    let own = a.run(a.vault.replica_state()).unwrap();
+    let mut items = vault(a.run(a.vault.export_since(own)).unwrap());
+    let since = b.run(b.vault.replica_state()).unwrap();
+    items.extend(vault(a.run(a.vault.export_since(since)).unwrap()));
+    assert_eq!(items.len(), 2);
+    b.run(b.vault.apply_remote(items)).unwrap();
+    b.settle();
+    assert_eq!(b.view(), BTreeMap::from([(n, "b.md".to_owned())]));
+    assert_eq!(b.remembered(), (Remembered::new(), Remembered::new()));
+}
+
+/// The advisor's N3 on P1-02p: an update of a client that arrives before the one before
+/// it. yrs 0.28 integrates a struct sent out of order at once, with a skip for the hole,
+/// when the items it depends on are here: after a vault write X that the rename does not
+/// touch (A creates `p.md`), the rename arrives whole and nothing is remembered. It holds a
+/// struct as pending only when an item it depends on is missing: with X an earlier rename
+/// of the same note (`a.md` to `c.md`), the second rename's struct waits for X's item, and
+/// the delete set deletes `a.md` at once. The note keeps `a.md` on B, also after a restart
+/// (the update is stored as received, pending struct and all), and moves to `b.md` when X
+/// arrives, with nothing remembered.
+#[test]
+fn a_pending_rename_keeps_a_note_at_its_path() {
+    for related in [false, true] {
+        let env = env(247);
+        let (a, mut b) = pair(&env, Backend::Memory);
+        let n = a.create("a.md", "a\n");
+        exchange(&a, &b);
+        if related {
+            rename(&a, n, "c.md");
+        } else {
+            a.create("p.md", "p\n");
+        }
+        let after_x = a.run(a.vault.replica_state()).unwrap();
+        rename(&a, n, "b.md");
+        let mut items = a.run(a.vault.export_since(after_x)).unwrap();
+        items.retain(|i| matches!(i, SyncItem::Vault(_)));
+        b.run(b.vault.apply_remote(items)).unwrap();
+        b.settle();
+        if !related {
+            assert_eq!(b.view(), BTreeMap::from([(n, "b.md".to_owned())]));
+            assert!(remembered(&b).is_empty());
+            continue;
+        }
+        for restarted in [false, true] {
+            if restarted {
+                b.restart();
+            }
+            assert_eq!(b.view(), BTreeMap::from([(n, "a.md".to_owned())]));
+            assert_eq!(names(&b), vec!["a.md"]);
+            assert_eq!(
+                remembered(&b),
+                BTreeSet::from([(Entry::File(n), Field::Name)])
+            );
+        }
+        send(&a, &b, false);
+        assert_eq!(b.view(), BTreeMap::from([(n, "b.md".to_owned())]));
+        assert_eq!(names(&b), vec!["b.md"]);
+        assert!(remembered(&b).is_empty());
+    }
+}
+
+/// P1-02p: a crash sweep over B's apply of the delete set alone. After each crash point and
+/// a restart, B holds the old document with nothing remembered (and applies it again) or
+/// the new one with the register remembered, never the new one without it: the note keeps
+/// its path either way.
+#[test]
+fn remembered_registers_survive_a_crash() {
+    super::extra::crash_sweep_by(
+        || {
+            let env = env(248);
+            let (a, b) = pair(&env, Backend::Memory);
+            let n = a.create("a.md", "a\n");
+            exchange(&a, &b);
+            rename(&a, n, "b.md");
+            (a, b)
+        },
+        |s| &mut s.1,
+        |s| {
+            let _ = delete_set_alone(&s.0, &s.1);
+        },
+        |_| {},
+        &[],
+        |d| (super::extra::outcome(d), remembered(d)),
+    );
 }

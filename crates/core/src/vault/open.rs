@@ -25,10 +25,14 @@ pub(crate) async fn open(config: VaultConfig) -> Result<Vault> {
     let loaded: Loaded = config.state.read(persist::load).await?;
     let caps = config.files.caps();
     let env = Arc::clone(&config.env);
-    let vault = model::load_vault(&*env, loaded.vault.as_ref()).map_err(|_| Error::Corrupt {
-        code: ErrorCode::PathMap,
-        target: Target::None,
-        source: None,
+    let mut track = model::Tracking::default();
+    let remembered = model::decode_remembered(&mut track, &loaded.remembered);
+    let vault = model::load_vault(&*env, loaded.vault.as_ref(), &remembered).map_err(|_| {
+        Error::Corrupt {
+            code: ErrorCode::PathMap,
+            target: Target::None,
+            source: None,
+        }
     })?;
     let read_only = vault
         .snapshot
@@ -50,9 +54,11 @@ pub(crate) async fn open(config: VaultConfig) -> Result<Vault> {
         listeners: HashMap::new(),
         reported: BTreeSet::new(),
         aliases: loaded.aliases.into_iter().collect(),
-        track: model::Tracking::default(),
+        track,
     };
     m.index_records();
+    #[cfg(test)]
+    m.check_left_out();
     let index = Index::memory(Arc::new(ObsidianResolver))?;
     let (ready_tx, ready) = async_channel::bounded(1);
     let inner = Arc::new(VaultInner {

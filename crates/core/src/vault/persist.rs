@@ -142,6 +142,10 @@ pub(crate) struct Commit {
     /// In a provisional vault, the text a note held at its genesis, when this change is
     /// the one that leaves it.
     pub(crate) first_text: Option<Vec<u8>>,
+    /// The vault document's remembered registers, encoded, when this change changed them
+    /// (P1-02p): no bytes when none is left. Of several commits in one transaction the
+    /// last that carries them wins.
+    pub(crate) remembered: Option<Vec<u8>>,
     /// The document session whose editor made the change, so it is not echoed back.
     pub(crate) session: Option<crate::api::SessionId>,
 }
@@ -266,7 +270,11 @@ pub(crate) struct Done {
     pub(crate) written: Vec<(FileId, DiskRecord)>,
 }
 
-/// Appends a document change to its tail, with its first text when it has one.
+/// The `dm_meta` key of the vault document's remembered registers (P1-02p).
+const REMEMBERED: &str = "remembered";
+
+/// Appends a document change to its tail, with its first text when it has one and the
+/// vault document's remembered registers when it changed them.
 pub(crate) fn append_update(tx: &Transaction<'_>, commit: &Commit) -> Result<i64> {
     let key = commit.doc.key();
     // The vault document's row is made by its first commit (a note's by `EnsureDoc`).
@@ -279,6 +287,18 @@ pub(crate) fn append_update(tx: &Transaction<'_>, commit: &Commit) -> Result<i64
             "UPDATE dm_doc SET first_text = ?2 WHERE doc = ?1",
             params![key, first],
         )?;
+    }
+    match &commit.remembered {
+        None => {}
+        Some(bytes) if bytes.is_empty() => {
+            tx.execute("DELETE FROM dm_meta WHERE key = ?1", [REMEMBERED])?;
+        }
+        Some(bytes) => {
+            tx.execute(
+                "INSERT OR REPLACE INTO dm_meta (key, value) VALUES (?1, ?2)",
+                params![REMEMBERED, bytes],
+            )?;
+        }
     }
     tx.execute(
         "INSERT INTO dm_tail (doc, data) VALUES (?1, ?2)",
@@ -508,6 +528,10 @@ fn run_join_row(tx: &Transaction<'_>, row: Row) -> Result<()> {
         } => {
             let key = doc.key();
             tx.execute("DELETE FROM dm_tail WHERE doc = ?1", [&key])?;
+            // The registers remembered were read from the document replaced (P1-02p).
+            if doc == DocKey::Vault {
+                tx.execute("DELETE FROM dm_meta WHERE key = ?1", [REMEMBERED])?;
+            }
             tx.execute(
                 "INSERT OR REPLACE INTO dm_doc (doc, lineage, base) VALUES (?1, ?2, ?3)",
                 params![key, lineage.map(|l| l.to_string()), base],
@@ -671,6 +695,25 @@ pub(crate) struct Loaded {
     pub(crate) ops: Vec<(i64, FileOp)>,
     /// Local aliases (the join): old id to the shared entry it became.
     pub(crate) aliases: Vec<(FileId, FileId)>,
+    /// The vault document's remembered registers, encoded; no bytes when there are none.
+    pub(crate) remembered: Vec<u8>,
+}
+
+/// The vault document's remembered registers, encoded; no bytes when there are none. A
+/// value that is not bytes reads as bytes that do not decode.
+pub(crate) fn load_remembered(conn: &Connection) -> Result<Vec<u8>> {
+    let value: Option<rusqlite::types::Value> = conn
+        .query_row(
+            "SELECT value FROM dm_meta WHERE key = ?1",
+            [REMEMBERED],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(match value {
+        None => Vec::new(),
+        Some(rusqlite::types::Value::Blob(bytes)) => bytes,
+        Some(_) => vec![0xFF],
+    })
 }
 
 fn path_of(s: Option<String>) -> Option<VaultPath> {
@@ -816,6 +859,7 @@ pub(crate) fn load(conn: &Connection) -> Result<Loaded> {
     Ok(Loaded {
         attached,
         vault: load_doc(conn, DocKey::Vault)?,
+        remembered: load_remembered(conn)?,
         stored,
         dirty,
         files,

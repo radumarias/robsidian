@@ -1870,7 +1870,8 @@ merged.
 > reach an absent `name` or `parent`, and Known limit 24 is gone from the note.
 
 The design is [Changes made by P1-02p](document-model.md#changes-made-by-p1-02p). This
-section was written for the advisor's review before the code.
+section was written for the advisor's review before the code, and revised after it
+([Advisor review (P1-02p)](document-model.md#advisor-review-p1-02p)).
 
 ### The rule
 
@@ -1892,11 +1893,11 @@ value, so it is dropped in that write's commit.
 
 | Where | Change |
 |---|---|
-| `model/vaultdoc.rs` | `Entry { File(FileId), Folder(FolderId) }`, `Field { Name, Parent }`, and `Remembered = BTreeMap<(Entry, Field), Any>`, each register as the document stores it. `remembered_bytes` and `remembered_of`: one `Any::Map` keyed `file:<id>:name` and the like, with `Any::encode`; bytes that do not decode read as an empty map. `VaultDoc::snapshot_remembering(txn, last) -> (Snapshot, Remembered)`: an absent `name` or `parent` is `last(entry, field)`, decoded by `decode_reg` with `base` raised to 1, and a probe "absent name or parent read as remembered"; with none, the entry is left out and is not put in `bad`. `snapshot(txn)` is it with no `last`, for the join's documents and the tests. `Snapshot::register_any(entry, field)` gives a register as stored (`name_any`, `parent_any`), the source of `last` from the previous snapshot. `deletes_of(map, txn)` reads the deletes and the `blob` alone, for `delete_file`, `restore_file` and `settle`; `FileRec::covered_by` and `settled_by` call functions of those two |
-| `vault/model.rs` | `VaultDocState.remembered`. `Model::read_vault()` reads the snapshot after `change_vault` and `receive_vault`, with `last` taking the remembered map first and then the previous snapshot, and returns whether the map changed; the commit then carries it. `load_vault(env, stored, remembered)` reads the stored map only; `reload` loads the document and the map from state |
-| `vault/persist.rs` | `Commit.remembered: Option<Vec<u8>>`, set only on a commit of the vault document. `append_update` writes the `dm_meta` row `remembered`, or deletes it when the map is empty. `ReplaceDoc` of the vault document deletes it. `load_all` returns it, and `load_remembered(conn)` serves `reload` |
-| `vault/open.rs`, `vault/join.rs` | The stored map goes to `load_vault`; after a join, an empty one |
-| `vault/testkit.rs` | `Device::remembered()`, the map, for tests |
+| `model/vaultdoc.rs` | `Entry { File(FileId), Folder(FolderId) }`, `Field { Name, Parent }`, and `Remembered = BTreeMap<(Entry, Field), Any>`, each register as the document stores it. `remembered_bytes` and `remembered_of`: one `Any::Map` keyed `file:<id>:name` and the like, with `Any::encode`; each entry is decoded on its own, one that does not decode is skipped, and `remembered_of` says whether one was. `VaultDoc::snapshot_remembering(txn, last) -> (Snapshot, Remembered)`: `registers` reads an absent `name` or `parent` as `last(entry, field)`, with a probe "absent name or parent read as remembered", and `Regs::decode` raises its `base` to 1; with none, the entry goes to `Snapshot.left_out`, not `bad`. `snapshot(txn)` is it with no `last`, for the join's documents and the tests. `Snapshot::register_any(entry, field)` gives a register as stored (`name_any`, `parent_any`), the source of `last` from the previous snapshot. `deletes_of(map, txn)` reads the deletes and the `blob` alone, for `delete_file`, `restore_file` and `settle`, through `covered` and `settled`, which replace `FileRec::covered_by` and `settled_by`. `untouched_since` reads the entry as stored (`stored_file`) |
+| `vault/model.rs` | `VaultDocState.remembered`. `Model::read_vault()` reads the snapshot after `change_vault` and `receive_vault`, with `last` taking the remembered registers first and then the previous snapshot, and returns their bytes when they changed; the commit carries them. `load_vault(env, stored, remembered)` reads the stored ones only. `reload` reads the document and the row in one `state.read`. `remembered_of` warns once with `corrupt` (`Tracking.remembered_warned`) when the row holds an entry that does not decode. Tests only: `check_left_out`, after each read, at open and after a reload (the advisor's B1) |
+| `vault/persist.rs` | `Commit.remembered: Option<Vec<u8>>`, set only on a commit of the vault document that changed them. `append_update` writes the `dm_meta` row `remembered`, or deletes it when there are none. `ReplaceDoc` of the vault document deletes it. `load` returns it, and `load_remembered(conn)` serves `reload` |
+| `vault/open.rs`, `vault/join.rs` | The stored registers go to `load_vault`; after a join, none |
+| `vault/testkit.rs` | `Device::remembered()`, in memory and in state. `Device::restart` checks, when the device had not crashed and memory was not ahead of state, that memory remembers what the stored document and row read back (the advisor's N5). The check polls its read once, so that no task runs, and loads the document with an env of its own, so that the run's random draws stay as they were |
 
 No change to the view, the repairs, the API, events, warnings, the index or the op log.
 
@@ -1905,37 +1906,59 @@ No change to the view, the repairs, the API, events, warnings, the index or the 
 | Window | What happens |
 |---|---|
 | A received update that makes a key absent, before or after its commit | The update and the map are one transaction: both stored or neither |
-| A failed commit | `reload` loads the vault document and the map from state, which agree |
+| A failed commit | `reload` loads the vault document and the map from state, in one read, which agree (tested both ways, the advisor's B2) |
 | A local write to a remembered key | The write and the map without that key are one commit |
 | A join | `ReplaceDoc` and the map's removal are one transaction |
 
 ### Random runs
 
 `REACHED` gets the probe "core: absent name or parent read as remembered": a strict run of
-20,000 must reach it. After the final sync, no device remembers a register: every write
-has arrived everywhere, so a remembered register left then is a fault. The generator is
-unchanged. On `main`, 400 strict runs met an absent file `name` or `parent` in 12 reads
-of the snapshot and a folder's in 2 (counted with a probe added for the purpose and taken
-out again), so 20,000 runs should reach it some hundreds of times.
+20,000 must reach it. After the final sync, no device remembers a register, in memory or
+in its `dm_meta` row: every write has arrived everywhere, so a remembered register left
+then is a fault. A run also fails when `check_left_out` meets an entry left out with
+nothing remembered whose file or folder the device holds (the advisor's B1); the probe
+"absent name or parent, nothing remembered" counts those entries, as a statistic. The
+generator is unchanged. On `main`, 400 strict runs met an absent file `name` or `parent`
+in 12 reads of the snapshot and a folder's in 2 (counted with a probe added for the
+purpose and taken out again).
+
+Counted with the code (the advisor's N4): 2,000 strict runs, before the long run, read a
+`name` or `parent` as remembered 109 times. The strict runs 0 to 19,999 pass in release,
+with 1,299 such reads, and 153 reads of an entry left out with nothing remembered, none of
+which had a file or folder here. The non-strict runs 0 to 9,999 pass too, with 656 reads
+as remembered: `REACHED` holds in either mode.
+
+A first version of the N5 check loaded the stored document with the run's env, which
+draws a client id, so every later id and pick of a run with a restart changed. Strict run
+19474 then took another course and failed: "lost: attachment bytes written on d1 (to
+None) are in no file there". Its shrunk case fails on `main` too, and is a gap of the
+oracle, not of this row: d1 creates `o/q.png` outside, a delivery to d1 crashes, and right
+after the restart d1 deletes `o/q.png` for good. No poll runs between the restart and the
+delete, so the oracle never learns the entry those bytes went to, and the delete for good
+does not excuse them. The check now uses an env of its own, and the run takes its old
+course.
 
 ### Tests
 
 | Test | Checks |
 |---|---|
-| `vault/tests/random.rs` `absent_name_keeps_a_note_at_its_path` | Done when. The shrunk run of strict run 19564 with op 2 a rename of `a.md` (its third random word ends in `a1`, so that the name is `b.md`), strict: it passes, d0's create of `a.md` is refused, and the probe is reached. Run again with d0 restarted after the update arrives and before the create: it passes too. Both fail on `main` with "doubled: J1v in a.md and b.md on d0" (checked); the restart run is also checked to fail with the map kept in memory only |
-| `vault/tests/path_map.rs` `absent_folder_name_keeps_its_files` | Done when. A has `x/n.md` and `x/p.png`, sent to B. A renames `x` to `y`, and B gets A's export made against A's own state, which is A's delete set alone. On B, `x/n.md` and `x/p.png` keep their paths in the view and their files; a create of `x/n.md` is refused, and a `write_file` of `x/n.md` goes to the note. The same after B restarts. Then B gets the rename: the folder moves to `y` with both files, and B remembers nothing. It fails without the fix |
+| `vault/tests/random.rs` `absent_name_keeps_a_note_at_its_path` | Done when. The shrunk run of strict run 19564 with op 2 a rename of `a.md` (its third random word ends in `a1`, so that the name is `b.md`), strict: it passes, d0's create of `a.md` is refused, and the probe is reached. Run again with d0 restarted after the update arrives and before the create: it passes too. Both fail on `main` with "doubled: J1v in a.md and b.md on d0" (checked). With the row not stored, the restart run fails the same way, once the restart check of the advisor's N5 is off (that check fails it first). With remembering off, the B1 check fires in it too (checked) |
+| `vault/tests/path_map.rs` `absent_folder_name_keeps_its_files` | Done when. A has `x/n.md` and `x/p.png`, sent to B (which shows the attachment with no file: nothing fetches its bytes in these tests). A renames `x` to `y`, and B gets A's export made against A's own state, which is A's delete set alone. On B, `x/n.md` and `x/p.png` keep their paths in the view, and the note its file; a create of `x/n.md` is refused, and a `write_file` of `x/n.md` goes to the note. The same after B restarts. Then B gets the rename: the folder moves to `y` with both entries, and B remembers nothing. It fails with remembering off (checked) |
 | `vault/tests/path_map.rs` `absent_name_or_parent_keeps_an_entry_at_its_path` | The other registers, each with the delete set alone and a restart: a note renamed (its `name`), a note moved into a folder (its `parent`), a folder moved into another (its `parent`) |
-| `vault/tests/path_map.rs` `a_remembered_note_is_not_merged_with_its_twin` | A creates `a.md` from a text, sends it to B and renames it `b.md`; B gets the delete set alone; C, which never saw A's note, creates `a.md` from the same text and sends it to B. On B the two clash and one is renamed, with no mark. After everything is exchanged: no mark, each text once, the devices agree |
+| `vault/tests/path_map.rs` `a_remembered_note_is_not_merged_with_its_twin` | A creates `a.md` from a text, sends it to B and renames it `b.md`; B gets the delete set alone; C, which never saw A's note, creates `a.md` from the same text and sends it to B. On B the two clash and one is renamed, with no mark. After everything is exchanged: no mark, each text once, the devices agree. With `base` left at 0, B decides a merge and the mark's debug assertion fails (checked) |
 | `vault/tests/path_map.rs` `remembered_registers_survive_a_crash` | A crash sweep over B's `apply_remote` of the delete set alone: after each crash point and a restart, B holds the old document with nothing remembered, or the new one with the register, never the new one without it, and the note keeps its path |
-| `model/vaultdoc.rs` `absent_name_and_parent_read_as_remembered` | The pure rule, beside `absent_state_reads_as_live`: a file and a folder each renamed and moved, the delete set alone applied to a second document. `snapshot` leaves them out and puts nothing in `bad`. `snapshot_remembering` with the old registers gives each back with its value, `rev`, `by` and `rw`, `base` raised to 1, and returns the map; with none, the entry is left out. Once the writes arrive: their registers, and an empty map |
-| `model/vaultdoc.rs` `deletes_of_an_entry_with_an_absent_name` | On an entry whose `name` is absent: `delete_file` takes away the deletes it covers, `restore_file` every delete, `settle` the settled ones |
-| `model/vaultdoc.rs` `remembered_round_trips` | The map's bytes read back; bytes that do not decode read as an empty map |
+| `vault/tests/path_map.rs` `a_failed_commit_reloads_the_remembered_registers` | The advisor's B2, with no restart. The commit of the delete set fails: the key is present again and nothing is remembered; applying it again remembers it. The commit of the write fails: the registers come back from state with the document, and after a rescan the note is still at `a.md`. It fails with a `reload` that loads the document alone (checked) |
+| `vault/tests/path_map.rs` `two_vault_items_in_one_call_leave_nothing_remembered` | The advisor's N2: the delete set alone and the write in one `apply_remote` call; nothing remembered, in memory or in state |
+| `vault/tests/path_map.rs` `a_pending_rename_keeps_a_note_at_its_path` | The advisor's N3. After an unrelated vault write X, the rename made against A's state after X arrives whole: `yrs` 0.28 integrates a struct out of order when the items it depends on are here. With X an earlier rename of the same note, the second rename's struct waits for X's item while its delete set applies: the note keeps its path, also after a restart, until X arrives, and then nothing is remembered |
+| `model/vaultdoc.rs` `absent_name_and_parent_read_as_remembered` | The pure rule, beside `absent_state_reads_as_live`: a file and a folder each renamed and moved, the delete set alone applied to a second document. `snapshot` leaves them out, in `left_out`, and puts nothing in `bad`. `snapshot_remembering` with the old registers gives each back with its value, `rev`, `by` and `rw`, `base` raised to 1 (a `base` above 0 stays), and returns the map, which reads the same alone; with only the parents, both are left out and the parents kept. Once the writes arrive: their registers, and an empty map |
+| `model/vaultdoc.rs` `deletes_of_an_entry_with_an_absent_name` | On an entry whose `name` is absent: `settle` takes away the settled deletes, `delete_file` those it covers, `restore_file` every one |
+| `model/vaultdoc.rs` `remembered_round_trips` | The map's bytes read back; no bytes are an empty map; bytes that do not decode read as an empty map, flagged; an entry whose key or register does not decode is skipped and the others kept, flagged |
 
 ### Changes to other files
 
 | File | Change |
 |---|---|
-| `docs/design/document-model.md` | The remembered register in [Words used here](document-model.md#words-used-here); [Absent registers](document-model.md#absent-registers); the places table of [What is stored where](document-model.md#what-is-stored-where); Known limit 24 removed with the convention; P1-02c's requirement row; [Changes made by P1-02p](document-model.md#changes-made-by-p1-02p) |
+| `docs/design/document-model.md` | The remembered register in [Words used here](document-model.md#words-used-here); [Absent registers](document-model.md#absent-registers); the places table of [What is stored where](document-model.md#what-is-stored-where); Known limit 24 removed with the convention; P1-02c's and P4-08's requirement rows; [Changes made by P1-02p](document-model.md#changes-made-by-p1-02p); [Advisor review (P1-02p)](document-model.md#advisor-review-p1-02p) |
 
 The row is not changed: it is built from the last snapshot, one of its two sources.
 
@@ -1950,6 +1973,9 @@ cargo build -p robsidian-core -p robsidian-core-wasm --target wasm32-unknown-unk
 ```
 
 ### Questions for the advisor
+
+The advisor agreed with all six; the answers are in the note's
+[Advisor review (P1-02p)](document-model.md#advisor-review-p1-02p).
 
 1. The last snapshot, kept in private state, rather than the path of the entry's file:
    agreed? The path survives a restart with no new record, but gives no `rev` or `base`
