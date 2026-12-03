@@ -5,16 +5,15 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use yrs::updates::decoder::Decode;
 use yrs::updates::encoder::Encode;
-use yrs::{ReadTxn, StateVector, Transact};
+use yrs::{ReadTxn, Transact};
 
 use super::client::{self, EMPTY_UPDATE, corrupt, text_of};
 use super::date::conflict_suffix;
 use super::genesis::{at_genesis, genesis_id, genesis_update};
 use super::text::{Applied, apply_hunks, merge_text};
 use super::vaultdoc::{
-    Blob, FileRec, FileState, FolderRec, FolderState, Parent, Reg, Snapshot, VaultDoc,
+    Blob, DelKey, Delete, FileRec, FolderRec, FolderState, Parent, Reg, Snapshot, VaultDoc,
 };
 use super::view::{self, CaseMode, LocalFacts, View, conflict_name, free_name, name_key};
 use super::{FolderId, Hash, TEXT_ROOT};
@@ -199,13 +198,13 @@ fn effective(
     client::merge(core::iter::once(own.as_slice()).chain(members.map(Vec::as_slice))).map(Some)
 }
 
-/// The trashed or deleted shared notes whose documents hold items past their `gone`, as
-/// the joiner's after-change step will find them: they show in the view.
+/// The deletes of shared notes whose documents hold items past that delete's `gone`, as
+/// the joiner's after-change step will find them (P1-02l: each delete on its own).
 fn past_gone(
     s: &Snapshot,
     written: &BTreeMap<FileId, FileId>,
     shared: &Shared,
-) -> Result<BTreeSet<FileId>> {
+) -> Result<BTreeSet<(FileId, DelKey)>> {
     let mut rewrites: BTreeMap<FileId, Vec<(u64, u64, u64)>> = BTreeMap::new();
     for (id, ranges) in s.rewrites() {
         let keeper = written.get(&id).copied().unwrap_or(id);
@@ -213,22 +212,21 @@ fn past_gone(
     }
     let mut out = BTreeSet::new();
     for (id, rec) in &s.files {
-        let (FileState::Trashed(gone) | FileState::Deleted(gone)) = &rec.state else {
-            continue;
-        };
-        if rec.kind != FileKind::Note || written.contains_key(id) {
+        if !rec.has_deletes() || rec.kind != FileKind::Note || written.contains_key(id) {
             continue;
         }
-        let (Ok(gone), Some(state)) = (
-            StateVector::decode_v1(gone),
-            effective(shared, written, *id)?,
-        ) else {
+        let Some(state) = effective(shared, written, *id)? else {
             continue;
         };
         let sv = client::state_vector_of(&state)?;
         let except = rewrites.get(id).map_or(&[][..], Vec::as_slice);
-        if !client::covers_except(&gone, &sv, except) {
-            out.insert(*id);
+        for (key, d) in &rec.deletes {
+            let Some(gone) = client::sv_of(&d.gone) else {
+                continue;
+            };
+            if !client::covers_except(&gone, &sv, except) {
+                out.insert((*id, *key));
+            }
         }
     }
     Ok(out)
@@ -691,9 +689,9 @@ impl Planner<'_> {
             {
                 continue;
             }
-            if !matches!(rec.state, FileState::Trashed(_) | FileState::Deleted(_)) {
-                // Live and not visible (its folder is gone): its file, if any, is found
-                // again by the scan.
+            if !rec.has_deletes() || self.local.view.revived.contains(&l) {
+                // Live, or brought back by its view, and not visible (its folder is gone):
+                // its file, if any, is found again by the scan.
                 self.plan.local.insert(l, LocalPlan::Dropped(None));
                 continue;
             }
@@ -721,7 +719,7 @@ impl Planner<'_> {
                 let doc = client::load(self.env, "shared", [state.as_slice()])?;
                 if at_genesis(&doc) {
                     let gone = doc.transact().state_vector().encode_v1();
-                    vd.set_file_state(txn, s, &FileState::Trashed(gone));
+                    vd.delete_file(txn, s, &Delete::new(false, gone));
                     self.plan.trashed.push(s);
                 }
             }
@@ -782,7 +780,7 @@ impl Planner<'_> {
                     kind: req.kind,
                     name: Reg::user(name, self.rev, 0),
                     parent: Reg::user(parent, self.rev, 0),
-                    state: FileState::Live,
+                    deletes: BTreeMap::new(),
                     genesis: req.text.as_deref().and_then(genesis_id),
                     blob: req.bytes.map(|r| Blob {
                         hash: r.hash,
@@ -903,7 +901,7 @@ pub(crate) fn plan_join(
             kind: lrec.kind,
             name: Reg::user(path.file_name().to_owned(), rev, name_base),
             parent: Reg::user(p.planned_parent(&path), rev, parent_base),
-            state: FileState::Live,
+            deletes: BTreeMap::new(),
             genesis: lrec.genesis,
             blob: lrec.blob.clone(),
             marks: BTreeMap::new(),
@@ -965,7 +963,8 @@ mod tests {
     use crate::model::Hash;
     use crate::model::client::{fresh_client, full_state, new_doc};
     use crate::model::text::{apply, diff};
-    use crate::model::vaultdoc::Mark;
+    use crate::model::vaultdoc::{FileState, Mark};
+    use yrs::StateVector;
 
     fn fid(n: u8) -> FileId {
         FileId::parse(&format!("00000000-0000-4000-8000-0000000000{n:02x}")).unwrap()
@@ -976,7 +975,7 @@ mod tests {
             kind: FileKind::Note,
             name: Reg::user(name.into(), rev, base),
             parent: Reg::user(Parent::Root, rev, 0),
-            state: FileState::Live,
+            deletes: BTreeMap::new(),
             genesis: genesis_id(first),
             blob: None,
             marks: BTreeMap::new(),
@@ -1201,7 +1200,7 @@ mod tests {
         let env = ManualEnv::new(4);
         let (l, s) = (fid(1), fid(2));
         let mut gone = note("Old.md", 1, 0, "old\n");
-        gone.state = FileState::Trashed(StateVector::default().encode_v1());
+        gone.set_state(FileState::Trashed(StateVector::default().encode_v1()));
         let loc = local(&env, &[(l, gone)], &[(l, "old\n", "old\n")]);
         for edited in [false, true] {
             let text = if edited { "old\nA\n" } else { "old\n" };
@@ -1212,7 +1211,7 @@ mod tests {
             );
             let plan = plan_join(&loc, &sh, CaseMode::Exact, &env).unwrap();
             assert_eq!(plan.local[&l], LocalPlan::Dropped(Some(s)));
-            let state = planned(&sh, &plan, &env).files[&s].state.clone();
+            let state = planned(&sh, &plan, &env).files[&s].state();
             if edited {
                 assert_eq!(plan.trashed, vec![]);
                 assert_eq!(state, FileState::Live);

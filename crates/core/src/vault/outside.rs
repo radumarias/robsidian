@@ -15,7 +15,7 @@ use crate::model::client::{self, corrupt, fresh_client, full_state, new_doc, tex
 use crate::model::date::conflict_suffix;
 use crate::model::envelope::{self, Decoded};
 use crate::model::text::{self, apply_hunks, merge_text};
-use crate::model::vaultdoc::{Blob, FileRec, FileState};
+use crate::model::vaultdoc::{Blob, Delete, FileRec};
 use crate::model::view::{conflict_name, free_name, name_key};
 use crate::model::{Hash, TEXT_ROOT};
 use crate::storage::{FileStat, StorageErrorKind};
@@ -394,9 +394,9 @@ async fn bytes_changed(
     {
         // E22 (b): the old entry is trashed, a new note takes the path and the file. Its
         // `gone` is the version its `blob` register names, as for any delete of bytes.
-        let gone = rec.blob.as_ref().map_or(record.hash, |b| b.hash).0.to_vec();
+        let del = Delete::of_bytes(false, rec.blob.as_ref(), record.hash);
         let (new_id, mut rows) = super::ops::new_note_at(m, &rec, &text, source, |vd, txn| {
-            vd.set_file_state(txn, id, &FileState::Trashed(gone));
+            vd.delete_file(txn, id, &del);
         });
         rows.push(Row::DeleteFile(id));
         rows.push(Row::PutFile(
@@ -412,13 +412,11 @@ async fn bytes_changed(
     let blob = Blob::after(rec.blob.as_ref(), hash, size);
     let commit = m.change_vault(source, |vd, txn| {
         vd.set_blob(txn, id, &blob);
-        // A change of bytes on an entry that is trashed or deleted is past its delete,
-        // whatever bytes it writes: it brings the entry back (the note's Attachments,
-        // rule 6).
-        if rec.state != FileState::Live {
+        // A change of bytes takes away the deletes its new version settles (P1-02l, change
+        // 5). A delete that waits for the change it saw (E34d) stays.
+        if vd.settle(txn, id, &blob) {
             #[cfg(test)]
-            super::testkit::probe("change of a brought-back entry writes live");
-            vd.set_file_state(txn, id, &FileState::Live);
+            super::testkit::probe("change of bytes settles a delete");
         }
     });
     let mut rows: Vec<Row> = commit.into_iter().map(Row::Commit).collect();
@@ -536,21 +534,19 @@ async fn recorded_text(cx: &Arc<VaultInner>, m: &Model, id: FileId) -> Result<Op
     })
 }
 
-/// Whether a trashed or deleted note's stored document has edits past `gone`. The clock
+/// Whether a note's stored document has edits past `gone`, one delete's. The clock
 /// ranges `rewrites` lists for the note (a link rewrite's, from `rw`) do not count (E7a).
 pub(crate) async fn past_gone(
     m: &mut Model,
     id: FileId,
     rec: &FileRec,
+    gone: &[u8],
     rewrites: &[(u64, u64, u64)],
 ) -> Result<bool> {
-    let (FileState::Trashed(gone) | FileState::Deleted(gone)) = &rec.state else {
-        return Ok(false);
-    };
     if rec.kind != FileKind::Note || !m.stored.contains(&id) {
         return Ok(false);
     }
-    let Ok(gone) = StateVector::decode_v1(gone) else {
+    let Some(gone) = client::sv_of(gone) else {
         return Ok(false);
     };
     let sv = m.note_sv(id).await?;

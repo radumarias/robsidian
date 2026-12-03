@@ -14,7 +14,7 @@ use super::persist::{DocKey, Row, Source};
 use crate::api::{ErrorCode, FileId, FileKind, Origin};
 use crate::error::{Error, Result, Target};
 use crate::model::client::full_state;
-use crate::model::vaultdoc::{By, FileRec, FileState, Repair};
+use crate::model::vaultdoc::{By, FileRec, Repair};
 use crate::model::view::{self, LocalFacts, View};
 
 /// Passes of view, twin merges and file moves before the step gives up for now; each
@@ -25,7 +25,7 @@ const PASSES: usize = 4;
 /// that take it to its fixed point. A trashed or deleted note whose stored document cannot
 /// be read counts as not edited past its delete, with a `corrupt` warning once: one bad
 /// document does not keep the vault from opening. A twin group's member is not looked at
-/// (its `state` is not read); its keeper's edits past `gone` leave out the link-rewrite
+/// (its deletes are not read); its keeper's edits past `gone` leave out the link-rewrite
 /// ranges listed for every member of its group, since a rewrite made in a member reaches
 /// the keeper with the same item ids (E7a).
 pub(crate) async fn compute_view(m: &mut Model) -> Result<Vec<Repair>> {
@@ -35,10 +35,7 @@ pub(crate) async fn compute_view(m: &mut Model) -> Result<Vec<Repair>> {
         .snapshot
         .files
         .iter()
-        .filter(|(id, r)| {
-            matches!(r.state, FileState::Trashed(_) | FileState::Deleted(_))
-                && !written.contains_key(id)
-        })
+        .filter(|(id, r)| r.has_deletes() && r.blob.is_none() && !written.contains_key(id))
         .map(|(id, r)| (*id, r.clone()))
         .collect();
     let mut rewrites: BTreeMap<FileId, Vec<(u64, u64, u64)>> = BTreeMap::new();
@@ -49,12 +46,18 @@ pub(crate) async fn compute_view(m: &mut Model) -> Result<Vec<Repair>> {
     let mut past_gone = BTreeSet::new();
     for (id, rec) in gone {
         let except = rewrites.get(&id).map_or(&[][..], Vec::as_slice);
-        match super::outside::past_gone(m, id, &rec, except).await {
-            Ok(true) => {
-                past_gone.insert(id);
+        // Each delete is read on its own (P1-02l).
+        for (key, d) in &rec.deletes {
+            match super::outside::past_gone(m, id, &rec, &d.gone, except).await {
+                Ok(true) => {
+                    past_gone.insert((id, *key));
+                }
+                Ok(false) => {}
+                Err(error) => {
+                    unreadable(m, id, error);
+                    break;
+                }
             }
-            Ok(false) => {}
-            Err(error) => unreadable(m, id, error),
         }
     }
     let facts = LocalFacts {
@@ -62,6 +65,14 @@ pub(crate) async fn compute_view(m: &mut Model) -> Result<Vec<Repair>> {
         past_gone,
     };
     let (view, repairs) = view::compute(&m.vault.snapshot, &facts);
+    #[cfg(test)]
+    for r in &repairs {
+        if let Repair::Undelete(id, _) = r
+            && view.dead.contains_key(id)
+        {
+            super::testkit::probe("settled delete taken away while another hides the entry");
+        }
+    }
     m.vault.view = view;
     Ok(repairs)
 }
@@ -206,7 +217,10 @@ fn report(cx: &VaultInner, m: &mut Model, old: &View, repairs: &[Repair]) {
             .is_some_and(|r| r.blob.is_some())
         {
             super::testkit::probe("attachment resurrected");
-            if !repairs.contains(&Repair::Resurrect(*id)) {
+            if !repairs
+                .iter()
+                .any(|r| matches!(r, Repair::Undelete(u, _) if u == id))
+            {
                 super::testkit::probe("attachment shown, not written back");
             }
         }
@@ -269,10 +283,7 @@ async fn twin_merges(cx: &Arc<VaultInner>, m: &mut Model, repairs: &[Repair]) ->
     m.vault.view.written_into.clone_from(&written);
     for (member, keeper) in &written {
         if merge_twin(m, *member, *keeper, None).await? == Some(true) {
-            let gone =
-                m.vault.snapshot.files.get(keeper).is_some_and(|r| {
-                    matches!(r.state, FileState::Trashed(_) | FileState::Deleted(_))
-                });
+            let gone = m.vault.view.dead.contains_key(keeper);
             out.revive |= gone && !m.vault.view.files.contains_key(keeper);
         }
     }

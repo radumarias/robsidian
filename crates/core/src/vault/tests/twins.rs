@@ -65,7 +65,7 @@ fn a_members_link_rewrite_does_not_bring_its_trashed_keeper_back() {
             vec!["G.md".to_owned()]
         );
         assert!(matches!(
-            d.snapshot().0.files[&xb].state,
+            d.snapshot().0.files[&xb].state(),
             FileState::Trashed(_)
         ));
         assert_eq!(d.doc_text(xb), "See [[G]]\n");
@@ -89,7 +89,7 @@ fn a_members_edits_bring_a_trashed_keeper_back_on_a_device_at_rest() {
     a.settle();
     assert_eq!(a.text(k), "#\nZ9z\n");
     assert_eq!(a.file("t.md").as_deref(), Some("#\nZ9z\n"));
-    assert!(matches!(a.snapshot().0.files[&k].state, FileState::Live));
+    assert!(matches!(a.snapshot().0.files[&k].state(), FileState::Live));
     exchange(&a, &b);
     assert_converged(&a, &b);
 }
@@ -182,7 +182,7 @@ fn a_members_delete_is_dropped_and_its_restore_acts_on_the_keeper() {
         assert_eq!(view.get(&k).map(String::as_str), Some("t.md"));
         assert!(!view.contains_key(&l));
         assert!(matches!(
-            d.snapshot().0.files[&l].state,
+            d.snapshot().0.files[&l].state(),
             FileState::Deleted(_)
         ));
         let err = d.run(d.vault.restore(l)).unwrap_err();
@@ -212,14 +212,14 @@ fn a_keepers_delete_stands_and_a_members_restore_brings_it_back() {
     assert_eq!(a.view().get(&k).map(String::as_str), Some("t.md"));
 }
 
-/// A vault this core writes is format 2.
+/// A vault this core writes is format 3 (P1-02l: every delete under a key of its own).
 #[test]
-fn a_new_vault_is_format_two() {
+fn a_new_vault_is_format_three() {
     let env = env(0x02E9);
     let d = Device::new(&env, Backend::Memory);
     d.create("a.md", "a\n");
     assert_eq!(d.snapshot().0.format, Some(FORMAT));
-    assert_eq!(FORMAT, 2);
+    assert_eq!(FORMAT, 3);
 }
 
 /// A small deterministic random source.
@@ -298,7 +298,7 @@ fn random_step(devs: &[Device], rng: &mut Rng, step: usize) -> Option<String> {
                 .0
                 .files
                 .iter()
-                .filter(|(_, f)| !matches!(f.state, FileState::Live))
+                .filter(|(_, f)| !matches!(f.state(), FileState::Live))
                 .map(|(id, _)| *id)
                 .collect();
             if !dead.is_empty() {

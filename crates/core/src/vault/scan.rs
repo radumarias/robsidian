@@ -18,7 +18,7 @@ use crate::api::{ErrorCode, Event, FileId, FileKind, LineageId, Origin, VaultPat
 use crate::error::{Error, Result, Target};
 use crate::model::envelope::{self, Decoded};
 use crate::model::genesis::{genesis_id, genesis_update};
-use crate::model::vaultdoc::{Blob, FileRec, FileState, FolderState, Reg};
+use crate::model::vaultdoc::{Blob, Delete, FileRec, FolderState, Reg};
 use crate::model::{FolderId, Hash};
 use crate::storage::{EntryKind, FileStat, StorageErrorKind};
 use yrs::updates::encoder::Encode;
@@ -427,7 +427,7 @@ fn new_entry(
         },
         name: Reg::user(path.file_name().to_owned(), rev, 0),
         parent: Reg::user(parent, rev, 0),
-        state: FileState::Live,
+        deletes: std::collections::BTreeMap::new(),
         genesis,
         blob,
         marks: std::collections::BTreeMap::new(),
@@ -443,23 +443,24 @@ fn new_entry(
     (rec, record, base)
 }
 
-/// `gone` for an entry this device trashes: the note document's state vector, or the hash
-/// its `blob` register holds (the version this replica names, whether or not its bytes
-/// are here: the note's Attachments, rule 6), or the recorded hash.
-async fn gone_here(m: &mut Model, id: FileId) -> Result<Vec<u8>> {
+/// The trash this device writes for an entry whose file went: the note document's state
+/// vector, or the version its `blob` register holds (hash and `seen`: the version this
+/// replica names, whether or not its bytes are here: the note's Attachments, rule 6), or
+/// the recorded hash.
+async fn gone_here(m: &mut Model, id: FileId) -> Result<Delete> {
     if outside::has_doc(m, id) {
-        return Ok(m.note_sv(id).await?.encode_v1());
+        return Ok(Delete::new(false, m.note_sv(id).await?.encode_v1()));
     }
-    let blob = m
-        .vault
-        .snapshot
-        .files
-        .get(&id)
-        .and_then(|r| r.blob.as_ref())
-        .map(|b| b.hash);
-    Ok(blob
-        .or_else(|| m.files.get(&id).map(|r| r.hash))
-        .map_or_else(Vec::new, |h| h.0.to_vec()))
+    let blob = m.vault.snapshot.files.get(&id).and_then(|r| r.blob.clone());
+    if let Some(blob) = blob {
+        return Ok(Delete::of_bytes(false, Some(&blob), blob.hash));
+    }
+    Ok(Delete::new(
+        false,
+        m.files
+            .get(&id)
+            .map_or_else(Vec::new, |r| r.hash.0.to_vec()),
+    ))
 }
 
 /// Tracked files and folders the listing did not show, each confirmed gone with a fresh
@@ -533,7 +534,7 @@ async fn vanished(
     let mut states = Vec::new();
     for id in &gone {
         if m.vault.view.files.contains_key(id) {
-            states.push((*id, FileState::Trashed(gone_here(m, *id).await?)));
+            states.push((*id, gone_here(m, *id).await?));
         }
     }
     // Tracked folders that are gone: their entries are deleted (a folder with a live
@@ -554,8 +555,8 @@ async fn vanished(
         return Ok(());
     }
     let commit = m.change_vault(Source::Disk, |vd, txn| {
-        for (id, state) in &states {
-            vd.set_file_state(txn, *id, state);
+        for (id, del) in &states {
+            vd.delete_file(txn, *id, del);
         }
         for id in &dirs_gone {
             vd.set_folder_state(txn, *id, FolderState::Deleted);

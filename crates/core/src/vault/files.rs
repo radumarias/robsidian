@@ -13,10 +13,9 @@ use super::flush::{self, Written};
 use super::model::{DiskRecord, Model};
 use super::outside::{self, Outcome, has_doc};
 use super::persist::{FileOp, Row, Source};
-use crate::api::{FileId, FileKind, VaultPath};
+use crate::api::{DeleteMode, FileId, FileKind, VaultPath};
 use crate::error::Result;
 use crate::model::FolderId;
-use crate::model::vaultdoc::FileState;
 use crate::model::view::{CaseMode, free_name, name_key};
 use crate::storage::StorageErrorKind;
 
@@ -309,7 +308,7 @@ async fn leave(cx: &Arc<VaultInner>, m: &mut Model, id: FileId) -> Result<bool> 
                 .snapshot
                 .files
                 .get(&keeper)
-                .is_some_and(|r| r.state == FileState::Live);
+                .is_some_and(|r| !r.has_deletes());
         if keeper_live && !m.vault.view.files.contains_key(&keeper) {
             #[cfg(test)]
             super::testkit::probe("member keeps its file while its keeper is hidden");
@@ -338,8 +337,9 @@ async fn leave(cx: &Arc<VaultInner>, m: &mut Model, id: FileId) -> Result<bool> 
         });
         return Ok(false);
     }
-    match rec.state {
-        FileState::Trashed(_) => {
+    // The deletes that still apply decide the mode (P1-02l): for good when one of them is.
+    match m.vault.view.dead.get(&id).copied() {
+        Some(DeleteMode::Trash) => {
             if has_doc(m, id) && m.dirty.contains(&id) {
                 if flush::flush_note(cx, m, id).await? {
                     return Ok(true);
@@ -354,7 +354,7 @@ async fn leave(cx: &Arc<VaultInner>, m: &mut Model, id: FileId) -> Result<bool> 
             to_trash(cx, m, id).await?;
             Ok(false)
         }
-        FileState::Deleted(_) => {
+        Some(_) => {
             if !confirm(cx, m, id).await? {
                 return Ok(true);
             }
@@ -370,7 +370,7 @@ async fn leave(cx: &Arc<VaultInner>, m: &mut Model, id: FileId) -> Result<bool> 
             remove(cx, m, id).await?;
             Ok(false)
         }
-        FileState::Live => Ok(false),
+        None => Ok(false),
     }
 }
 

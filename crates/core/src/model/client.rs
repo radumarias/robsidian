@@ -95,6 +95,27 @@ pub(crate) fn text_of(doc: &Doc) -> String {
     text.get_string(&txn)
 }
 
+/// A `gone` read as a state vector, or `None` when it is not one: a whole number of
+/// `(client, clock)` pairs with every client id below 2^53. `StateVector::decode_v1`
+/// asserts the second in debug builds, and a `gone` can be a hash (an entry with no
+/// document on the deleting device).
+pub(crate) fn sv_of(bytes: &[u8]) -> Option<StateVector> {
+    use yrs::encoding::read::{Cursor, Read};
+    let mut cursor = Cursor::new(bytes);
+    let len: u64 = cursor.read_var().ok()?;
+    for _ in 0..len {
+        let client: u64 = cursor.read_var().ok()?;
+        let _clock: u64 = cursor.read_var().ok()?;
+        if client >= 1 << 53 {
+            return None;
+        }
+    }
+    if cursor.has_content() {
+        return None;
+    }
+    StateVector::decode_v1(bytes).ok()
+}
+
 /// Whether `a` holds everything `b` holds apart from the clock ranges in `except`
 /// (`(client, from, to)`, `to` exclusive): what a deleted note's `gone` must cover of its
 /// state vector, the ranges a link rewrite listed in `rw` aside (E7a).
@@ -150,5 +171,31 @@ mod tests {
         assert_eq!(text_of(&again), "hi\n");
         assert_ne!(again.client_id(), doc.client_id());
         assert_eq!(text_of(&load(&env, "g", []).unwrap()), "");
+    }
+
+    /// `sv_of` reads a real state vector, and turns down a hash, a client id of 2^53 and
+    /// trailing bytes, without the debug panic `StateVector::decode_v1` has for the second.
+    #[test]
+    fn sv_of_reads_only_a_state_vector() {
+        use yrs::encoding::write::Write;
+        use yrs::updates::encoder::Encode;
+        let env = ManualEnv::new(2);
+        let doc = new_doc("g", fresh_client(&env, &StateVector::default()));
+        {
+            let text = doc.get_or_insert_text(TEXT_ROOT);
+            let mut txn = doc.transact_mut();
+            yrs::Text::insert(&text, &mut txn, 0, "hi\n");
+        }
+        let sv = doc.transact().state_vector();
+        assert_eq!(sv_of(&sv.encode_v1()), Some(sv.clone()));
+        assert_eq!(sv_of(&super::super::Hash::of(b"x").0), None);
+        let mut big = Vec::new();
+        big.write_var(1u64);
+        big.write_var(1u64 << 53);
+        big.write_var(1u64);
+        assert_eq!(sv_of(&big), None);
+        let mut trailing = sv.encode_v1();
+        trailing.push(0);
+        assert_eq!(sv_of(&trailing), None);
     }
 }
