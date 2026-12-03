@@ -234,6 +234,41 @@ fn past_gone(
     Ok(out)
 }
 
+/// The path a visible file was created at, when its registers and the view show it (the
+/// note's "first path", P1-02i): its `name` and `parent` at `base` 0, their `rev` its
+/// birth; no folder its `parent` chain names written at or after that birth (a folder
+/// renamed or moved before the file was made changed nothing of its path); and the view
+/// showing the file exactly at the path those registers give, so that a repair counts
+/// whether or not it is written. `None` otherwise: the file was renamed or moved, or a
+/// folder above it was, or the chain does not resolve.
+fn first_path(s: &Snapshot, view: &View, id: FileId) -> Option<VaultPath> {
+    let rec = s.files.get(&id)?;
+    if rec.name.base > 0 || rec.parent.base > 0 {
+        return None;
+    }
+    let birth = rec.rev();
+    let since = |base: u64, rev: u64| base > 0 && rev >= birth;
+    let mut cur = rec.parent.value;
+    for _ in 0..=s.folders.len() {
+        match cur {
+            Parent::Root => {
+                let path = view::path_in(s, rec.parent.value, &rec.name.value)?;
+                return (view.files.get(&id) == Some(&path)).then_some(path);
+            }
+            Parent::Folder(f) => {
+                let folder = s.folders.get(&f)?;
+                if since(folder.name.base, folder.name.rev)
+                    || since(folder.parent.base, folder.parent.rev)
+                {
+                    return None;
+                }
+                cur = folder.parent.value;
+            }
+        }
+    }
+    None
+}
+
 fn depth(path: &VaultPath) -> usize {
     path.as_str().matches('/').count()
 }
@@ -396,11 +431,47 @@ impl Planner<'_> {
             }
         }
         for (ls, ss) in by_genesis.values() {
-            if let ([l], [s]) = (ls.as_slice(), ss.as_slice()) {
+            if let ([l], [s]) = (ls.as_slice(), ss.as_slice())
+                && !self.created_apart(*l, *s)
+            {
                 pairs.push((*l, *s, true));
             }
         }
         pairs
+    }
+
+    /// Whether the registers show that local `l` and shared `s` were created at two paths:
+    /// both first paths known, with different keys (P1-02i). Two notes made from one
+    /// template under different names are two notes.
+    fn created_apart(&self, l: FileId, s: FileId) -> bool {
+        match (
+            first_path(&self.local.snapshot, &self.local.view, l),
+            first_path(&self.snap, &self.sview, s),
+        ) {
+            (Some(a), Some(b)) => a.key() != b.key(),
+            _ => false,
+        }
+    }
+
+    /// The `base` of the `name` and `parent` registers step 5 inserts for local note `l`. A
+    /// note step 3 could read (a document and a non-null genesis) whose first path is not
+    /// known here keeps it unknown in the shared vault, so that a later joiner does not take
+    /// its path for the one it was created at: `base` 1 on the register the joiner changed,
+    /// its `name` when it renamed the note, its `parent` when it moved it, and its `parent`
+    /// when neither changed and a folder above it, a repair or the view moved it. Marking
+    /// only what changed leaves the other register to a later joiner's rename or move (step
+    /// 3's registers).
+    fn first_path_marks(&self, l: FileId) -> (u64, u64) {
+        let rec = &self.local.snapshot.files[&l];
+        if self.local_form(l) != Form::Text
+            || rec.genesis.is_none()
+            || first_path(&self.local.snapshot, &self.local.view, l).is_some()
+        {
+            return (0, 0);
+        }
+        let name = rec.name.base > 0;
+        let parent = rec.parent.base > 0 || !name;
+        (u64::from(name), u64::from(parent))
     }
 
     /// Step 3's registers (E32, E32a): the joiner's value is written only where only the
@@ -629,7 +700,7 @@ impl Planner<'_> {
             let mut found = None;
             if self.local_form(l) == Form::Text
                 && let Some(path) =
-                    super::view::path_in(&self.local.snapshot, rec.parent.value, &rec.name.value)
+                    view::path_in(&self.local.snapshot, rec.parent.value, &rec.name.value)
             {
                 let candidates: Vec<(FileId, VaultPath)> = right
                     .iter()
@@ -814,7 +885,8 @@ pub(crate) fn plan_join(
             p.bytes(*l, *s)?;
         }
     }
-    // Step 5: local files still unmatched are new shared entries with their own ids.
+    // Step 5: local files still unmatched are new shared entries with their own ids; a
+    // note renamed or moved here keeps its first path unknown (P1-02i).
     let mut kept: Vec<(FileId, VaultPath)> = p
         .local
         .view
@@ -826,10 +898,11 @@ pub(crate) fn plan_join(
     kept.sort_by(|a, b| a.1.cmp(&b.1));
     for (l, path) in kept {
         let lrec = &local.snapshot.files[&l];
+        let (name_base, parent_base) = p.first_path_marks(l);
         let rec = FileRec {
             kind: lrec.kind,
-            name: Reg::user(path.file_name().to_owned(), rev, 0),
-            parent: Reg::user(p.planned_parent(&path), rev, 0),
+            name: Reg::user(path.file_name().to_owned(), rev, name_base),
+            parent: Reg::user(p.planned_parent(&path), rev, parent_base),
             state: FileState::Live,
             genesis: lrec.genesis,
             blob: lrec.blob.clone(),
@@ -912,16 +985,49 @@ mod tests {
 
     /// A vault document holding `files`.
     fn vault(env: &ManualEnv, files: &[(FileId, FileRec)]) -> Vec<u8> {
+        vault_with(env, &[], files)
+    }
+
+    /// A vault document holding `folders` and `files`.
+    fn vault_with(
+        env: &ManualEnv,
+        folders: &[(FolderId, FolderRec)],
+        files: &[(FileId, FileRec)],
+    ) -> Vec<u8> {
         let doc = new_doc("vault", fresh_client(env, &StateVector::default()));
         let vd = VaultDoc::new(&doc);
         {
             let mut txn = doc.transact_mut();
             vd.ensure_format(&mut txn);
+            for (id, rec) in folders {
+                vd.insert_folder(&mut txn, *id, rec);
+            }
             for (id, rec) in files {
                 vd.insert_file(&mut txn, *id, rec);
             }
         }
         full_state(&doc)
+    }
+
+    fn dir_id(n: u8) -> FolderId {
+        FolderId::parse(&format!("00000000-0000-4000-8000-0000000001{n:02x}")).unwrap()
+    }
+
+    /// A folder at the root, its `name` written at `rev` over `base` and its `parent` at
+    /// `parent_rev` over `parent_base`.
+    fn dir(name: &str, rev: u64, base: u64, parent_rev: u64, parent_base: u64) -> FolderRec {
+        FolderRec {
+            name: Reg::user(name.into(), rev, base),
+            parent: Reg::user(Parent::Root, parent_rev, parent_base),
+            state: FolderState::Live,
+        }
+    }
+
+    /// A note made at `rev` in folder `f`.
+    fn note_in(f: FolderId, name: &str, rev: u64, first: &str) -> FileRec {
+        let mut rec = note(name, rev, 0, first);
+        rec.parent = Reg::user(Parent::Folder(f), rev, 0);
+        rec
     }
 
     /// A note document born `first` and edited to `text` by one client.
@@ -1186,6 +1292,280 @@ mod tests {
             } else {
                 assert_eq!(name.rev, 2, "nothing written");
             }
+        }
+    }
+
+    /// One side of a step 3 case: its folders and its notes.
+    type Side = (Vec<(FolderId, FolderRec)>, Vec<(FileId, FileRec)>);
+
+    /// The first text a test note's genesis names: `t\n` or `u\n`.
+    fn first_of(rec: &FileRec) -> &'static str {
+        if rec.genesis == genesis_id("t\n") {
+            "t\n"
+        } else {
+            "u\n"
+        }
+    }
+
+    /// Plans the join of `local` to `shared`, both views computed in `case`, every note
+    /// at its genesis.
+    fn plan_sides(env: &ManualEnv, local: &Side, shared: &Side, case: CaseMode) -> JoinPlan {
+        let notes = local
+            .1
+            .iter()
+            .map(|(id, rec)| {
+                let first = first_of(rec);
+                let state = doc(env, first, first);
+                (*id, LocalNote { state, first: None })
+            })
+            .collect();
+        let vault = vault_with(env, &local.0, &local.1);
+        let d = client::load(env, "vault", [vault.as_slice()]).unwrap();
+        let snapshot = VaultDoc::new(&d).snapshot(&d.transact());
+        let facts = LocalFacts {
+            case,
+            past_gone: BTreeSet::new(),
+        };
+        let (view, _) = view::compute(&snapshot, &facts);
+        let provisional = Provisional {
+            snapshot,
+            view,
+            notes,
+            records: BTreeMap::new(),
+        };
+        let sh = Shared {
+            vault: vault_with(env, &shared.0, &shared.1),
+            notes: shared
+                .1
+                .iter()
+                .map(|(id, rec)| (*id, doc(env, first_of(rec), first_of(rec))))
+                .collect(),
+        };
+        plan_join(&provisional, &sh, case, env).unwrap()
+    }
+
+    /// P1-02i, step 3: a pair with one genesis is kept apart only when both first paths are
+    /// known and differ by key. Each case is one local note `fid(1)` and one shared note
+    /// `fid(2)` with the text `t\n`, and the other entries it needs.
+    #[test]
+    #[allow(clippy::too_many_lines, reason = "one entry per case")]
+    fn step_3_keeps_apart_notes_created_at_two_paths() {
+        let env = ManualEnv::new(8);
+        let (here, there, other) = (fid(1), fid(2), fid(3));
+        let (dir_a, dir_b) = (dir_id(1), dir_id(2));
+        let local =
+            |name: &str, base: u64| -> Side { (vec![], vec![(here, note(name, 2, base, "t\n"))]) };
+        let shared = |name: &str, rev: u64, base: u64| -> Side {
+            (vec![], vec![(there, note(name, rev, base, "t\n"))])
+        };
+        let moved_there = {
+            let mut rec = note_in(dir_a, "b.md", 2, "t\n");
+            rec.parent = Reg::user(Parent::Folder(dir_a), 3, 2);
+            rec
+        };
+        let under_moved_folder: Side = (
+            vec![(dir_a, dir("p", 1, 0, 1, 0)), (dir_b, dir("q", 5, 0, 5, 1))],
+            vec![(here, note_in(dir_b, "a.md", 2, "t\n"))],
+        );
+        let clash: Side = (
+            vec![],
+            vec![
+                (other, note("a.md", 1, 0, "u\n")),
+                (there, note("A.md", 2, 0, "t\n")),
+            ],
+        );
+        let merged_folders: Side = (
+            vec![(dir_a, dir("x", 1, 0, 1, 0)), (dir_b, dir("X", 2, 0, 2, 0))],
+            vec![(there, note_in(dir_b, "n.md", 3, "t\n"))],
+        );
+        let in_renamed = |folder_rev: u64, note_rev: u64| -> Side {
+            (
+                vec![(dir_a, dir("w", folder_rev, 1, 1, 0))],
+                vec![(there, note_in(dir_a, "b.md", note_rev, "t\n"))],
+            )
+        };
+        let ambiguous_key: Side = (
+            vec![],
+            vec![
+                (here, note("Ideas.md", 2, 0, "t\n")),
+                (other, note("IDEAS.md", 2, 0, "u\n")),
+            ],
+        );
+        let (exact, key) = (CaseMode::Exact, CaseMode::Key);
+        let cases: Vec<(&str, Side, Side, CaseMode, bool)> = vec![
+            (
+                "both at their first paths",
+                local("a.md", 0),
+                shared("b.md", 2, 0),
+                exact,
+                false,
+            ),
+            (
+                "renamed here",
+                local("a.md", 1),
+                shared("b.md", 2, 0),
+                exact,
+                true,
+            ),
+            (
+                "renamed there",
+                local("a.md", 0),
+                shared("b.md", 3, 2),
+                exact,
+                true,
+            ),
+            (
+                "moved there",
+                local("a.md", 0),
+                (
+                    vec![(dir_a, dir("x", 1, 0, 1, 0))],
+                    vec![(there, moved_there)],
+                ),
+                exact,
+                true,
+            ),
+            (
+                "a folder renamed there after the note",
+                local("a.md", 0),
+                in_renamed(5, 2),
+                exact,
+                true,
+            ),
+            (
+                "a folder moved here after the note",
+                under_moved_folder,
+                shared("b.md", 2, 0),
+                exact,
+                true,
+            ),
+            (
+                "a folder renamed there before the note",
+                local("a.md", 0),
+                in_renamed(2, 3),
+                exact,
+                false,
+            ),
+            (
+                "a clash the view renames, storage ignoring case",
+                local("y.md", 0),
+                clash.clone(),
+                key,
+                true,
+            ),
+            (
+                "the same names, storage keeping case",
+                local("y.md", 0),
+                clash,
+                exact,
+                false,
+            ),
+            (
+                "under a folder merged into one in another case",
+                local("m.md", 0),
+                merged_folders.clone(),
+                key,
+                true,
+            ),
+            (
+                "the same folders, storage keeping case",
+                local("m.md", 0),
+                merged_folders,
+                exact,
+                false,
+            ),
+            (
+                "first paths equal by key, step 2 ambiguous",
+                ambiguous_key,
+                shared("ideas.md", 2, 0),
+                exact,
+                true,
+            ),
+        ];
+        for (what, here_side, there_side, case, matched) in cases {
+            let plan = plan_sides(&env, &here_side, &there_side, case);
+            if matched {
+                assert_eq!(
+                    plan.local.get(&here),
+                    Some(&LocalPlan::Matched(there)),
+                    "{what}"
+                );
+                assert_eq!(plan.rules[&there].0, Rule::R0, "{what}");
+            } else {
+                assert_eq!(plan.local.get(&here), Some(&LocalPlan::Kept), "{what}");
+                assert!(!plan.rules.contains_key(&there), "{what}");
+            }
+        }
+    }
+
+    /// P1-02i, step 5: a note whose first path the joiner does not know is added with
+    /// `base` 1 on the register it changed: `name` when renamed (also under a folder
+    /// renamed after it was made), `parent` when moved or, not renamed, under such a
+    /// folder, both when renamed and moved. A note at its first path, one under a folder
+    /// renamed before it was made, and an empty note, at 0.
+    #[test]
+    fn step_5_keeps_a_first_path_unknown() {
+        let env = ManualEnv::new(9);
+        let (dir_a, dir_b, dir_c) = (dir_id(1), dir_id(2), dir_id(3));
+        let moved = |name: &str, name_base: u64, first: &str| {
+            let mut rec = note_in(dir_c, name, 3, first);
+            rec.name.base = name_base;
+            rec.parent.base = 2;
+            rec
+        };
+        let renamed_under = {
+            let mut rec = note_in(dir_a, "both.md", 3, "b\n");
+            rec.name.base = 2;
+            rec
+        };
+        let files = [
+            (fid(1), note("renamed.md", 3, 2, "r\n")),
+            (fid(2), note("kept.md", 2, 0, "k\n")),
+            (fid(3), note_in(dir_a, "under.md", 2, "o\n")),
+            (fid(4), note_in(dir_b, "later.md", 6, "l\n")),
+            (fid(5), note("empty.md", 3, 2, "")),
+            (fid(6), moved("moved.md", 0, "m\n")),
+            (fid(7), moved("renamed and moved.md", 2, "n\n")),
+            (fid(8), renamed_under),
+        ];
+        let folders = [
+            (dir_a, dir("w", 5, 1, 1, 0)),
+            (dir_b, dir("v", 5, 1, 1, 0)),
+            (dir_c, dir("u", 1, 0, 1, 0)),
+        ];
+        let notes = files
+            .iter()
+            .map(|(id, rec)| {
+                let first = ["r\n", "k\n", "o\n", "l\n", "", "m\n", "n\n", "b\n"]
+                    .into_iter()
+                    .find(|t| genesis_id(t) == rec.genesis)
+                    .unwrap();
+                let state = doc(&env, first, first);
+                (*id, LocalNote { state, first: None })
+            })
+            .collect();
+        let vault = vault_with(&env, &folders, &files);
+        let loc = Provisional::of(&vault, notes, BTreeMap::new(), &env).unwrap();
+        let sh = shared(&env, &[], &[]);
+        let plan = plan_join(&loc, &sh, CaseMode::Exact, &env).unwrap();
+        let snap = planned(&sh, &plan, &env);
+        for (id, bases) in [
+            (1, (1, 0)),
+            (2, (0, 0)),
+            (3, (0, 1)),
+            (4, (0, 0)),
+            (5, (0, 0)),
+            (6, (0, 1)),
+            (7, (1, 1)),
+            (8, (1, 0)),
+        ] {
+            assert_eq!(plan.local[&fid(id)], LocalPlan::Kept);
+            let rec = &snap.files[&fid(id)];
+            assert_eq!(
+                (rec.name.base, rec.parent.base),
+                bases,
+                "{}",
+                rec.name.value
+            );
         }
     }
 
