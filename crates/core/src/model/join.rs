@@ -471,8 +471,8 @@ impl Planner<'_> {
         first_of(&self.local.snapshot, &self.local.view, l)
     }
 
-    /// The `base` of the `name` and `parent` registers step 5 inserts for local note `l`:
-    /// 1 on a register the joiner wrote (its `name` when it renamed the note, its `parent`
+    /// The `base` of the `name` and `parent` registers step 5 inserts for local note `l`
+    /// with a document (0 for any other entry): 1 on a register the joiner wrote (its `name` when it renamed the note, its `parent`
     /// when it moved it), so that `base` stays true for step 3's registers and the twin
     /// merge. A note step 3 could read (a document and a non-null genesis) with no first
     /// path known here, so none to write (an entry a format-3 core made), keeps it unknown

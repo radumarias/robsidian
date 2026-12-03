@@ -238,11 +238,11 @@ Rules for writing it:
    while both entries are untouched, and a repair earlier in the same fixed point makes
    an entry touched. The core asserts this at the write in debug builds.
 
-At 10,000 notes with 30-character names, the encoded vault document is about 2.4 MB
-(update v1, measured with `yrs` 0.28.2), and renaming every note once adds about 0.1 MB.
-`first` (P1-02s) adds about 52 bytes a note at the root and about 69 bytes a note one
-17-character folder deep: measured again with `yrs` 0.28.2, 10,000 such notes take 2.27
-MB without `first`, 2.79 MB with it at the root, and 2.96 MB one folder deep. P4-14
+At 10,000 notes with 30-character names, the encoded vault document is about 2.27 MB
+without `first` (update v1, measured with `yrs` 0.28.2), and renaming every note once
+adds about 0.1 MB. `first` (P1-02s) adds about 52 bytes a note at the root and about 69
+bytes a note one 17-character folder deep: 2.79 MB with it at the root, and 2.96 MB one
+folder deep. P4-14
 measures first sync with it.
 
 ### Absent registers
@@ -2266,11 +2266,8 @@ it was made, a repair moved it, or an earlier joiner added it after a rename, be
 first path was not known) was fixed by P1-02s, which keeps each note's first path in the
 vault document ([Why step 3 compares first paths](#why-step-3-compares-first-paths) and
 [Changes made by P1-02s](#changes-made-by-p1-02s)); the number is not reused. What
-remains: two notes from one template created at one path on two devices (each made as
-`Untitled.md` from the template, then renamed apart) have one first path, and step 3
-still makes one note of them, by R0 or R2, as the twin merge would had they met at that
-path. No text is lost. An entry a format-3 core made has no `first`, and is read by its
-registers as before.
+remains is Known limit 29. An entry a format-3 core made has no `first`, and is read by
+its registers as before.
 
 23. Step 4 of [Matching](#matching) matches folders by path only. A folder renamed or
     moved on one side before attaching does not match, and the joiner's folder joins as
@@ -2326,6 +2323,11 @@ registers as before.
     Matching also when one note's first path is the other's current path would cover
     the case where only the second device moved it; a later row may add it, or keep
     every path a note has had. Found by P1-02s's review (N2).
+29. Two notes from one template created at one path on two devices (each made as
+    `Untitled.md` from the template, then renamed apart) have one first path, and step 3
+    still makes one note of them, by R0 or R2, as the twin merge would had they met at
+    that path. No text is lost. What remained of Known limit 22 after P1-02s; found by
+    P1-02s's review (N1).
 
 ## Changes this note asks of core-api.md
 
@@ -2866,7 +2868,7 @@ says where each point goes.
 |---|---|---|---|
 | 1 | A note entry held no path; the [first path](#words-used-here) was read from `name` and `parent` at `base` 0, the folders above, and the view | A note entry with a non-null `genesis` has a key `first`: the path it was created at, as one string (`"Projects/Ideas.md"`), written in the `MapPrelim` that inserts the entry and never written again. It is not a register: no `rev`, `base` or `by`, and no device replaces or removes it | A rename, a move, a folder rename above the note or a repair changes `name`, `parent` or a folder's registers. None of them touches `first`, so the first path stays known for the note's whole life |
 | 2 | - | Every flow that inserts such an entry writes `first`: `create_note` and `write_file` (the path given), a note copy made by an outside change, the scan's import (the file's path), a note made at an old entry's place (E22 b: the path of the file it takes, which a hidden entry still has), a join's note copy (the copy's path), and step 5 of a join (point 4). Entries without a genesis (attachments, notes held as bytes, notes whose first text is empty) and folders get none | Step 3 reads only notes with a non-null genesis. A path kept on other entries would be read by nothing, and would only keep more names (point 7) |
-| 3 | Step 3 kept a pair apart when both first paths were known from the registers and differed by key | A note's first path is its `first` when it has one; otherwise it is read from the registers as P1-02i does. The pair is kept apart when both are known and differ by key, as before. Two notes from one template created at two paths are now kept apart whatever was renamed or moved since, on either side. A note and its own renamed copy have one `first`, and are matched (E32, E32a, E32c). So are two notes from one template created at one path and renamed apart (each made as `Untitled.md`): they have one first path, and stay one note, as Known limit 22's removal says | The first path is the fact step 3 needs; the registers only show it while nothing moved. Notes created at one path from one text are what the twin merge joins too |
+| 3 | Step 3 kept a pair apart when both first paths were known from the registers and differed by key | A note's first path is its `first` when it has one; otherwise it is read from the registers as P1-02i does. The pair is kept apart when both are known and differ by key, as before. Two notes from one template created at two paths are now kept apart whatever was renamed or moved since, on either side. A note and its own renamed copy have one `first`, and are matched (E32, E32a, E32c). So are two notes from one template created at one path and renamed apart (each made as `Untitled.md`): they have one first path, and stay one note, Known limit 29 | The first path is the fact step 3 needs; the registers only show it while nothing moved. Notes created at one path from one text are what the twin merge joins too |
 | 4 | Step 5 added a note whose first path the joiner did not know with `base` 1 on the register the joiner changed, so that a later joiner would not take its path for its first path | Step 5 writes `first` on every entry it adds for a note with a genesis, whatever its form here: the joiner's own `first`, or the first path read from its registers for an entry a format-3 core made. A later joiner reads that. The `base` 1 on `name` or `parent` stays where the joiner really renamed or moved the note. The third case (neither register changed, but a folder above, a repair or the view moved the note) gets no `base` 1 when `first` is written. When no first path is known at all (an entry a format-3 core made, renamed since), the entry gets no `first` and the marks of P1-02i | A later joiner now reads the first path from `first`. A `base` 1 on a register the joiner did write keeps `base` true: step 3's register rule (E32, E32a) and the twin merge's untouched test read it. The third case marked a register nobody wrote, only to hide the first path. Without it, a later joiner's move of that note is written onto the shared `parent` (E32), as a move and a folder rename made at once both stick in sync (E8, E9). An entry step 5 adds at `base` 0 can now be merged as a twin with another joiner's entry at the same path, which agrees with step 2 |
 | 5 | `meta.format` 3 | `meta.format` 4. A format-4 core reads a format-3 entry, which has no `first`, by the registers (P1-02i's rule), in place, with no migration and no backfill. A format-3 core opens a format-4 vault read-only (rule 5). A `first` that does not decode, or is not a valid vault path, reads as unknown and the entry still decodes: step 3 errs toward matching, as P1-02i did and as an undecodable `del:` value is read | Only tests and vaults on one device hold format 3: sync is not built. A backfill could be written twice with two values by two devices raising one vault, and the registers give the same answer for every entry not moved since |
 | 6 | The twin merge's eligibility is `base` 0 on all four registers ([When a clash is merged](#when-a-clash-is-merged)) | Unchanged | Out of this row. Reading `first` there would let two notes created at one path and renamed into one path be merged; that is a change of the merge, not of the join |
@@ -3168,7 +3170,7 @@ Each point, and what was done.
 
 | # | Point | What was done |
 |---|---|---|
-| N1 | "Kept apart whatever was renamed or moved" is false for two notes from one template created at one path (`Untitled.md` on both, then renamed apart): one `first`, matched | Point 3 says "created at two paths"; the shape is a matched case of `step_3_reads_first_paths`; it is written into the removal of Known limit 22 |
+| N1 | "Kept apart whatever was renamed or moved" is false for two notes from one template created at one path (`Untitled.md` on both, then renamed apart): one `first`, matched | Point 3 says "created at two paths"; the shape is a matched case of `step_3_reads_first_paths`; it is Known limit 29 |
 | N2 | The carried rename is a regression in a plausible history, and needs a known limit of its own | Known limit 28 |
 | N3 | `new_note_at` must take the path of the file it takes, which both callers hold, not the old entry's path in the view, absent for a hidden entry | Done: both callers pass it (`at` in `write_file`, `path` in an outside change) |
 | N4 | Step 5 must write `first` for every local entry with a genesis, not only for a note with a document | Done: `first_for` checks the kind and the genesis, not the form |
