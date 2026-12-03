@@ -34,6 +34,9 @@ pub(crate) struct JoinReport {
     pub(crate) copies: Vec<(FileId, VaultPath)>,
     /// Shared notes the joiner trashed (step 6).
     pub(crate) trashed: Vec<FileId>,
+    /// The joiner's folders step 4 paired through notes, or below such a pair (P1-02o),
+    /// at their paths before the join.
+    pub(crate) through: BTreeSet<VaultPath>,
 }
 
 impl JoinReport {
@@ -156,6 +159,11 @@ fn join_rows(m: &Model, plan: &JoinPlan, shared: &Shared) -> JoinRows {
             rules: plan.rules.clone(),
             copies: plan.copies.iter().map(|c| (c.id, c.path.clone())).collect(),
             trashed: plan.trashed.clone(),
+            through: plan
+                .through
+                .iter()
+                .filter_map(|l| m.vault.view.folders.get(l).cloned())
+                .collect(),
             ..JoinReport::default()
         },
         hints: Vec::new(),
@@ -330,6 +338,15 @@ async fn join(cx: &Arc<VaultInner>, m: &mut Model, items: Vec<SyncItem>) -> Resu
         view: core::mem::take(&mut m.vault.view),
         ..vault
     };
+    // A folder the join paired keeps its place in the last events' view under the shared
+    // id, so that a client hears of it as a rename, not a delete and a create (P1-02o, the
+    // advisor's N7). A folder paired by its exact path has one path on both sides, and no
+    // event; one paired by key (`projects` and `Projects`) is heard as a rename too.
+    for (l, s) in &plan.folders {
+        if let Some(path) = m.track.emitted.folders.remove(l) {
+            m.track.emitted.folders.entry(*s).or_insert(path);
+        }
+    }
     let known: BTreeSet<FileId> = m.vault.snapshot.files.keys().copied().collect();
     m.hints.retain(|id, _| known.contains(id));
     for (id, hint) in hints {

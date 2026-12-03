@@ -1999,3 +1999,161 @@ The advisor agreed with all six; the answers are in the note's
    from. A provisional vault receives no updates, so it holds none in practice.
 6. An entry with an absent register and nothing remembered is left out, as before: it
    never showed here. Enough?
+
+## Join matching: folders renamed before a join (P1-02o)
+
+Row P1-02o ([#242](https://github.com/radumarias/robsidian/issues/242)). It needs P1-02i,
+merged.
+
+> **Done when** (docs/plan/tasks-v1.md): Unit tests of a folder renamed before the join,
+> once on the creator and once on the joiner, holding a matched note, an attachment, a
+> note with an empty first text and a note held as bytes, end with one folder at one name
+> and each entry shown once; the join examples E27 to E33 (E32a to E32d included) still
+> pass; and Known limit 23 is gone from the note.
+
+The design is the note's [Matching](document-model.md#matching) steps 2, 4 and 6,
+[Why step 4 pairs folders through notes](document-model.md#why-step-4-pairs-folders-through-notes),
+E32c, E32e, Known limit 30 and
+[Changes made by P1-02o](document-model.md#changes-made-by-p1-02o). This section was
+written for the advisor's review before the code, and revised after it
+([Plan review (P1-02o)](#plan-review-p1-02o)).
+
+### The rule
+
+`plan_join` in this order. Steps 2 and 3 do not read folders, so they move ahead of the
+folder pairs that read their result.
+
+1. **Folders by path** (step 4). As before: each visible local folder, shallowest first,
+   to the visible shared folder at its path, exact and then by a key held by one
+   unmatched folder on each side. Nothing is inserted yet (`folders_by_path`).
+2. **Files** (steps 2 and 3). `match_files` as before.
+3. **Votes** (`folders_by_notes`). For each pair step 3 made whose `first_of` is known on
+   both sides, `folders_above` on each side: the visible folders above the note,
+   innermost first, as far as the first path's depth. It starts at the folder the note's
+   `parent` register names, when that register is `base` 0, and goes on through each
+   folder's own `parent` register. Each level is the visible node its folder resolves to
+   (`folder_into`). A level holds while the view shows the entry below it in that node,
+   and while the folder's `name`, when `base` 0, equals the first path's segment at that
+   depth by key. The walk goes past a folder only when the folder is its own node and its
+   `parent` was not written since the note was made: on the joiner, `base` 0 or a `rev`
+   below the note's `parent.rev`; on the shared side, `base` 0. The two lists are zipped;
+   a level where either folder is matched already stops the note, and every other level
+   is a vote.
+4. **Pairs through notes.** A local folder `L` and a shared folder `S` are paired when the
+   votes of `L` all name `S` and the votes for `S` all come from `L`. `L` goes into
+   `noted` and into `plan.through`.
+5. **Below a pair** (`folders_below`). From each folder in `plan.through`, its local
+   child folders still unmatched against the children of the paired shared folder, by
+   name (`children_of`, then `pair_by_path`, exact then by key, shared folders already
+   matched left out). Each pair made goes into `plan.through` and is walked in turn.
+6. **The rest** (`insert_folders`) are inserted with their own ids, their parent mapped
+   through the pairs, with `base` 1 on a register the joiner wrote (the advisor's B2).
+7. **Folder registers** (`folder_registers`). For each folder in `noted`, `name` and
+   `parent` as `registers` treats a note's: where the local `base` is above 0 and the
+   shared one is 0, write `[local value, R, shared rev, user]`, the parent being the local
+   parent's folder in the plan. Pairs by path and below a pair write nothing.
+8. **Step 2 again** (`match_below`). For each folder in `plan.through`, its visible local
+   files in no pair against the visible shared files in no pair of the paired folder, by
+   name. These pairs have no registers written, and go through `rules` or `bytes` like
+   any.
+9. **Step 6** (`tombstones`). A tombstone whose `parent` resolves, through the local
+   folder merges, to a folder in `plan.through` is looked for by its name among the
+   paired shared folder's files.
+
+Then as before: step 3's registers, step 6, the rules and `bytes`, step 5, the copies and
+the members.
+
+A file or a tombstone outside `plan.through`, and a folder not below a pair through
+notes, is matched exactly as before. So a join where no folder was renamed or moved on
+one side plans what it planned before, except for B2's marks on a folder the joiner
+renamed or moved and the shared vault lacks.
+
+### In the code
+
+| Where | Change |
+|---|---|
+| `model/join.rs` | `JoinPlan.through: BTreeSet<FolderId>`, the local folders paired through notes or below such a pair. `Planner.noted`. `folders` split into `folders_by_path`, `folders_by_notes(&pairs)`, `folders_below`, `insert_folders` and `folder_registers`. Free functions `folders_above(s, view, id, first, exact)` and `children_of(entries, folders, dir)`. `match_below(&pairs)` for step 2 again. `tombstones` reads `plan.through`. `plan_join` in the order above |
+| `vault/join.rs` | `JoinReport.through`, the paths of `plan.through` in the joiner's view. After the commit, each pair in `plan.folders` moves the joiner's folder in `track.emitted` to the shared id, so the events diff reads it as a rename (the advisor's N7) |
+| `model/join.rs` tests, `vault/tests/join.rs` | The tests below |
+
+Its rows already re-key the joiner's folder record for every pair in `plan.folders`
+(`DeleteFolder(l)`, `PutFolder(s, path)`), and files following the view rename that
+folder on storage. No change to the vault document's format, persistence, the op log or
+the API.
+
+### Crash windows
+
+| Window | What happens |
+|---|---|
+| The join, before its commit | Nothing is stored. The plan is pure: the join runs again from the same states and makes the same pairs |
+| After the commit, before the joiner's folder is renamed on storage | The folder records were re-keyed in the commit. Files following the view rename the folder through the op log, and recovery at open finishes a rename cut off by a crash. `a_folder_renamed_before_the_join_crash_sweep` sweeps it |
+| A folder rename or move on one side, between its commit and its move on storage | Its registers commit with its op-log rows before the folder moves, and recovery at open finishes the move, so the join reads the registers the storage will match |
+
+### Tests
+
+| Test | Checks |
+|---|---|
+| `model::join` `step_4_pairs_folders_through_notes` | One case at a time. Paired: renamed there (the shared name kept); renamed here (the local name written over the shared `rev`); renamed on both (the shared name kept); moved here into a folder both have (the shared `parent` written); moved there (kept); two levels; a folder above moved before the note was made, on the joiner (the level above paired). Not paired above: the same move on the shared side (B1 (c)); a folder above moved after the note was made, on the joiner, into a renamed folder; a folder above never renamed whose name is not the first path's (B1 (b)). Not paired: the note moved into the folder on each side; a format-3 note under a folder renamed after it; votes that disagree. Paths first: a shared folder made at the old name. Votes before names below a pair (N2). Below a pair by name. B3: a note whose `parent` names a merged folder, moved or made in place (the walk stops at the keeper), and two notes in the two halves of a merged shared folder (one pair) |
+| `model::join` `step_2_runs_again_under_a_folder_paired_through_notes` | Under a pair through notes: an attachment with equal bytes, `Matched`; with other bytes, `Copied`, its copy in the shared folder; an empty note, R1; a note held as bytes with equal bytes, `Matched`; two notes with one first text, R0 each; a file in a subfolder below the pair, `Matched`; a local note the shared folder lacks, `Kept`, its `parent` the shared folder. The same files without the note that votes: all `Kept`, no folder paired |
+| `model::join` `step_6_reads_the_path_in_the_plan` | A tombstone in a folder paired through notes trashes the shared note at its genesis, and leaves an edited one (N6) |
+| `model::join` `a_folder_cycle_from_the_folder_registers_plans_stably` | N4: the planned registers hold a cycle, the view breaks it at the join's write, every note shows once, and the plan is the same twice |
+| `model::join` `a_join_with_no_folder_renamed_plans_as_before` | N8: the plan of a fixed fixture with no folder renamed hashes as `main` planned it before P1-02p and P1-02o, with `left_out` and `through`, both empty, taken out of the text (review 2's R2) |
+| `model::join` `folder_pairs_join_one_folder` | N1: the property test with known folder identities. `ROBSIDIAN_FOLDER_RUNS` (default 400) |
+| `vault/tests/join.rs` `a_folder_renamed_before_the_join_is_one_folder` | Done when (E32e), N7 and N10. A and B import `Archive/keep.md` and `Projects` with `Ideas.md`, `plot.png`, `Empty.md` (empty), `Bin.md` (not UTF-8, held as bytes on both, checked), `t1.md` and `t2.md` (one text) and `Assets/logo.png`. Variants: A renames `Projects` to `Work`; B does; A moves it into `Archive`; B does. B joins: every B entry is an alias of A's, no copy, `Ideas.md`, `t1.md` and `t2.md` R0, `Empty.md` R1, `through` B's folder and its `Assets`; B's folder events are one `FolderRenamed` when A renamed or moved it, none when B did. After converging, both devices show each file once at the new place, `folders()` and the storage's `dirs()` hold no `Projects` at the old place, each file's bytes are at its new path, and a rescan and a restart change nothing |
+| `vault/tests/join.rs` `a_folder_renamed_before_the_join_crash_sweep` | N10: a crash at every point of the join with A's rename and with B's move, on both backends |
+| `vault/tests/join.rs` `a_later_joiners_folder_rename_keeps_the_first_joiners` | B2: three devices, the shared name stays the first joiner's |
+| `vault/tests/join.rs` `e33_in_a_folder_renamed_on_one_side` | Q4: B deleted `Projects/Old.md`, A renamed `Projects` to `Work`: A's `Work/Old.md` at its genesis is trashed; edited, it stays |
+| `vault/tests/join.rs` `e32c_a_folder_renamed_on_one_side_still_matches` | Rewritten (N9): one folder `Work` on both devices, either way round, on storage too |
+| `vault/tests/join.rs` `a_later_joiner_still_reads_the_first_joiners_rename` | The folder variants now end at `Work/Ideas.md` with one folder `Work`, and C's `Projects` too when A had a `Work` of its own (Known limit 30) |
+| E27 to E33, E32a, E32b, E32d, the mixed fixture's rescan and crash sweep, two joiners, the P1-02i and P1-02s tests | Unchanged, and pass |
+| `join_random_runs` | Q6 and N8: `e/n6.md`, `e/a2.png` and a folder made at the old name, from a generator of their own; the model of the folder pair and of step 2 again in it; `through` checked against the model; one folder `f` after converging when paired and both folders otherwise, on the third device too. 64 runs must pair a folder through a note and leave one split |
+
+### Changes to other files
+
+| File | Change |
+|---|---|
+| `docs/design/document-model.md` | [Matching](document-model.md#matching) steps 2, 4 and 6; [Why step 4 pairs folders through notes](document-model.md#why-step-4-pairs-folders-through-notes); E32c and E32e; Known limit 23 removed with the convention; Known limit 30; the P1-02o requirement row; [Changes made by P1-02o](document-model.md#changes-made-by-p1-02o); [Advisor review (P1-02o)](document-model.md#advisor-review-p1-02o) |
+| `docs/plan/tasks-v1.md` | Nothing: the row's work and check are as written |
+
+### Checks
+
+```sh
+cargo fmt --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test -p robsidian-core --lib
+ROBSIDIAN_FOLDER_RUNS=5000 cargo test --release -p robsidian-core --lib folder_pairs_join_one_folder
+ROBSIDIAN_JOIN_RUNS=2000 cargo test --release -p robsidian-core --lib join_random_runs
+ROBSIDIAN_PROP_STRICT=1 ROBSIDIAN_PROP_RUNS=20000 ROBSIDIAN_PROP_START=0 cargo test --release -p robsidian-core --lib random_runs_converge
+cargo build -p robsidian-core -p robsidian-core-wasm --target wasm32-unknown-unknown
+```
+
+Results, on the tree merged with `main` after P1-02p and P1-02t: fmt and clippy are
+clean; the lib tests pass (476, 4 ignored); `folder_pairs_join_one_folder` passes 5,000
+runs in release; `join_random_runs` passes 2,000 runs in release, with 121 of B's joins
+paired through a note, 347 split, and 491 third joins; the strict runs 0 to 19,999 pass
+in release; the wasm32 build passes.
+
+Each part taken out alone fails a test (checked). The name check (B1 (b)), the shared
+side's bound (B1 (c)), the joiner's `rev` bound, the walk past a merged folder and the
+agreement: `step_4_pairs_folders_through_notes`. The step below a pair: that test and
+`step_2_runs_again_under_a_folder_paired_through_notes`. Step 2 again: the step 2 test,
+and `join_random_runs` (seed 14). Step 6 by folder id: `step_6_reads_the_path_in_the_plan`.
+The folder registers: the step 4 test and the cycle test. The registers written where
+both sides changed them: the step 4 test and the property test. The votes: the device
+tests, and `join_random_runs` (seed 0). B2's `name` mark:
+`a_later_joiners_folder_rename_keeps_the_first_joiners`. B2's `parent` mark: the
+property test (seed 10). The events map: `a_folder_renamed_before_the_join_is_one_folder`.
+The property test fails with (b) and (c) both taken out (seed 4741), and not with either
+alone, since each covers the other in its runs.
+
+### Plan review (P1-02o)
+
+The advisor's review of the plan, and what was done about each point, is the note's
+[Advisor review (P1-02o)](document-model.md#advisor-review-p1-02o). The questions this
+section asked were answered there: Known limit 30 for v1, with the wrong pair that
+remains and the outside rename (Q1); every vote must agree, merged folders resolved
+first (Q2); step 2 again matches notes of one name whatever their first paths (Q3); step
+6 in this row, by folder id (Q4); the joiner's folder rename as a user rename with no
+`rw` (Q5); the random joins extended, with a folder at the old name (Q6). The advisor's
+second review, of the finished diff, found nothing blocking; its five points are the
+table's "Review 2" row.
