@@ -50,6 +50,7 @@ pub(crate) async fn open(config: VaultConfig) -> Result<Vault> {
         listeners: HashMap::new(),
         reported: BTreeSet::new(),
         revived: BTreeSet::new(),
+        aliases: loaded.aliases.into_iter().collect(),
         track: model::Tracking::default(),
     };
     m.index_records();
@@ -84,6 +85,14 @@ pub(crate) async fn open(config: VaultConfig) -> Result<Vault> {
     // every handle, or closing, stops them.
     let weak = Arc::downgrade(&inner);
     inner.spawn(async move {
+        // The conflict copies a join made, until they are acknowledged: a crash after the
+        // join's commit loses its result, not its warning.
+        if let Some(cx) = weak.upgrade()
+            && let Ok(copies) = cx.config.state.read(persist::join_copies).await
+            && let Some((_, first)) = copies.into_iter().next()
+        {
+            cx.warn(&super::join::copies_warning(first));
+        }
         let result = super::scan::scan_weak(&weak).await;
         match (result, weak.upgrade()) {
             (_, None) => return,

@@ -131,8 +131,10 @@ fn entry_events(
             .iter()
             .any(|(f, t)| moved(from, f, t).as_ref() == Some(to))
     };
+    // An id resolves through its local alias first (the join), then its twin group.
+    let resolve = |id: crate::api::FileId| new.resolve(m.unalias(id));
     for id in old.files.keys() {
-        let keeper = new.resolve(*id);
+        let keeper = resolve(*id);
         if !new.files.contains_key(id) && keeper != *id && new.files.contains_key(&keeper) {
             events.push(Event::FileIdReplaced {
                 old: *id,
@@ -148,7 +150,7 @@ fn entry_events(
         let from = old.files.get(id).or_else(|| {
             old.files
                 .iter()
-                .find(|(l, _)| !new.files.contains_key(l) && new.resolve(**l) == *id)
+                .find(|(l, _)| !new.files.contains_key(l) && resolve(**l) == *id)
                 .map(|(_, from)| from)
         });
         match from {
@@ -172,7 +174,7 @@ fn entry_events(
         if new.files.contains_key(id) {
             continue;
         }
-        let keeper = new.resolve(*id);
+        let keeper = resolve(*id);
         if keeper != *id && new.files.contains_key(&keeper) {
             continue;
         }

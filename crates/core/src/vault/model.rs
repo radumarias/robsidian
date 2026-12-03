@@ -104,6 +104,8 @@ pub(crate) struct Model {
     pub(crate) reported: BTreeSet<FileId>,
     /// Resurrections already reported with a `resurrected` warning.
     pub(crate) revived: BTreeSet<FileId>,
+    /// Local aliases (the join): an id the join replaced, to the shared entry it became.
+    pub(crate) aliases: BTreeMap<FileId, FileId>,
     /// What keeps memory and private state in step, and what is warned about once.
     pub(crate) track: Tracking,
 }
@@ -165,6 +167,19 @@ pub(crate) fn load_vault(env: &dyn Env, stored: Option<&StoredDoc>) -> Result<Va
 }
 
 impl Model {
+    /// The entry an id a caller gave stands for before twin groups: a local alias's
+    /// target, or the id itself. One step: a vault is joined once, and an alias's target
+    /// is a shared id, never aliased itself.
+    pub(crate) fn unalias(&self, id: FileId) -> FileId {
+        self.aliases.get(&id).copied().unwrap_or(id)
+    }
+
+    /// The visible entry an id a caller gave answers for: its alias first, then that
+    /// entry's twin group (E17).
+    pub(crate) fn resolve(&self, id: FileId) -> FileId {
+        self.vault.view.resolve(self.unalias(id))
+    }
+
     /// The note's document, loaded from state on first use.
     pub(crate) async fn note(&mut self, id: FileId) -> Result<&mut NoteState> {
         if !self.notes.contains_key(&id) {
@@ -385,7 +400,9 @@ impl Model {
                     rebased.push(*doc);
                     *doc
                 }
-                Row::EnsureDoc { doc, .. } => *doc,
+                Row::EnsureDoc { doc, .. } | Row::ReplaceDoc { doc, .. } => *doc,
+                Row::RekeyDoc { to, .. } => DocKey::Note(*to),
+                Row::DropDoc(id) => DocKey::Note(*id),
                 _ => continue,
             };
             if !touched.contains(&doc) {
@@ -657,6 +674,38 @@ impl Model {
                 self.folders.remove(&id);
             }
             Mirror::Attached(attached) => self.attached = attached,
+            Mirror::Replace(id, dirty) => {
+                self.notes.remove(&id);
+                self.stored.insert(id);
+                if dirty {
+                    self.dirty.insert(id);
+                } else {
+                    self.dirty.remove(&id);
+                }
+            }
+            Mirror::Rekey(from, to) => {
+                // Loaded again from state on first use, with whatever rows follow.
+                self.notes.remove(&from);
+                self.notes.remove(&to);
+                if self.stored.remove(&from) {
+                    self.stored.insert(to);
+                }
+                if self.dirty.remove(&from) {
+                    self.dirty.insert(to);
+                }
+                // The same document under its new key: its sessions keep listening.
+                if let Some(list) = self.listeners.remove(&from) {
+                    self.listeners.entry(to).or_default().extend(list);
+                }
+            }
+            Mirror::Drop(id) => {
+                self.notes.remove(&id);
+                self.stored.remove(&id);
+                self.dirty.remove(&id);
+            }
+            Mirror::Alias(old, new) => {
+                self.aliases.insert(old, new);
+            }
             Mirror::Base(DocKey::Vault, ..) | Mirror::Rebase(DocKey::Vault, _) | Mirror::None => {}
         }
     }
@@ -678,6 +727,11 @@ enum Mirror {
     File(FileId, Option<DiskRecord>),
     Folder(FolderId, Option<VaultPath>),
     Attached(bool),
+    /// A note document replaced (the join); whether its tail is not empty.
+    Replace(FileId, bool),
+    Rekey(FileId, FileId),
+    Drop(FileId),
+    Alias(FileId, FileId),
     None,
 }
 
@@ -696,7 +750,18 @@ impl Mirror {
             Row::PutFolder(id, path) => Self::Folder(*id, Some(path.clone())),
             Row::DeleteFolder(id) => Self::Folder(*id, None),
             Row::SetAttached(a) => Self::Attached(*a),
-            Row::EnsureDoc { .. }
+            Row::ReplaceDoc {
+                doc: DocKey::Note(id),
+                tail,
+                ..
+            } => Self::Replace(*id, !tail.is_empty()),
+            Row::RekeyDoc { from, to } => Self::Rekey(*from, *to),
+            Row::DropDoc(id) => Self::Drop(*id),
+            Row::PutAlias(old, new) => Self::Alias(*old, *new),
+            Row::ReplaceDoc { .. }
+            | Row::JoinCopies(_)
+            | Row::AckJoin
+            | Row::EnsureDoc { .. }
             | Row::SetCandidate { .. }
             | Row::OpBegin(_)
             | Row::OpEnd(_)

@@ -138,7 +138,7 @@ pub(crate) async fn apply_items(
     }
     for id in touched {
         cx.emit(&crate::api::Event::FileChanged {
-            id: m.vault.view.resolve(id),
+            id: m.resolve(id),
             origin: Origin::Sync,
         });
     }

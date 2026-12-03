@@ -13,15 +13,15 @@ use crate::vault::DocSession;
 use crate::vault::model::NoteSignal;
 
 /// An editor's side of a session: a document built from the snapshot, as `yjs` builds it.
-struct Editor {
-    session: DocSession,
+pub(super) struct Editor {
+    pub(super) session: DocSession,
     doc: Doc,
     text: TextRef,
-    lineage: LineageId,
+    pub(super) lineage: LineageId,
 }
 
 impl Editor {
-    fn open(d: &Device, id: FileId) -> Self {
+    pub(super) fn open(d: &Device, id: FileId) -> Self {
         let (session, snapshot) = d.run(d.vault.open_doc(id)).expect("open_doc");
         let (doc, text) = Self::build(d, &snapshot);
         Self {
@@ -44,12 +44,12 @@ impl Editor {
         (doc, text)
     }
 
-    fn string(&self) -> String {
+    pub(super) fn string(&self) -> String {
         self.text.get_string(&self.doc.transact())
     }
 
     /// Types `s` at `index` and returns the update the editor would send.
-    fn type_at(&self, index: u32, s: &str) -> Vec<u8> {
+    pub(super) fn type_at(&self, index: u32, s: &str) -> Vec<u8> {
         let before = self.doc.transact().state_vector();
         {
             let mut txn = self.doc.transact_mut();
@@ -58,12 +58,19 @@ impl Editor {
         self.doc.transact().encode_diff_v1(&before)
     }
 
-    fn send(&self, d: &Device, update: Vec<u8>) -> crate::Result<()> {
+    pub(super) fn send(&self, d: &Device, update: Vec<u8>) -> crate::Result<()> {
         d.run(self.session.apply_update(self.lineage, update))
     }
 
+    /// Applies an update the core sent, as `receive` does.
+    pub(super) fn apply(&self, update: &[u8]) {
+        let mut txn = self.doc.transact_mut_with("core");
+        txn.apply_update(Update::decode_v1(update).expect("update"))
+            .expect("apply");
+    }
+
     /// Every event queued now.
-    fn events(&self, d: &Device) -> Vec<DocEvent> {
+    pub(super) fn events(&self, d: &Device) -> Vec<DocEvent> {
         d.settle();
         let stream = self.session.events();
         let mut out = Vec::new();
@@ -75,7 +82,7 @@ impl Editor {
 
     /// Applies what the core sent, as the web editor does: updates with the core's origin,
     /// a `Reset` by its lineage. Returns the origins of the updates.
-    fn receive(&mut self, d: &Device) -> Vec<Origin> {
+    pub(super) fn receive(&mut self, d: &Device) -> Vec<Origin> {
         let mut origins = Vec::new();
         for event in self.events(d) {
             match event {

@@ -114,7 +114,10 @@ pub(crate) async fn after_change(
         repairs.retain(
             |r| !matches!(r, Repair::NoteMerge { loser, .. } if merged.written.contains(loser)),
         );
-        let again = super::files::follow(cx, m).await?;
+        // E34: files whose bytes lost a concurrent change become copies; the view is
+        // computed again with them.
+        let copied = super::attachments::copies(cx, m).await?;
+        let again = super::files::follow(cx, m).await? || copied;
         // Text a member brought to a trashed or deleted keeper may be past its `gone`:
         // the view is computed again, so the keeper comes back in this step and not with
         // the next change.
@@ -123,11 +126,14 @@ pub(crate) async fn after_change(
         }
     }
     for event in super::events::diff(m, &old, &origin) {
-        if let crate::api::Event::FileIdReplaced { old, .. } = &event {
-            // Sessions on the old id may now belong on the keeper's document.
-            m.signal(*old, &super::model::NoteSignal::Retarget);
-        }
         cx.emit(&event);
+        if let crate::api::Event::FileIdReplaced { old, new } = &event {
+            // Sessions on the old id may now belong on the keeper's document, and those
+            // the join moved with a re-keyed document take the new id; they hear of it
+            // after the client was told the new id.
+            m.signal(*old, &super::model::NoteSignal::Retarget);
+            m.signal(*new, &super::model::NoteSignal::Retarget);
+        }
     }
     report(cx, m, &old, &repairs);
     m.track.emitted = m.vault.view.clone();

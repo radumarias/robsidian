@@ -855,8 +855,9 @@ never synced stays provisional, which costs nothing beyond the first texts below
    Its provisional vault document is then dropped and replaced ids are kept as local
    aliases. Its local `VaultId` is never replaced: it keys the device's private state, and
    the account side names the shared vault with its own id (P4-01). While it attaches, the joiner
-   first applies everything open editors have sent, then holds their sessions read-only
-   until it is done, so that no edit is made against a document it is about to replace.
+   first applies everything open editors have sent and writes every note's file. The UI
+   holds open editors read-only until it is done (P4-08): an update made against a
+   document the join replaces is refused with `lineageChanged`.
 3. **After attaching**, a note's history is created by the device that creates the note,
    with a content-addressed genesis, so that two devices creating a note from the same
    text create the same history.
@@ -874,52 +875,59 @@ text. The first texts are dropped once the vault is attached. R2 needs them.
 ```rust
 /// Pure: no I/O. Ids, client ids and the date in conflict-copy names come from `env`,
 /// so a seeded `ManualEnv` gives the same plan every time.
-fn plan_join(local: &Provisional, shared: &Shared, env: &dyn Env) -> JoinPlan;
+fn plan_join(local: &Provisional, shared: &Shared, case: CaseMode, env: &dyn Env)
+    -> Result<JoinPlan>;
 
 struct Provisional {
-    vault: Vec<u8>,                          // the provisional vault document, scanned
-    notes: BTreeMap<FileId, LocalNote>,
-    deleted: Vec<(VaultPath, Option<u64>)>,  // deleted while provisional: path, genesis
+    snapshot: Snapshot, view: View,          // the provisional vault, scanned
+    notes: BTreeMap<FileId, LocalNote>,      // every note with a document, live or not
+    records: BTreeMap<FileId, Record>,       // each file here: its hash and size
 }
-struct LocalNote { state: Vec<u8>, first: String, text: String, file_hash: Hash }
+struct LocalNote { state: Vec<u8>, first: Option<String> }  // first: None at genesis
 struct Shared { vault: Vec<u8>, notes: BTreeMap<FileId, Vec<u8>> }
 
 struct JoinPlan {
     vault: Vec<u8>,                          // one update to the shared vault document
-    notes: Vec<(FileId, NotePlan)>,          // by shared id
-    copies: Vec<ConflictCopy>,               // R3 and attachment copies: source, path, ids
-    files: Vec<(VaultPath, FileId)>,         // local files to move, write or overwrite
-    aliases: Vec<(FileId, FileId)>,          // local id -> shared id
-    warning: Option<Warning>,                // one conflictCopy warning listing every copy
+    notes: BTreeMap<FileId, NotePlan>,       // by shared id
+    local: BTreeMap<FileId, LocalPlan>,      // by local id
+    folders: BTreeMap<FolderId, FolderId>,   // local folder -> shared folder
+    copies: Vec<ConflictCopy>,               // R3 and file copies, in path order
+    trashed: Vec<FileId>,                    // step 6
+    rules: BTreeMap<FileId, (Rule, Vec<Applied>)>,
 }
 enum NotePlan {
-    KeepLocal,                               // R0: apply the shared state; lineage kept
-    TakeShared,                              // R1, or R2 with no hunk to take
-    TakeSharedWithEdit { update: Vec<u8> },  // R2: one update on the shared document
-    TakeSharedWithCopy,                      // R3: the local text is in `copies`
+    KeepLocal { local, apply },              // R0: apply the shared state; lineage kept
+    Take { local, rule, base, tail, applied }, // R1, R2: the base and tail to store
+    TakeWithCopy { local, copy },            // R3: the local text is in `copies`
 }
+enum LocalPlan { Matched(shared), Copied { alias, copy }, Kept, Dropped(Option<alias>) }
 ```
 
-The joiner applies a plan in this order, each step committed with a progress mark in the
-same private-state transaction (decision 16), so that a restart resumes after the last
-mark and never makes an edit twice:
+The joiner commits a plan in one private-state transaction: the vault document replaced
+by the shared one with the plan's update; each matched note's document kept under the
+shared id (R0) or taken (R1, R2: the base and tail the plan names); every other shared
+document stored as received; each note copy's document; disk records re-keyed or given to
+the copies; the local aliases; folder ids; the list of copies; and `attached`. Files then
+follow the view through the op log, as after any remote change: a copy's file is the
+local file, moved to the copy's name with its bytes and envelope, and the shared notes'
+files are written after it, an R3 note's in the envelope its local file had. A crash
+before the commit leaves the provisional vault as it was, and the join runs again from
+the start; one after it is finished by the op log and the after-change step at open. No
+step changes a file that private state does not already describe, so there is no
+half-applied plan to resume and no edit is made twice (decision 16).
 
-1. **Conflict copies.** For each, check first that the local file's hash still equals
-   `file_hash` (if not, plan that note again); skip it when a file with the same bytes
-   already sits at a conflict-copy path (an interrupted earlier run); otherwise write the
-   copy's file and its document. These are durable before any local file is overwritten.
-2. **The shared vault document**: its update, with the copies' entries, and the local
-   aliases.
-3. **Each note**: its `NotePlan`.
-4. **Local files**: moved, written and overwritten last.
+The join is refused, retryably (`busy`), while a note cannot be written first or a
+matched shared note's document has not arrived.
 
 ### Matching
 
 1. Scan the local storage, so that the provisional state is current (before planning).
 2. Match each local file to the visible shared file at the same path (exact, then by key).
+   Only visible entries are matched, so a twin group meets the join through its keeper.
 3. Among the files still unmatched on both sides, match a local note to a shared note
    with the same non-null genesis when each is the only one with it on its side. This
-   finds a note renamed on one side before attaching (E32). For its `name` and `parent`
+   finds a note renamed on one side before attaching (E32), and also pairs two notes made
+   from one text that no one renamed (Known limit 17). For its `name` and `parent`
    registers, one at a time:
    - local `base` 0 (the joiner never changed it): adopt the shared value; the joiner's
      file moves (E32a);
@@ -932,22 +940,32 @@ mark and never makes an edit twice:
 6. A note the joiner deleted while provisional is matched to a shared note by the path it
    had and its genesis. If that shared note's document is at its genesis, the joiner
    trashes it in the shared vault (E33). If the shared note was edited, the delete is
-   dropped: an edit wins over a concurrent delete.
+   dropped: an edit wins over a concurrent delete. A note deleted while provisional is
+   never uploaded: its document and record are dropped, its file stays in `.trash/`, and
+   when it was matched its id is an alias of the shared note.
 7. For each matched note, apply the first rule that fits. In these comparisons a null
-   genesis stands for the empty text.
+   genesis stands for the empty text. The shared document, its text and its state are
+   the note's merged with every member of its written group (the marks in the vault
+   document): what the twin merges give it. A merge the view decided and nobody wrote
+   moves no text ([Twin groups](#twin-groups), rule 4), so the keeper's own document is
+   read then.
 
 | Rule | When | What the joiner does | Lineage |
 |---|---|---|---|
 | R0 | Local and shared `genesis` are equal and not null, and the local document is at its genesis | Keep the local document and apply the shared state to it. It holds nothing the shared one lacks, so it uploads nothing (E27) | kept |
 | R1 | Local text equals shared text | Take the shared document. Nothing to diff (E28a, E29) | new |
-| R2 | A common base is known, and `merge_text(base, shared text, local text)` does not conflict. The base is: the first text, when the genesis ids are equal; the shared text, when `genesis_id(shared text)` equals the local genesis (the shared note still holds the joiner's first text); the local text, when `genesis_id(local text)` equals the shared genesis (the joiner holds the shared note's first text, so its file is an ancestor of the shared note) | Take the shared document and apply the hunks taken as one update with origin `"sync"`, made on a scratch copy with a fresh client id. There may be none (E28, E28b, E28c, E30, E30a) | new |
+| R2 | A common base is known, and `merge_text(base, shared text, local text)` does not conflict. The base is: the first text, when the genesis ids are equal; the shared text, when `genesis_id(shared text)` equals the local genesis (the shared note still holds the joiner's first text); the local text, when `genesis_id(local text)` equals the shared genesis (the joiner holds the shared note's first text, so its file is an ancestor of the shared note). Genesis ids are content-addressed, so the bases known are one text, except when each side's text is the other side's first text: no base is known then | Take the shared document and apply the hunks taken as one update with origin `"sync"`, made on a scratch copy with a fresh client id. There may be none (E28, E28b, E28c, E30, E30a). The stored base is the base's state, which the shared document holds | new |
 | R3 | Otherwise | Take the shared document at the path, and create a new note `stem (conflict YYYY-MM-DD).md` holding the local text, the date being today's UTC date (E28c, E31) | new |
 
-All conflict copies of one join are reported in one `Warning` (`conflictCopy`) that lists
-them.
+A join sends one `Warning` (`conflictCopy`) with its first copy's path, in path order, and
+its result lists every copy. The list is kept in private state, and the warning is sent
+again at each open until the copies are acknowledged.
 
-Attachments: equal `hash` takes the shared entry; otherwise the shared one stays and the
-local file becomes a conflict copy.
+Files without a document (attachments, notes held as bytes): an equal `hash` takes the
+shared entry; otherwise the shared one stays and the local file becomes a conflict copy of
+its own kind. A matched pair where one side is a note with a document and the other is
+bytes gives a copy of the local file in its own form too. Until P4-09 brings the shared
+bytes, the path of a copied file is empty on the joiner.
 
 ### Why R0 is limited to a local history at its genesis
 
@@ -975,7 +993,9 @@ text, which is one case of R2.
 
 1. **In bulk, when a device attaches to a synced vault.** Each local file matched in steps
    2 or 3 takes the shared id. These local ids were never uploaded. The joiner keeps a
-   local alias from each old id to the new one.
+   local alias from each old id to the new one: the shared entry it was matched to (for
+   R3 and a file copy, the shared entry at the path; for a tombstone, the shared note step
+   6 found). An alias is one step and is never removed: a vault is joined once.
 2. **At any later time, when two files created at one path are merged** (the view's merge
    rule): the same daily note created offline on two devices (E5), or the same
    attachment added on two. The loser's id may already be uploaded. Its mark
@@ -983,10 +1003,12 @@ text, which is one case of R2.
    keeper. When a group gains a member that comes first, the old keeper's id is replaced
    by that member's too (E5a).
 
-Never otherwise. Each replacement sends `FileIdReplaced { old, new }` and a `Reset` to
-sessions of the old id. Every API call that takes a `FileId` resolves it first through the
-local aliases to its entry, then through that entry's twin group to the keeper, and fails
-with `NotFound` only when neither finds a live or trashed entry (E17).
+Never otherwise. Each replacement sends `FileIdReplaced { old, new }`, before any message
+keyed by the new id, and a `Reset` to sessions of the old id, except after R0: the
+joiner's document keeps its lineage under the new id, and its sessions go on (E27).
+Every API call that takes a `FileId` resolves it first through the local aliases to its
+entry, then through that entry's twin group to the keeper, and fails with `NotFound` only
+when neither finds a live or trashed entry (E17).
 
 ## Deletion and tombstones
 
@@ -1001,7 +1023,7 @@ with `NotFound` only when neither finds a live or trashed entry (E17).
 | Other automatic edits and a delete at once | L3 fixes, the application of a twin merge and a join's edit do bring the note back: the last two carry user text, and L3 fixes are rare | |
 | A twin merged while it is deleted, trashed or restored, or edited past its delete | The merge stands: the mark is not in `state`, and a member's `state` is not read. Its edits go to the keeper; a delete of the keeper itself stands unless they are past it ([Twin groups](#twin-groups)) | E5b |
 | An edit that only deletes text, at the same time as the delete | Deleting text adds no item and does not move the state vector (checked), so the note stays deleted | |
-| Attachment changed and deleted at once | The change wins: a `hash` different from `gone` brings it back | |
+| Attachment changed and deleted at once | The change wins: a `hash` different from `gone` brings it back. Not built yet (Known limit 15) | |
 | A device receives a delete while its file has an outside change not yet merged | It merges the change first. That change is past `gone`, so the note comes back | |
 | Restore from trash | `state ["live"]`; the file moves back; clash rules apply | |
 | Folder delete and a new file in it at once | The new file stays; the folder shows again (view step 3) | E12 |
@@ -1041,8 +1063,16 @@ Every file whose extension is not `md` (compared without case) is an attachment.
    `seen` (the winner had not seen its version). It writes its bytes as a new attachment
    `stem (conflict YYYY-MM-DD).ext` (UTC date). Only it holds those bytes for certain, so only it
    does this (E34). A winner that wrote more than 8 times after seeing the loser's version
-   causes one needless conflict copy, never a lost version.
-4. Two attachments added at one path with the same hash are merged (E35).
+   causes one needless conflict copy, never a lost version. The device knows its write
+   from its disk record, which holds the hash of the bytes it wrote or read: after every
+   vault change, a visible file with no document whose record's hash is neither the
+   register's nor in its `seen` becomes the copy. Its record and file move to the copy's
+   entry, so the check fires once, and the original's path stays empty there until P4-09
+   fetches the winner's bytes. Bytes fetched from another device are not this device's
+   writes: P4-09 marks their records so that they make no copy.
+4. Two attachments added at one path with the same hash are merged with a mark (E35). A
+   member whose bytes its device changed after the merge, before it saw the merge, is
+   hidden with the member; that device keeps its bytes as a copy, as in rule 3.
 5. How the bytes travel is P4-09's. P4-02 must not use the plain SHA-256 to address blobs
    on the server, where it would let the server confirm a guessed file.
 
@@ -1621,12 +1651,14 @@ of the shared note and the base is B's text. Every hunk is A's; nothing is appli
 Before: A imported `Plan.md` as `v1` and edited it to `v1a` (shared). B's copy had been
 edited in Obsidian to `v1b` before B imported it (genesis `g(v1b)`).
 Operation: B attaches on 2 December 2026 (UTC).
-After: R3 (checked). B first writes `Plan (conflict 2026-12-02).md` holding `v1b`, a new
-note with its own id and genesis, after checking that its `Plan.md` still has the hash it
-planned with. Then it takes the shared document at `Plan.md` (its file now holds `v1a`).
-One `Warning` (`conflictCopy`) lists every copy the join made. Nothing is lost and nothing
-is doubled. Had an earlier run of the join stopped after writing the copy, the second run
-finds a copy with the same bytes and does not make another.
+After: R3 (checked). B's file becomes `Plan (conflict 2026-12-02).md`: it is moved, with
+its bytes and envelope, and its disk record goes to the copy, a new note holding `v1b`
+with its own id and genesis. Then B takes the shared document at `Plan.md` and writes its
+file (`v1a`) in that envelope. One `Warning` (`conflictCopy`) names the copy, and the
+join's result lists every copy. Nothing is lost and nothing is doubled. The join commits
+in one transaction: a crash before it leaves B provisional and the join runs again; one
+after it is finished by the op log at open. A link `[[Plan]]` in another note is not
+rewritten: the copy is a new entry, not a rename.
 
 **E32. A note renamed by the joiner before attaching.** [P1-02d]
 Before: shared `f:a {name ["Ideas.md", 1, 0, user], genesis g1}`. B imported the same file
@@ -1772,6 +1804,25 @@ not reused.
 13. On a device where a twin group's keeper is trashed and has no file, a member's file
     stands for nothing: it is removed, not moved into `.trash/`, as before P1-02e. Its
     text is in the keeper's document, and a restore writes the keeper's file from it.
+14. A note the creator deleted before attaching, which a joiner still holds unchanged,
+    comes back: the shared entry is a tombstone, so the joiner's file matches nothing and
+    joins the vault as a new note, which then appears on the creator. Nothing is lost.
+    Step 6 of [Matching](#matching) handles only the other direction.
+15. "Attachment changed and deleted at once: the change wins" ([Deletion and
+    tombstones](#deletion-and-tombstones)) is not built: `past_gone` looks at notes only.
+    Once devices sync, a permanent delete that races a change of an attachment can
+    remove the only copy of the changed bytes: the device that wrote them finds its own
+    record unchanged, confirms it, and removes the file. It is left to a row of its own,
+    which P4-08 and P4-09 need.
+16. After R3, the envelope the shared note's file takes from the joiner's file (its line
+    endings and BOM) is kept in memory only. A crash between the join's commit and the
+    first write of that file leaves it with `\n` line endings and no BOM, while the copy
+    keeps the user's envelope. Nothing is lost.
+17. Step 3 of [Matching](#matching) pairs two unmatched notes with the same non-null
+    genesis, each the only one with it on its side, even when neither side recorded a
+    rename. Two unrelated notes made from the same template text under different names
+    then become one note: no text is lost, but a note is. A later row decides whether
+    step 3 needs a rename on one side.
 
 ## Changes this note asks of core-api.md
 
@@ -1825,10 +1876,12 @@ not reused.
 | P1-05a | Apply core updates with the `CORE` symbol origin, never `null`; leave CodeMirror's `history()` out; handle `Reset` by lineage; keep the `Y.Text` free of `\r` |
 | P1-08a | L1 to L4: segment-only rewrites replaced whole, `rw` ranges in the register, trashed and deleted notes skipped, the journal with the produced path, the L3 trigger on a changed path, each note's rewrite committed with its progress mark. Built: L1, L2, L4, `rw`, E7a, one commit for the rename and its rewrites; the journal and L3 (E37, E38) are left to P1-08c |
 | P1-08c | The journal and L3 (E37, E38). L3 also covers two cases of twin groups (E5a, after P1-02e): a renamed entry that became a member of a group whose keeper is another entry, whose rename is dropped, so that its own spans take the keeper's segment, as after a repair (Known limit 10); and a link rewritten in two twins before the mark that joins them arrived, which reads both new names run together once the group forms (Known limit 12) |
-| P1-02d | The join as a function and its application with progress marks, local aliases, attachment conflict copies and merges (E17's alias half, E27 to E35). E35's merge is a mark. A local alias resolves first to its entry, then through that entry's twin group. An attachment twin whose bytes a device changed after the merge, before it saw the merge, is hidden with its member; P1-02d decides whether that device writes its bytes as a conflict copy, as in E34 |
+| P1-02d | Built: the join as a function and its application in one transaction, local aliases, attachment conflict copies and merges (E17's alias half, E27 to E35), as in [Changes made by P1-02d](#changes-made-by-p1-02d). E35's merge is a mark. A local alias resolves first to its entry, then through that entry's twin group. An attachment twin whose bytes a device changed after the merge, before it saw the merge, is hidden with its member, and that device writes its bytes as a conflict copy, as in E34 |
 | P1-02f | Twin groups are part of the view. Written groups only grow, but the view's groups also hold merges decided and not written, which dissolve when a twin is renamed before its mark: an incremental view handles both, a mark that names an entry not arrived yet (it joins nothing until the entry comes), and a keeper switch, which gives a whole group a new path and id at once. It leaves members out of the trashed notes it looks at, and counts every member's `rw` ranges for the keeper |
 | P1-02c | Random edits, renames, moves, folder operations, deletes, outside changes, imports and (once P1-02d is merged) joins across several replicas, checking I1 to I7. Outside changes are events of one device; a folder-sync tool between devices is not modelled, since E26a (d) is a known limit. Each random insert carries a unique marker token, and I2 is checked as "every marker appears at most once" |
 | P4-02 | Ids, names, genesis ids, client ids and state vectors stay inside the AEAD envelope; the creator uploads its state as it is and joiners never upload a provisional vault document; every attached device holds the document of every live note and of every member of a twin group whose keeper is live, whatever the member's own state; a fetch of one note's pending updates with a bounded wait (step 4); tombstoned notes' histories kept until purged, a member's history only once it has been applied everywhere, and an entry that carries a mark or that a mark names never purged; compaction merges updates and never restarts a history; a way to know that every device has seen an update (tombstone purge, journal expiry); blob addresses that do not reveal a plain content hash; a twin merge's mark and the keeper's update made with it are one commit, the outbox uploads a commit's vault update no later than its note updates, and the inbox applies vault updates before note updates. A device that gets the note update first shows the copied text in two notes until the mark arrives: that is transient, and P4-12 does not count it as a failure. A delayed mark strands nothing |
+| P4-08 | A join through `attach_as_joiner` once the first download has brought the shared vault document and every note document. Open editors are held read-only while it runs: an update sent between its flush and the `Reset` is refused with `lineageChanged`. A join refused as `busy` is retried. The join's copies, from its result or `join_copies`, are shown and then acknowledged (`acknowledge_join`); until then each open sends their warning again |
+| P4-09 | A disk record for bytes fetched from another device is marked as fetched, and E34's check skips it, so that only the device that wrote bytes copies them (rule 3 of [Attachments](#attachments)). A rule for a file that appears at an attachment's path while its entry has no record there: after E34's copy or a join's, the path is empty until the fetch, and embeds of it do not show meanwhile |
 | P4-12 | E6a and E26a with sync; joins under dropped and repeated messages. A twin merge's copied text shown in two notes while its mark is on its way (P4-02's row) is transient, not a failure |
 | S-01 | A person a note is shared with learns its genesis id, and with it can confirm a guess of the note's first text, even if that text was later deleted. The sharing spec decides whether a shared note starts a new history from its current text |
 
@@ -1925,6 +1978,30 @@ and 9, which P1-02c's random runs had found, with the design in
 | 7 | A loser's disk record went to the keeper only when the file was at the keeper's path already | A member's file moves to the keeper's path when the keeper has no file here, and its record follows | A rename of the twin left the file elsewhere; it was removed and the keeper's written anew, losing its envelope (E5a on B) |
 | 8 | `meta.format` 1 | 2; a format-1 file `state ["merged", into]` reads as `live` with a mark that keeps `into` the keeper | Marks are a new shape of the document |
 
+## Changes made by P1-02d
+
+P1-02d ([#161](https://github.com/radumarias/robsidian/issues/161)) made these changes,
+which settle or change the join, aliases and attachment copies as the
+[implementation plan](document-model-impl-plan.md#attaching-p1-02d) builds them. They were
+proposed before the code and revised after the [advisor's review](#advisor-review-p1-02d);
+the sections above say the same.
+
+| # | Was | Now | Why |
+|---|---|---|---|
+| 1 | The joiner applies its plan in four steps, each with a progress mark (`dm_join`), so that a restart resumes after the last one | The plan is committed in one private-state transaction: the vault document replaced, note documents taken, kept or re-keyed, disk records re-keyed or given to the copies, aliases, folder ids, the list of copies and `attached`. Files then follow the view through the op log, as after any remote change. `dm_join` keeps only the list of copies | No step changes a file that private state does not already describe, so a crash before the commit leaves the provisional vault as it was, and one after it is finished by the op log at open. No edit is made twice, and there is no half-applied plan to resume |
+| 2 | R3 and an attachment with another hash: write the copy's file after checking the local file's hash, skip a copy with the same bytes left by an earlier run, then overwrite the file at the path | The local file is the copy: its disk record goes to the copy's entry and files following the view move it to the copy's name, bytes and envelope kept. The shared note's file is then written at the path, in that envelope. A change made to the file meanwhile is merged into the copy, whose record it now has | Nothing is written twice and no check is needed. With point 1 there is no earlier run whose copy could be found (E31). The file at the path keeps the line endings and BOM the user's file had |
+| 3 | `plan_join(local, shared, env) -> JoinPlan`, with `deleted` paths, local texts and file hashes in `Provisional`, and a list of files to move | `plan_join(local, shared, case, env) -> Result<JoinPlan>`. `Provisional` holds the vault's snapshot and view, each note's state and first text, and each disk record's hash; texts, genesis ids and the paths of notes deleted while provisional are read from them. The plan names, by shared id, the rule, the base and tail to store and the hunks applied; files to move follow from the view | Step 2 matches by key where storage ignores case; an update that does not decode, or a matched note whose shared document is missing, is an error |
+| 4 | R2: "apply the hunks taken as one update" | The bases known are one text (genesis ids are content-addressed), except when each side's text is the other side's first text: then no base is known and R3 applies. The note's stored base is the base's state, which the shared document holds, and its tail the shared state and the hunks' update; the file is written at once | [What the core keeps](#what-the-core-keeps-for-each-note): after a merge by hunks whose write is pending, the base is an ancestor of the file and of the document. In the crossing case the two bases give different merges |
+| 5 | Twin groups came after the join was written | Only visible shared files are matched, so a group meets the join through its keeper. Every decision reads the keeper's document merged with each member of its written group (the marks); a merge the view decided and nobody wrote moves no text. Members' documents are stored as received. The join's new entries have `rev` R (the shared `max_rev` + 1) and `base` 0 | A rule that read the keeper alone could keep the joiner's text over a member's (R1, R0) or trash a note a member had edited (E33). Reading an unwritten merge would put a member's text in the keeper before its mark, which a rename can then dissolve (Twin groups, rule 4) |
+| 6 | "The joiner keeps a local alias from each old id to the new one" | An alias is one step, to the shared entry the old id was matched to (for R3 and a file copy, the shared entry at the path), never removed. Every call resolves the alias first and then the entry's twin group (E17) | A vault is joined once, so aliases do not chain |
+| 7 | Notes deleted while provisional: only step 6 | They are not uploaded. A tombstone matched in step 6 is aliased to its shared note; every local tombstone's document and record are dropped, and its file stays in `.trash/` as a plain file | They were never shared, and a restore on the joiner reads the shared document |
+| 8 | Attachments at a join: equal hash takes the shared entry, else a copy | Also notes held as bytes, compared by hash; and a pair where one side has a document and the other bytes is a copy of the local file in its own form. Until P4-09 brings the shared bytes, the path of a copied file is empty on the joiner | They have no document to compare; such a pair was otherwise refused for good |
+| 9 | One `conflictCopy` warning per join, listing every copy | One warning with the first copy's path in path order; the join's result lists every copy for P4-08 to show. The list is kept until acknowledged, and each open sends the warning again | A `CoreError` holds one path. A crash after the commit would otherwise lose the warning |
+| 10 | While attaching, the joiner holds open sessions read-only | R0 keeps the document and its lineage under the shared id: the session moves to it with no `Reset` and gets the shared edits as updates (E27). R1 to R3 send a `Reset`, and an update sent during the join against a replaced document is refused with `lineageChanged`. Holding the editor read-only is the UI's (P4-08) | The core refuses what it cannot apply; it has no read-only state for one session |
+| 11 | E34: "A device whose write lost knows it" | Each after-change step checks every visible file with no document whose disk record's hash is neither the register's hash nor in its `seen`: the device makes the copy (a new entry with `blob [hash, size, []]`, the record moved to it, the file moved), with one `conflictCopy` warning. The original then has no record here, so it is done once | The disk record is what this device wrote or read; a device whose record is in `seen`, or that never had the bytes, makes no copy |
+| 12 | P1-02d's row: whether a twin attachment member whose bytes a device changed before it saw the merge is written as a conflict copy | It is: when leaving the view, a member whose record hash is neither its keeper's `blob` hash nor in its `seen` is copied as in point 11, not removed and not standing in for the keeper | Its bytes exist only on that device |
+| 13 | Nothing asked of P4-08 and P4-09 about joins and copies | P4-08's row: editors held read-only during a join, `busy` retried, copies shown and acknowledged. P4-09's row: a disk record for fetched bytes is marked as fetched and skipped by point 11's check; a rule for a file that appears at a copied attachment's path before its fetch | Only the writer holds its bytes for certain (rule 3 of [Attachments](#attachments)), and the core cannot hold an editor still |
+
 ## Advisor review
 
 The advisor reviewed the first version of this note. Each point, and what was done.
@@ -1989,5 +2066,44 @@ The advisor's second review, of the diff, found nothing that blocks, and two min
 |---|---|---|
 | S1 | A format-1 merge read with both `born` values unknown made the smaller id the keeper, not `into` | The keeper's `born` reads as 0 (`Mark::LEGACY`), so `into` stays the keeper (rule 5), with a unit test for both id orders |
 | S2 | A trashed keeper with no file here: the member's file is removed, not moved into `.trash/` | Known limit 13; no code change |
+
+Nothing was rejected.
+
+## Advisor review (P1-02d)
+
+The advisor reviewed P1-02d's plan before the code: sound, and one transaction is the
+right call. It found no loss of text or bytes in E27 to E35, and two blocking points.
+Each point, and what was done.
+
+| # | Point | What was done |
+|---|---|---|
+| 1 | Blocking: the effective shared document must use written groups only. Merging a member the view decided and nobody wrote breaks rule 4 of [Twin groups](#twin-groups): a crash, then a rename that dissolves the group, would leave the member's text in the keeper for good, and the joiner would upload it | Changes point 5: the effective document reads the marks. A merge decided and not written is left to the twin merge after the join, which writes the mark with the text, as anywhere else |
+| 2 | Blocking: a matched pair with a document on one side and bytes on the other was refused as `busy` forever | Changes point 8: either way round, the local file becomes a copy in its own form |
+| 3 | No loss found; pin R2's stored base, R3's move and the scan with a rescan after the join | A test: a rescan and a restart after a mixed join change nothing |
+| 4 | The creator's delete before attaching, against the joiner's unchanged copy, brings the note back. Nothing is lost | Known limit 14 |
+| 5 | With the editor held read-only by the UI, keystrokes between the flush and the `Reset` are refused: P4-08 must hold it | P4-08's row in [Requirements on other rows](#requirements-on-other-rows) and in the plan |
+| 6 | An error after the commit must not leave memory as before the join; a crash after it must not lose the copies' warning; widen the crash test | Memory is built before the commit and swapped in after it, a failed commit loads it again from state, and an error after it is a warning finished by the next change or the next open. The copies are kept until acknowledged and warned at each open (changes point 9). A crash sweep over a join with R0, R2, R3, an attachment copy, E32a's move and E33, on both storage backends, checks that the joiner's own bytes are always in some file |
+| 7 | A copy must fire no link rewrite; R3's shared file must keep the user's line endings and BOM; a file that appears at a copied attachment's path before its fetch needs a rule | E31; changes point 2; P4-09's row |
+| 8 | Two joiners hitting R3 on one note the same day | A test: identical copies merge as twins, different ones take ` 1`, nothing doubled |
+| 9 | More tests | R0 with an open editor and a shared document far past its genesis, aliases after a restart, an unmatched tombstone's file in `.trash/`, and the tests of points 2, 3, 6 and 8 |
+| Q1 | One transaction; `dm_join` for the copy list | Changes points 1 and 9 |
+| Q2 | Move the file, with the envelope kept at the path | Changes point 2 |
+| Q3 | One warning and the join's result, persisted; `CoreError` unchanged | Changes point 9 |
+| Q4 | Drop local tombstones; their files stay in `.trash/` | Changes point 7 |
+| Q5 | Random joins in this row: 64 in CI, 2,000 as evidence | Done |
+| Q6 | Where more than one base applies, they are the same text | True except in one case the test found: each side's text is the other side's first text. No base is known there, and R3 applies (changes point 4) |
+| Q7 | Written groups only | Point 1 |
+| Q8 | Copy a twin attachment member with other bytes | Changes point 12 |
+| Q9 | Refusals agreed, except point 2; P4-08 retries `busy` | P4-08's row |
+| Q10 | `FileIdReplaced` before any message keyed by the new id | [When a `FileId` is replaced](#when-a-fileid-is-replaced) |
+| - | "Attachment changed and deleted at once: the change wins" is not built, a byte-loss path once devices sync | Known limit 15; its row is opened apart from this one |
+
+The advisor's second review, of the diff, found nothing that blocks. It agreed on Q6 and
+withdrew "always the same text". Two points were recorded:
+
+| # | Point | What was done |
+|---|---|---|
+| S1 | R3's envelope for the shared note's file is kept in memory only: a crash between the commit and the file's first write leaves it with `\n` and no BOM, while the copy keeps the user's envelope. Nothing is lost | Known limit 16 |
+| S2 | Step 3 pairs any two unmatched notes with one unique non-null genesis, even when neither side recorded a rename: two unrelated notes from one template text under different names become one note | Known limit 17; a later row decides |
 
 Nothing was rejected.

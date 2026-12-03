@@ -279,6 +279,8 @@ pub(crate) fn list(m: &Model, dir: Option<&VaultPath>) -> Result<DirListing> {
 /// merges write each with its text), so a loser whose merge the view decided and nobody
 /// has written yet still answers for itself.
 pub(crate) fn resolve_for_doc(m: &Model, id: FileId) -> FileId {
+    // A local alias first (the join), then the twin group (E17).
+    let id = m.unalias(id);
     let view = &m.vault.view;
     let holder = view.written(id);
     if m.stored.contains(&holder) {
@@ -526,7 +528,7 @@ async fn overwrite_entry(
         super::outside::write_onto_note(cx, m, id, &bytes, Source::Local).await?;
         flush::flush_note(cx, m, id).await?;
         after::after_change(cx, m, Origin::Local).await?;
-        return entry(m, m.vault.view.resolve(id));
+        return entry(m, m.resolve(id));
     }
     let rec = m
         .vault
@@ -598,7 +600,7 @@ async fn overwrite_entry(
         origin: Origin::Local,
     });
     after::after_change(cx, m, Origin::Local).await?;
-    entry(m, m.vault.view.resolve(id))
+    entry(m, m.resolve(id))
 }
 
 /// A new entry held as bytes: an attachment, or a note that is not UTF-8. The entry
@@ -681,7 +683,7 @@ async fn new_bytes_entry(
 }
 
 fn visible_file(m: &Model, id: FileId) -> Result<(FileId, FileRec)> {
-    let id = m.vault.view.resolve(id);
+    let id = m.resolve(id);
     if !m.vault.view.files.contains_key(&id) {
         return Err(not_found(id));
     }
@@ -788,7 +790,7 @@ pub(crate) async fn delete(
 /// `NotFound` when the keeper is neither trashed nor deleted.
 pub(crate) async fn restore(cx: &Arc<VaultInner>, m: &mut Model, id: FileId) -> Result<FileEntry> {
     cx.check_writable(m)?;
-    let id = m.vault.view.resolve(id);
+    let id = m.resolve(id);
     let rec = m
         .vault
         .snapshot

@@ -11,11 +11,13 @@
 //! dropped never leaves a flow half done.
 
 mod after;
+mod attachments;
 mod doc;
 mod events;
 mod files;
 mod flush;
 mod indexing;
+pub(crate) mod join;
 pub(crate) mod model;
 mod open;
 mod oplog;
@@ -494,7 +496,7 @@ impl Vault {
     pub async fn entry(&self, id: FileId) -> Result<FileEntry> {
         self.inner.check_open()?;
         let m = self.inner.model.lock().await;
-        ops::entry(&m, m.vault.view.resolve(id))
+        ops::entry(&m, m.resolve(id))
     }
 
     /// The id of the file at `path`, if the core tracks one. Compares keys when the

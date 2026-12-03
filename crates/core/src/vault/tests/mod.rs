@@ -7,8 +7,10 @@
 )]
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "tests")]
 
+mod attachments;
 mod extra;
 mod index;
+mod join;
 mod outside;
 mod path_map;
 mod random;

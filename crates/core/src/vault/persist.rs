@@ -72,6 +72,9 @@ pub(crate) const MIGRATIONS: &[&str] = &[V2];
 
 const FLAG_SUSPENDED: i64 = 1;
 
+/// A `dm_join` row's kind: a conflict copy the join made, kept until acknowledged.
+const JOIN_COPY: i64 = 1;
+
 /// Which document a row is about.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) enum DocKey {
@@ -222,6 +225,26 @@ pub(crate) enum Row {
     SetAttached(bool),
     OpBegin(FileOp),
     OpEnd(i64),
+    /// Replaces a document's row and whole tail (the join): no candidate, no first text.
+    ReplaceDoc {
+        doc: DocKey,
+        lineage: Option<LineageId>,
+        base: Vec<u8>,
+        tail: Vec<Vec<u8>>,
+    },
+    /// Moves a note document's row and tail to another key (the join's R0).
+    RekeyDoc {
+        from: FileId,
+        to: FileId,
+    },
+    /// Removes a note document's row and tail (a provisional document the join dropped).
+    DropDoc(FileId),
+    /// A local alias: an id the join replaced, to the shared entry it now is.
+    PutAlias(FileId, FileId),
+    /// The conflict copies a join made, kept until acknowledged (`dm_join`).
+    JoinCopies(Vec<(FileId, VaultPath)>),
+    /// Forgets the join's conflict copies.
+    AckJoin,
     /// The colocated note write: the file in the same transaction as its record.
     WriteFile {
         files: SqliteStorage,
@@ -440,6 +463,12 @@ pub(crate) fn run(tx: &Transaction<'_>, rows: Vec<Row>) -> Result<Done> {
                     tx.execute("UPDATE dm_doc SET first_text = NULL", [])?;
                 }
             }
+            row @ (Row::ReplaceDoc { .. }
+            | Row::RekeyDoc { .. }
+            | Row::DropDoc(_)
+            | Row::PutAlias(..)
+            | Row::JoinCopies(_)
+            | Row::AckJoin) => run_join_row(tx, row)?,
             Row::OpBegin(op) => done.ops.push(op_begin(tx, &op)?),
             Row::OpEnd(seq) => {
                 tx.execute("DELETE FROM op_log WHERE seq = ?1", [seq])?;
@@ -466,6 +495,65 @@ pub(crate) fn run(tx: &Transaction<'_>, rows: Vec<Row>) -> Result<Done> {
         }
     }
     Ok(done)
+}
+
+/// The join's rows (P1-02d); [`run`] sends no other here.
+fn run_join_row(tx: &Transaction<'_>, row: Row) -> Result<()> {
+    match row {
+        Row::ReplaceDoc {
+            doc,
+            lineage,
+            base,
+            tail,
+        } => {
+            let key = doc.key();
+            tx.execute("DELETE FROM dm_tail WHERE doc = ?1", [&key])?;
+            tx.execute(
+                "INSERT OR REPLACE INTO dm_doc (doc, lineage, base) VALUES (?1, ?2, ?3)",
+                params![key, lineage.map(|l| l.to_string()), base],
+            )?;
+            for data in tail {
+                tx.execute(
+                    "INSERT INTO dm_tail (doc, data) VALUES (?1, ?2)",
+                    params![key, data],
+                )?;
+            }
+        }
+        Row::RekeyDoc { from, to } => {
+            let (from, to) = (from.to_string(), to.to_string());
+            tx.execute(
+                "UPDATE dm_doc SET doc = ?2 WHERE doc = ?1",
+                params![from, to],
+            )?;
+            tx.execute(
+                "UPDATE dm_tail SET doc = ?2 WHERE doc = ?1",
+                params![from, to],
+            )?;
+        }
+        Row::DropDoc(id) => {
+            tx.execute("DELETE FROM dm_doc WHERE doc = ?1", [id.to_string()])?;
+            tx.execute("DELETE FROM dm_tail WHERE doc = ?1", [id.to_string()])?;
+        }
+        Row::PutAlias(old, new) => {
+            tx.execute(
+                "INSERT OR REPLACE INTO dm_alias (old, new) VALUES (?1, ?2)",
+                params![old.to_string(), new.to_string()],
+            )?;
+        }
+        Row::JoinCopies(copies) => {
+            for (id, path) in copies {
+                tx.execute(
+                    "INSERT INTO dm_join (kind, file_id, path) VALUES (?1, ?2, ?3)",
+                    params![JOIN_COPY, id.to_string(), path.as_str()],
+                )?;
+            }
+        }
+        Row::AckJoin => {
+            tx.execute("DELETE FROM dm_join", [])?;
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 /// A document's tail is compacted once it passes this many rows...
@@ -535,7 +623,6 @@ pub(crate) struct StoredDoc {
     pub(crate) lineage: Option<LineageId>,
     pub(crate) base: Vec<u8>,
     pub(crate) candidate: Option<(Vec<u8>, i64)>,
-    #[allow(dead_code, reason = "P1-02d's join reads it; the tests read it")]
     pub(crate) first_text: Option<Vec<u8>>,
     pub(crate) tail: Vec<(i64, Vec<u8>)>,
 }
@@ -582,6 +669,8 @@ pub(crate) struct Loaded {
     pub(crate) files: Vec<(FileId, DiskRecord)>,
     pub(crate) folders: Vec<(FolderId, VaultPath)>,
     pub(crate) ops: Vec<(i64, FileOp)>,
+    /// Local aliases (the join): old id to the shared entry it became.
+    pub(crate) aliases: Vec<(FileId, FileId)>,
 }
 
 fn path_of(s: Option<String>) -> Option<VaultPath> {
@@ -717,6 +806,13 @@ pub(crate) fn load(conn: &Connection) -> Result<Loaded> {
         .filter_map(|(id, path)| Some((FolderId::parse(&id)?, VaultPath::new(path).ok()?)))
         .collect();
     let ops = load_ops(conn)?;
+    let aliases = conn
+        .prepare("SELECT old, new FROM dm_alias")?
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter()
+        .filter_map(|(old, new)| Some((FileId::parse(&old).ok()?, FileId::parse(&new).ok()?)))
+        .collect();
     Ok(Loaded {
         attached,
         vault: load_doc(conn, DocKey::Vault)?,
@@ -725,7 +821,26 @@ pub(crate) fn load(conn: &Connection) -> Result<Loaded> {
         files,
         folders,
         ops,
+        aliases,
     })
+}
+
+/// The conflict copies the join made and nobody acknowledged yet, in path order.
+pub(crate) fn join_copies(conn: &Connection) -> Result<Vec<(FileId, VaultPath)>> {
+    let mut copies: Vec<(FileId, VaultPath)> = conn
+        .prepare("SELECT file_id, path FROM dm_join WHERE kind = ?1 ORDER BY seq")?
+        .query_map([JOIN_COPY], |r| {
+            Ok((
+                r.get::<_, Option<String>>(0)?,
+                r.get::<_, Option<String>>(1)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter()
+        .filter_map(|(id, path)| Some((FileId::parse(&id?).ok()?, VaultPath::new(path?).ok()?)))
+        .collect();
+    copies.sort_by(|a, b| a.1.cmp(&b.1));
+    Ok(copies)
 }
 
 /// The stored updates (base, then the tail in order) of each of `ids` that has a

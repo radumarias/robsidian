@@ -1,0 +1,1206 @@
+//! Attaching (P1-02d, the note's "Attaching to sync"): E17's alias half and E27 to E33 on
+//! devices, the plan review's additions (a document against bytes, twin groups in the
+//! shared vault, a rescan after the join, two joiners, an open editor through R0), a
+//! crash sweep of a mixed join, and random joins.
+//!
+//! `ROBSIDIAN_JOIN_RUNS` sets the number of random joins (default 64) and
+//! `ROBSIDIAN_JOIN_START` the first.
+
+#![allow(
+    clippy::too_many_lines,
+    reason = "an example reads best as one test, its checks next to its steps"
+)]
+
+use core::time::Duration;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use super::sessions::Editor;
+use super::*;
+use crate::api::{DeleteMode, DocEvent, ErrorCode, ErrorKind, Event, FileId};
+use crate::env::ManualEnv;
+use crate::model::client;
+use crate::model::join::Rule;
+use crate::model::text::Applied;
+use crate::model::vaultdoc::FileState;
+use crate::storage::{MemoryOptions, OpKind};
+use crate::vault::join::JoinReport;
+use crate::vault::replica::SyncItem;
+use crate::vault::testkit::{assert_converged, exchange};
+
+/// 2 December 2026, 00:00 UTC (20,789 days after 1 January 1970): the date in the
+/// examples' conflict copies.
+const DEC_2: Duration = Duration::from_hours(20_789 * 24);
+
+/// A clock at [`DEC_2`].
+pub(super) fn env_at(seed: u64) -> Arc<ManualEnv> {
+    let env = env(seed);
+    env.advance(DEC_2);
+    env
+}
+
+/// A creator and a joiner on one clock, neither attached yet.
+fn two(env: &Arc<ManualEnv>, backend: Backend) -> (Device, Device) {
+    (Device::new(env, backend), Device::new(env, backend))
+}
+
+pub(super) fn attach(d: &Device) {
+    d.run(d.vault.attach_as_creator()).unwrap();
+}
+
+/// Both import `path` with `text`, as one Obsidian vault copied to each device.
+fn import_both(a: &Device, b: &Device, path: &str, text: &str) -> (FileId, FileId) {
+    a.import(path, text.as_bytes());
+    b.import(path, text.as_bytes());
+    (a.id(path), b.id(path))
+}
+
+/// Exchanges until both are at rest, and checks that they agree.
+fn converge(a: &Device, b: &Device) {
+    for _ in 0..3 {
+        exchange(a, b);
+    }
+    assert_converged(a, b);
+}
+
+/// Joins while collecting the vault's events.
+fn join_with_events(b: &Device, a: &Device) -> (JoinReport, Vec<Event>) {
+    let mut report = None;
+    let events = b.events(|b| report = Some(b.join(a)));
+    (report.unwrap(), events)
+}
+
+pub(super) fn warnings(events: &[Event], code: ErrorCode) -> usize {
+    events
+        .iter()
+        .filter(|e| matches!(e, Event::Warning { error } if error.fields().code == code))
+        .count()
+}
+
+fn replaced(events: &[Event], from: FileId, to: FileId) -> bool {
+    events
+        .iter()
+        .any(|e| matches!(e, Event::FileIdReplaced { old, new } if *old == from && *new == to))
+}
+
+/// A note's whole state as `d` would upload it.
+fn note_state(d: &Device, id: FileId) -> Vec<u8> {
+    let updates: Vec<Vec<u8>> = d
+        .everything()
+        .into_iter()
+        .filter_map(|item| match item {
+            SyncItem::Note(n, update) if n == id => Some(update),
+            _ => None,
+        })
+        .collect();
+    client::merge(updates.iter().map(Vec::as_slice)).unwrap()
+}
+
+/// The text both devices' histories of a note give merged: what merging them, instead of
+/// R1 or R2, would make.
+fn histories_merged(a: &Device, fa: FileId, b: &Device, fb: FileId) -> String {
+    let (sa, sb) = (note_state(a, fa), note_state(b, fb));
+    let doc = client::load(&*a.env, "check", [sa.as_slice(), sb.as_slice()]).unwrap();
+    client::text_of(&doc)
+}
+
+/// The visible paths.
+pub(super) fn paths(d: &Device) -> BTreeSet<String> {
+    d.view().into_values().collect()
+}
+
+/// E17, the alias half: B's old id answers through its alias to the shared entry, and,
+/// once that entry is merged into a twin, through the group to its keeper. After a
+/// restart too.
+#[test]
+fn e17_an_alias_resolves_to_its_entry_then_its_group() {
+    let env = env_at(0x0D17);
+    let a = Device::new(&env, Backend::Memory);
+    let mut b = Device::new(&env, Backend::Memory);
+    let c = Device::new(&env, Backend::Memory);
+    attach(&a);
+    attach(&c);
+    // C's `t.md` has `rev` 1 and A's 2: C's is the keeper once they meet.
+    let fc = c.create("t.md", "#\n");
+    a.create("y.md", "y\n");
+    let fa = a.create("t.md", "#\n");
+    b.import("t.md", b"#\n");
+    let fb = b.id("t.md");
+    let report = b.join(&a);
+    assert_eq!(report.aliases.get(&fb), Some(&fa));
+    assert_eq!(b.run(b.vault.entry(fb)).unwrap().id, fa);
+    assert_eq!(
+        b.run(b.vault.id_for_path(&Device::path("t.md"))).unwrap(),
+        Some(fa)
+    );
+    a.append(fa, "- f\n");
+    c.append(fc, "- s\n");
+    exchange(&a, &c);
+    exchange(&a, &c);
+    let (snapshot, _) = a.snapshot();
+    assert!(
+        snapshot.files[&fa].marks.contains_key(&fc),
+        "A wrote the merge"
+    );
+    let merged = a.text(fc);
+    assert!(
+        merged.contains("- f\n") && merged.contains("- s\n"),
+        "{merged:?}"
+    );
+    converge(&a, &b);
+    for _ in 0..2 {
+        assert_eq!(b.run(b.vault.entry(fb)).unwrap().id, fc);
+        assert_eq!(b.run(b.vault.read_text(fb)).unwrap(), merged);
+        assert_eq!(b.run(b.vault.entry(fa)).unwrap().id, fc);
+        b.restart();
+    }
+}
+
+/// E27: the same imported note on both devices joins by R0. B keeps its document, so its
+/// open editor gets no `Reset` and B uploads nothing for the note; `FileIdReplaced` tells
+/// the client the new id, and the alias answers for the old one after a restart.
+#[test]
+fn e27_the_same_vault_on_two_devices_is_r0() {
+    let env = env_at(0x0D27);
+    let (a, mut b) = two(&env, Backend::Memory);
+    let (fa, fb) = import_both(&a, &b, "Plan.md", "# Plan\n- one\n");
+    assert_ne!(fa, fb);
+    for (d, id) in [(&a, fa), (&b, fb)] {
+        assert_eq!(
+            d.snapshot().0.files[&id].genesis,
+            Some(1_921_648_015_257_371)
+        );
+    }
+    attach(&a);
+    let mut editor = Editor::open(&b, fb);
+    let (report, events) = join_with_events(&b, &a);
+    assert_eq!(report.rule(fa), Some(Rule::R0));
+    assert_eq!(report.aliases, BTreeMap::from([(fb, fa)]));
+    assert_eq!(report.copies, vec![]);
+    assert!(replaced(&events, fb, fa), "{events:?}");
+    assert!(editor.events(&b).is_empty(), "the editor's document stays");
+    let since = a.run(a.vault.replica_state()).unwrap();
+    let items = b.run(b.vault.export_since(since)).unwrap();
+    for item in &items {
+        if let SyncItem::Note(id, update) = item {
+            assert_eq!(*id, fa);
+            assert_eq!(
+                update.as_slice(),
+                client::EMPTY_UPDATE,
+                "B uploads nothing for the note"
+            );
+        }
+    }
+    assert_eq!(b.run(b.vault.entry(fb)).unwrap().id, fa);
+    assert_eq!(b.text(fb), "# Plan\n- one\n");
+    // The editor types on, on its old lineage.
+    let update = editor.type_at(0, "x");
+    editor.send(&b, update).unwrap();
+    b.settle();
+    assert_eq!(editor.receive(&b), vec![]);
+    converge(&a, &b);
+    for d in [&a, &b] {
+        assert_eq!(d.text(fa), "x# Plan\n- one\n");
+        assert_eq!(d.file("Plan.md").as_deref(), Some("x# Plan\n- one\n"));
+    }
+    b.restart();
+    assert_eq!(b.run(b.vault.entry(fb)).unwrap().id, fa);
+    assert_eq!(b.text(fb), "x# Plan\n- one\n");
+}
+
+/// The review's R0 with a shared document far past its genesis: the open editor gets the
+/// shared edits as updates, not a `Reset`, and types on.
+#[test]
+fn r0_brings_the_shared_edits_to_an_open_editor() {
+    let env = env_at(0x0D270);
+    let (a, b) = two(&env, Backend::Colocated);
+    let (fa, fb) = import_both(&a, &b, "Plan.md", "# Plan\n");
+    let mut want = String::from("# Plan\n");
+    for i in 0..20 {
+        let line = format!("- A{i}a\n");
+        a.append(fa, &line);
+        want.push_str(&line);
+    }
+    a.settle();
+    attach(&a);
+    let editor = Editor::open(&b, fb);
+    let lineage = editor.lineage;
+    let report = b.join(&a);
+    assert_eq!(report.rule(fa), Some(Rule::R0));
+    let events = editor.events(&b);
+    assert!(
+        !events.iter().any(|e| matches!(e, DocEvent::Reset { .. })),
+        "{events:?}"
+    );
+    assert!(!events.is_empty(), "the shared edits reach the editor");
+    for event in events {
+        if let DocEvent::Update { update, .. } = event {
+            editor.apply(&update);
+        }
+    }
+    assert_eq!(editor.string(), want);
+    assert_eq!(editor.lineage, lineage);
+    let update = editor.type_at(0, "B1b ");
+    editor.send(&b, update).unwrap();
+    converge(&a, &b);
+    assert_eq!(a.text(fa), format!("B1b {want}"));
+}
+
+/// E28: both edited the note: R2 from the first text keeps A's `brave ` and adds B's `!`.
+#[test]
+fn e28_both_edited_one_note_is_r2_from_the_first_text() {
+    let env = env_at(0x0D28);
+    let (a, b) = two(&env, Backend::Memory);
+    let (fa, fb) = import_both(&a, &b, "Plan.md", "Hello world\n");
+    a.insert(fa, 6, "brave ");
+    b.insert(fb, 11, "!");
+    a.settle();
+    b.settle();
+    attach(&a);
+    let (report, events) = join_with_events(&b, &a);
+    assert_eq!(report.rule(fa), Some(Rule::R2));
+    assert_eq!(report.applied(fa), [Applied::Insert(17, "!".into())]);
+    assert!(replaced(&events, fb, fa));
+    assert_eq!(b.text(fa), "Hello brave world!\n");
+    assert_eq!(b.file("Plan.md").as_deref(), Some("Hello brave world!\n"));
+    converge(&a, &b);
+    assert_eq!(a.file("Plan.md").as_deref(), Some("Hello brave world!\n"));
+}
+
+/// E28a: the same outside change on both: R1. Merging the histories would double it.
+#[test]
+fn e28a_the_same_outside_change_on_both_is_r1() {
+    let env = env_at(0x0D28A);
+    let (a, b) = two(&env, Backend::Memory);
+    let (fa, fb) = import_both(&a, &b, "Plan.md", "Hello world\n");
+    for d in [&a, &b] {
+        d.import("Plan.md", b"Hello world\nTuesday\n");
+    }
+    assert_eq!(
+        histories_merged(&a, fa, &b, fb),
+        "Hello world\nTuesday\nTuesday\n"
+    );
+    attach(&a);
+    let report = b.join(&a);
+    assert_eq!(report.rule(fa), Some(Rule::R1));
+    converge(&a, &b);
+    for d in [&a, &b] {
+        assert_eq!(d.text(fa), "Hello world\nTuesday\n");
+        assert_eq!(d.file("Plan.md").as_deref(), Some("Hello world\nTuesday\n"));
+    }
+}
+
+/// E28b: the same outside change and different edits: R2 from the first text; `Tuesday`
+/// is common to both texts and is no hunk.
+#[test]
+fn e28b_the_same_outside_change_and_different_edits_is_r2() {
+    let env = env_at(0x0D28B);
+    let (a, b) = two(&env, Backend::Memory);
+    let (fa, fb) = import_both(&a, &b, "Plan.md", "Hello world\n");
+    for d in [&a, &b] {
+        d.import("Plan.md", b"Hello world\nTuesday\n");
+    }
+    a.insert(fa, 6, "brave ");
+    b.insert(fb, 11, "!");
+    a.settle();
+    b.settle();
+    assert_eq!(
+        histories_merged(&a, fa, &b, fb),
+        "Hello brave world!\nTuesday\nTuesday\n"
+    );
+    attach(&a);
+    let report = b.join(&a);
+    assert_eq!(report.rule(fa), Some(Rule::R2));
+    assert_eq!(report.applied(fa), [Applied::Insert(17, "!".into())]);
+    converge(&a, &b);
+    assert_eq!(a.text(fa), "Hello brave world!\nTuesday\n");
+}
+
+/// E28c: B's addition at a point A did not change is R2; `Tuesday` against `Wednesday`
+/// conflicts and is R3.
+#[test]
+fn e28c_two_additions_at_one_place() {
+    let env = env_at(0x0D28C);
+    let (a, b) = two(&env, Backend::Memory);
+    let (fa, _) = import_both(&a, &b, "Plan.md", "Hello world\n");
+    a.import("Plan.md", b"Hello world\nTuesday\n");
+    b.import("Plan.md", b"Hello world\nTuesday\nCall Ana\n");
+    attach(&a);
+    let report = b.join(&a);
+    assert_eq!(report.rule(fa), Some(Rule::R2));
+    assert_eq!(
+        report.applied(fa),
+        [Applied::Insert(20, "Call Ana\n".into())]
+    );
+    converge(&a, &b);
+    assert_eq!(a.text(fa), "Hello world\nTuesday\nCall Ana\n");
+
+    let env = env_at(0x0D28D);
+    let (a, b) = two(&env, Backend::Memory);
+    let (fa, _) = import_both(&a, &b, "Plan.md", "Hello world\n");
+    a.import("Plan.md", b"Hello world\nTuesday\n");
+    b.import("Plan.md", b"Hello world\nWednesday\n");
+    attach(&a);
+    let report = b.join(&a);
+    assert_eq!(report.rule(fa), Some(Rule::R3));
+    assert_eq!(report.copies.len(), 1);
+    assert_eq!(report.copies[0].1.as_str(), "Plan (conflict 2026-12-02).md");
+    converge(&a, &b);
+    for d in [&a, &b] {
+        assert_eq!(d.text(fa), "Hello world\nTuesday\n");
+        assert_eq!(d.text(report.copies[0].0), "Hello world\nWednesday\n");
+    }
+    assert_eq!(
+        b.file("Plan (conflict 2026-12-02).md").as_deref(),
+        Some("Hello world\nWednesday\n")
+    );
+    assert_eq!(b.file("Plan.md").as_deref(), Some("Hello world\nTuesday\n"));
+}
+
+/// E29: B's text equals the shared text: R1. B takes the shared document under a new
+/// lineage (the open editor gets a `Reset`), and its file is not written.
+#[test]
+fn e29_the_joiners_text_equals_the_shared_text() {
+    let env = env_at(0x0D29);
+    let (a, b) = two(&env, Backend::Memory);
+    a.import("Plan.md", b"# Plan\n");
+    let fa = a.id("Plan.md");
+    a.append(fa, "- a\n");
+    a.settle();
+    b.import("Plan.md", b"# Plan\n- a\n");
+    let fb = b.id("Plan.md");
+    attach(&a);
+    let editor = Editor::open(&b, fb);
+    let tree = b.tree();
+    let files = b.memory.as_ref().unwrap();
+    files.clear_ops();
+    let report = b.join(&a);
+    assert_eq!(report.rule(fa), Some(Rule::R1));
+    let events = editor.events(&b);
+    assert!(
+        events.iter().any(
+            |e| matches!(e, DocEvent::Reset { snapshot } if snapshot.lineage != editor.lineage)
+        ),
+        "{events:?}"
+    );
+    assert_eq!(b.tree(), tree, "the file's bytes do not change");
+    assert!(
+        !files
+            .ops()
+            .iter()
+            .any(|op| !op.outside && matches!(op.op, OpKind::Write | OpKind::Rename)),
+        "{:?}",
+        files.ops()
+    );
+    converge(&a, &b);
+    assert_eq!(a.text(fa), "# Plan\n- a\n");
+}
+
+/// E30: the shared note still holds B's first text: R2 with the shared text as base; every
+/// hunk is B's. Had A changed it again, no base is known: R3.
+#[test]
+fn e30_the_shared_note_still_holds_the_joiners_first_text() {
+    for again in [false, true] {
+        let env = env_at(0x0D30);
+        let (a, b) = two(&env, Backend::Memory);
+        a.import("Plan.md", b"# Plan\n");
+        let fa = a.id("Plan.md");
+        a.append(fa, "- a\n");
+        if again {
+            a.append(fa, "- b\n");
+        }
+        a.settle();
+        b.import("Plan.md", b"# Plan\n- a\n");
+        let fb = b.id("Plan.md");
+        b.append(fb, "- x\n");
+        b.settle();
+        attach(&a);
+        let report = b.join(&a);
+        converge(&a, &b);
+        if again {
+            assert_eq!(report.rule(fa), Some(Rule::R3));
+            assert_eq!(a.text(fa), "# Plan\n- a\n- b\n");
+            assert_eq!(a.text(report.copies[0].0), "# Plan\n- a\n- x\n");
+        } else {
+            assert_eq!(report.rule(fa), Some(Rule::R2));
+            assert_eq!(report.applied(fa), [Applied::Insert(11, "- x\n".into())]);
+            assert_eq!(report.copies, vec![]);
+            assert_eq!(a.text(fa), "# Plan\n- a\n- x\n");
+        }
+    }
+}
+
+/// E30a: B holds the shared note's first text: R2 with B's text as base; every hunk is
+/// A's, so nothing is applied, and B takes A's text.
+#[test]
+fn e30a_the_joiner_holds_the_shared_notes_first_text() {
+    let env = env_at(0x0D30A);
+    let (a, b) = two(&env, Backend::Memory);
+    b.import("Plan.md", b"# Plan\n");
+    let fb = b.id("Plan.md");
+    b.append(fb, "- a\n");
+    b.settle();
+    a.import("Plan.md", b"# Plan\n- a\n");
+    let fa = a.id("Plan.md");
+    a.append(fa, "- b\n");
+    a.settle();
+    attach(&a);
+    let report = b.join(&a);
+    assert_eq!(report.rule(fa), Some(Rule::R2));
+    assert_eq!(report.applied(fa).len(), 0);
+    assert_eq!(report.copies, vec![]);
+    assert_eq!(b.file("Plan.md").as_deref(), Some("# Plan\n- a\n- b\n"));
+    converge(&a, &b);
+    assert_eq!(paths(&a), BTreeSet::from(["Plan.md".to_owned()]));
+}
+
+/// The setup of E31: A imported `v1` and edited it to `v1a`; B imported `v1b`, with
+/// `bytes` as its file's envelope. B also has `Link.md`, which links to `Plan`.
+fn e31_setup(seed: u64, v1b: &[u8], backend: Backend) -> (Device, Device, FileId) {
+    let env = env_at(seed);
+    let (a, b) = two(&env, backend);
+    a.import("Plan.md", b"# Plan\n");
+    let fa = a.id("Plan.md");
+    a.append(fa, "- a\n");
+    a.settle();
+    b.import("Plan.md", v1b);
+    b.import("Link.md", b"[[Plan]]\n");
+    attach(&a);
+    (a, b, fa)
+}
+
+/// E31: no common base: R3. B's file becomes `Plan (conflict 2026-12-02).md`, a new note,
+/// and `Plan.md` takes the shared text. One `conflictCopy` warning, sent again at open
+/// until acknowledged. The copy is a new entry: no link is rewritten.
+#[test]
+fn e31_no_common_base_is_r3() {
+    let (a, mut b, fa) = e31_setup(0x0D31, b"# Plan\n- b\n", Backend::Memory);
+    let fb = b.id("Plan.md");
+    let link = b.id("Link.md");
+    let (report, events) = join_with_events(&b, &a);
+    assert_eq!(report.rule(fa), Some(Rule::R3));
+    assert_eq!(warnings(&events, ErrorCode::ConflictCopy), 1, "{events:?}");
+    let (copy, path) = report.copies[0].clone();
+    assert_eq!(path.as_str(), "Plan (conflict 2026-12-02).md");
+    assert_eq!(report.aliases.get(&fb), Some(&fa));
+    assert_eq!(
+        b.tree(),
+        BTreeMap::from([
+            ("Link.md".to_owned(), b"[[Plan]]\n".to_vec()),
+            ("Plan.md".to_owned(), b"# Plan\n- a\n".to_vec()),
+            (path.as_str().to_owned(), b"# Plan\n- b\n".to_vec()),
+        ])
+    );
+    assert_eq!(b.text(link), "[[Plan]]\n");
+    assert_eq!(b.text(copy), "# Plan\n- b\n");
+    assert_ne!(
+        b.snapshot().0.files[&copy].genesis,
+        a.snapshot().0.files[&fa].genesis
+    );
+    assert_eq!(b.run(b.vault.join_copies()).unwrap(), report.copies);
+    // The warning again at open, until acknowledged.
+    b.reopen_unsettled();
+    let events = b.events(|_| {});
+    assert_eq!(warnings(&events, ErrorCode::ConflictCopy), 1, "{events:?}");
+    b.run(b.vault.acknowledge_join()).unwrap();
+    b.reopen_unsettled();
+    let events = b.events(|_| {});
+    assert_eq!(warnings(&events, ErrorCode::ConflictCopy), 0, "{events:?}");
+    assert_eq!(b.run(b.vault.join_copies()).unwrap(), vec![]);
+    converge(&a, &b);
+    assert_eq!(a.file(path.as_str()).as_deref(), Some("# Plan\n- b\n"));
+    assert_eq!(a.text(link), "[[Plan]]\n");
+    assert_eq!(a.file("Plan.md").as_deref(), Some("# Plan\n- a\n"));
+}
+
+/// The review's point 7: R3's shared note is written with the envelope B's file had, and
+/// the file itself goes to the copy unchanged.
+#[test]
+fn r3_keeps_the_files_envelope_at_its_path() {
+    let original = "\u{feff}# Plan\r\n- b\r\n".as_bytes();
+    let (a, b, _) = e31_setup(0x0D31E, original, Backend::Memory);
+    let report = b.join(&a);
+    let path = report.copies[0].1.as_str().to_owned();
+    assert_eq!(b.bytes(&path).unwrap(), original);
+    assert_eq!(
+        b.bytes("Plan.md").unwrap(),
+        "\u{feff}# Plan\r\n- a\r\n".as_bytes()
+    );
+    converge(&a, &b);
+}
+
+/// E32: B renamed the note while provisional; step 3 matches it by genesis and B's name
+/// goes onto the shared entry as a rename.
+#[test]
+fn e32_a_note_renamed_by_the_joiner() {
+    let env = env_at(0x0D32);
+    let (a, b) = two(&env, Backend::Memory);
+    let (fa, fb) = import_both(&a, &b, "Ideas.md", "ideas\n");
+    b.run(
+        b.vault
+            .rename(fb, Device::path("Ideas 2025.md"), RenameOptions::default()),
+    )
+    .unwrap();
+    b.settle();
+    attach(&a);
+    let report = b.join(&a);
+    assert_eq!(report.rule(fa), Some(Rule::R0));
+    assert_eq!(report.aliases.get(&fb), Some(&fa));
+    let name = &b.snapshot().0.files[&fa].name;
+    assert_eq!(name.value, "Ideas 2025.md");
+    assert!(name.base > 0, "a rename of the shared entry");
+    converge(&a, &b);
+    for d in [&a, &b] {
+        assert_eq!(paths(d), BTreeSet::from(["Ideas 2025.md".to_owned()]));
+        assert_eq!(d.file("Ideas 2025.md").as_deref(), Some("ideas\n"));
+        assert_eq!(d.file("Ideas.md"), None);
+    }
+}
+
+/// E32a: A renamed the note, B did not: B adopts the shared name and moves its file, and
+/// writes nothing to the entry. Had both renamed it, the shared name stays.
+#[test]
+fn e32a_a_note_renamed_by_the_creator() {
+    for both in [false, true] {
+        let env = env_at(0x0D32A);
+        let (a, b) = two(&env, Backend::Memory);
+        let (fa, fb) = import_both(&a, &b, "Ideas.md", "ideas\n");
+        a.run(
+            a.vault
+                .rename(fa, Device::path("Ideas 2025.md"), RenameOptions::default()),
+        )
+        .unwrap();
+        if both {
+            b.run(
+                b.vault
+                    .rename(fb, Device::path("Ideas B.md"), RenameOptions::default()),
+            )
+            .unwrap();
+        }
+        a.settle();
+        b.settle();
+        attach(&a);
+        let shared_name = a.snapshot().0.files[&fa].name.clone();
+        let report = b.join(&a);
+        assert_eq!(report.aliases.get(&fb), Some(&fa));
+        assert_eq!(b.snapshot().0.files[&fa].name, shared_name);
+        assert_eq!(b.file("Ideas 2025.md").as_deref(), Some("ideas\n"));
+        assert_eq!(b.file("Ideas.md"), None);
+        assert_eq!(b.file("Ideas B.md"), None);
+        converge(&a, &b);
+        assert_eq!(paths(&b), BTreeSet::from(["Ideas 2025.md".to_owned()]));
+    }
+}
+
+/// E33: B deleted the note while provisional and the shared document is at its genesis:
+/// B trashes it. Had A edited it, B's delete is dropped and the note shows on B. A note
+/// only B had and deleted stays in B's `.trash/` and is not uploaded.
+#[test]
+fn e33_a_note_deleted_on_one_side() {
+    for edited in [false, true] {
+        let env = env_at(0x0D33);
+        let (a, b) = two(&env, Backend::Memory);
+        let (fa, fb) = import_both(&a, &b, "Old.md", "old\n");
+        if edited {
+            a.append(fa, "- A1a\n");
+            a.settle();
+        }
+        b.import("Gone.md", b"gone\n");
+        let gone = b.id("Gone.md");
+        for id in [fb, gone] {
+            b.run(b.vault.delete(id, DeleteMode::Trash)).unwrap();
+        }
+        b.settle();
+        attach(&a);
+        let report = b.join(&a);
+        assert_eq!(report.aliases.get(&fb), Some(&fa));
+        assert!(!report.aliases.contains_key(&gone));
+        converge(&a, &b);
+        if edited {
+            assert_eq!(report.trashed, vec![]);
+            for d in [&a, &b] {
+                assert_eq!(paths(d), BTreeSet::from(["Old.md".to_owned()]));
+                assert_eq!(d.file("Old.md").as_deref(), Some("old\n- A1a\n"));
+            }
+        } else {
+            assert_eq!(report.trashed, [fa]);
+            for d in [&a, &b] {
+                assert!(paths(d).is_empty());
+                assert!(matches!(
+                    d.snapshot().0.files[&fa].state,
+                    FileState::Trashed(_)
+                ));
+            }
+            assert_eq!(a.bytes(".trash/Old.md").as_deref(), Some(&b"old\n"[..]));
+        }
+        assert_eq!(b.bytes(".trash/Gone.md").as_deref(), Some(&b"gone\n"[..]));
+        assert!(!a.snapshot().0.files.contains_key(&gone));
+    }
+}
+
+/// Folders match by path and the joiner's entries the shared vault lacks join it with
+/// their own ids, in the matched folder.
+#[test]
+fn join_folders_and_unmatched_entries() {
+    let env = env_at(0x0D40);
+    let (a, b) = two(&env, Backend::Memory);
+    let (pa, pb) = import_both(&a, &b, "Projects/Plan.md", "plan\n");
+    b.import("Projects/Notes.md", b"notes\n");
+    b.import("Archive/Old.md", b"old\n");
+    let notes = b.id("Projects/Notes.md");
+    let old = b.id("Archive/Old.md");
+    attach(&a);
+    let report = b.join(&a);
+    assert_eq!(report.aliases, BTreeMap::from([(pb, pa)]));
+    assert_eq!(b.id("Projects/Notes.md"), notes);
+    assert_eq!(b.id("Archive/Old.md"), old);
+    let (snapshot, _) = b.snapshot();
+    assert_eq!(
+        snapshot.files[&notes].parent.value, snapshot.files[&pa].parent.value,
+        "Notes.md is in the shared folder"
+    );
+    converge(&a, &b);
+    assert_eq!(
+        paths(&a),
+        BTreeSet::from([
+            "Archive/Old.md".to_owned(),
+            "Projects/Notes.md".to_owned(),
+            "Projects/Plan.md".to_owned(),
+        ])
+    );
+    assert_eq!(a.folders(), b.folders());
+    assert_eq!(a.file("Projects/Notes.md").as_deref(), Some("notes\n"));
+}
+
+/// Attachments match by hash: the same bytes are one entry; different bytes make a copy
+/// of B's next to the shared one. The shared bytes are not here yet (P4-09 fetches them).
+#[test]
+fn join_attachments_by_hash() {
+    let env = env_at(0x0D41);
+    let (a, b) = two(&env, Backend::Memory);
+    let (ia, ib) = import_both(&a, &b, "img.png", "\u{1}same");
+    a.import("pic.png", b"\x89A");
+    b.import("pic.png", b"\x89B");
+    let pb = b.id("pic.png");
+    let pa = a.id("pic.png");
+    attach(&a);
+    let (report, events) = join_with_events(&b, &a);
+    assert_eq!(report.aliases.get(&ib), Some(&ia));
+    assert_eq!(report.aliases.get(&pb), Some(&pa));
+    assert_eq!(report.copies.len(), 1);
+    assert_eq!(report.copies[0].1.as_str(), "pic (conflict 2026-12-02).png");
+    assert_eq!(warnings(&events, ErrorCode::ConflictCopy), 1);
+    assert_eq!(
+        b.tree(),
+        BTreeMap::from([
+            ("img.png".to_owned(), b"\x01same".to_vec()),
+            (
+                "pic (conflict 2026-12-02).png".to_owned(),
+                b"\x89B".to_vec()
+            ),
+        ])
+    );
+    converge(&a, &b);
+    assert_eq!(a.bytes("pic.png").as_deref(), Some(&b"\x89A"[..]));
+    assert_eq!(a.bytes("pic (conflict 2026-12-02).png"), None);
+    assert_eq!(
+        paths(&a),
+        BTreeSet::from([
+            "img.png".to_owned(),
+            "pic (conflict 2026-12-02).png".to_owned(),
+            "pic.png".to_owned(),
+        ])
+    );
+}
+
+/// The review's blocking point 2: a matched pair with a document on one side and bytes on
+/// the other makes a copy of the joiner's file in its own form, either way round.
+#[test]
+fn a_document_against_bytes_makes_a_copy() {
+    let bytes: &[u8] = b"\xff\xfe not text";
+    // B's note held as bytes, A's a document.
+    let env = env_at(0x0D42);
+    let (a, b) = two(&env, Backend::Memory);
+    a.import("Bin.md", b"text\n");
+    b.import("Bin.md", bytes);
+    let fa = a.id("Bin.md");
+    attach(&a);
+    let report = b.join(&a);
+    assert_eq!(report.copies.len(), 1);
+    let (copy, path) = report.copies[0].clone();
+    assert_eq!(path.as_str(), "Bin (conflict 2026-12-02).md");
+    assert_eq!(b.bytes(path.as_str()).as_deref(), Some(bytes));
+    assert_eq!(b.file("Bin.md").as_deref(), Some("text\n"));
+    assert!(b.snapshot().0.files[&copy].blob.is_some());
+    // A note held as bytes has no text to compare: the views and files are checked.
+    for _ in 0..3 {
+        exchange(&a, &b);
+    }
+    assert_eq!(a.view(), b.view());
+    assert_eq!(a.text(fa), "text\n");
+    assert_eq!(b.text(fa), "text\n");
+    assert_eq!(a.bytes(path.as_str()), None, "its bytes come with P4-09");
+
+    // B's note a document, A's held as bytes.
+    let env = env_at(0x0D43);
+    let (a, b) = two(&env, Backend::Memory);
+    a.import("Bin.md", bytes);
+    b.import("Bin.md", b"text\n");
+    attach(&a);
+    let report = b.join(&a);
+    assert_eq!(report.copies.len(), 1);
+    let (copy, path) = report.copies[0].clone();
+    assert_eq!(b.text(copy), "text\n");
+    assert_eq!(
+        b.tree(),
+        BTreeMap::from([(path.as_str().to_owned(), b"text\n".to_vec())])
+    );
+    for _ in 0..3 {
+        exchange(&a, &b);
+    }
+    assert_eq!(a.view(), b.view());
+    assert_eq!(a.bytes("Bin.md").as_deref(), Some(bytes));
+    assert_eq!(a.file(path.as_str()).as_deref(), Some("text\n"));
+}
+
+/// The review's blocking point 1, on devices: the shared vault holds a written twin
+/// group; B's note matches the keeper and takes its text once.
+#[test]
+fn join_with_twin_groups_in_the_shared_vault() {
+    let env = env_at(0x0D44);
+    let a = Device::new(&env, Backend::Memory);
+    let b = Device::new(&env, Backend::Memory);
+    let c = Device::new(&env, Backend::Memory);
+    attach(&a);
+    attach(&c);
+    let ka = a.create("t.md", "#\n");
+    c.create("y.md", "y\n");
+    let mc = c.create("t.md", "#\n");
+    a.append(ka, "- A1a\n");
+    c.append(mc, "- C1c\n");
+    exchange(&a, &c);
+    exchange(&a, &c);
+    assert!(a.snapshot().0.files[&mc].marks.contains_key(&ka));
+    let text = a.text(ka);
+    b.import("t.md", b"#\n");
+    let fb = b.id("t.md");
+    let report = b.join(&a);
+    assert_eq!(report.rule(ka), Some(Rule::R0));
+    assert_eq!(report.aliases.get(&fb), Some(&ka));
+    assert_eq!(b.text(fb), text);
+    assert_eq!(b.text(mc), text);
+    converge(&a, &b);
+    for marker in ["A1a", "C1c"] {
+        assert_eq!(a.text(ka).matches(marker).count(), 1);
+    }
+}
+
+/// A join is refused on an attached or read-only vault, and while a matched note's
+/// shared document is missing (`busy`, nothing changed).
+#[test]
+fn join_is_refused_when_attached_read_only_or_missing_a_document() {
+    let env = env_at(0x0D45);
+    let (a, b) = two(&env, Backend::Memory);
+    let (fa, fb) = import_both(&a, &b, "Plan.md", "plan\n");
+    attach(&a);
+    let err = a.try_join(&b).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::VaultMismatch);
+
+    let items: Vec<SyncItem> = a
+        .everything()
+        .into_iter()
+        .filter(|item| !matches!(item, SyncItem::Note(id, _) if *id == fa))
+        .collect();
+    let (view, tree) = (b.view(), b.tree());
+    let err = b.run(b.vault.attach_as_joiner(items)).unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::Busy);
+    b.settle();
+    assert!(!b.attached());
+    assert_eq!((b.view(), b.tree()), (view, tree));
+    assert_eq!(b.id("Plan.md"), fb);
+    b.join(&a);
+    assert!(b.attached());
+
+    let c = Device::with(
+        &env,
+        Backend::Memory,
+        MemoryOptions::default(),
+        VaultOptions {
+            read_only: true,
+            ..VaultOptions::default()
+        },
+    );
+    let err = c.try_join(&a).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::ReadOnlyVault);
+}
+
+/// The fixture the sweep and the rescan test share: R0 (`Same.md`), R2 (`Hello.md`), R3
+/// (`Plan.md`), an attachment copy (`img.png`), E32a's move (`Ideas.md`) and E33's trash
+/// (`Old.md`). A is attached; B is not.
+fn mixed(seed: u64, backend: Backend) -> (Device, Device) {
+    let env = env_at(seed);
+    let (a, b) = two(&env, backend);
+    import_both(&a, &b, "Same.md", "same\n");
+    let (ha, hb) = import_both(&a, &b, "Hello.md", "Hello world\n");
+    a.insert(ha, 6, "brave ");
+    b.insert(hb, 11, "!");
+    a.import("Plan.md", b"# Plan\n");
+    a.append(a.id("Plan.md"), "- a\n");
+    b.import("Plan.md", b"# Plan\n- b\n");
+    a.import("img.png", b"\x89A");
+    b.import("img.png", b"\x89B");
+    let (ia, _) = import_both(&a, &b, "Ideas.md", "ideas\n");
+    a.run(
+        a.vault
+            .rename(ia, Device::path("Ideas 2025.md"), RenameOptions::default()),
+    )
+    .unwrap();
+    let (_, ob) = import_both(&a, &b, "Old.md", "old\n");
+    b.run(b.vault.delete(ob, DeleteMode::Trash)).unwrap();
+    a.settle();
+    b.settle();
+    attach(&a);
+    (a, b)
+}
+
+/// What the mixed join leaves on B: the visible paths and every file.
+fn mixed_outcome(b: &Device) -> (BTreeSet<String>, BTreeMap<String, Vec<u8>>) {
+    (paths(b), b.tree())
+}
+
+fn mixed_want() -> BTreeMap<String, Vec<u8>> {
+    BTreeMap::from([
+        ("Same.md".to_owned(), b"same\n".to_vec()),
+        ("Hello.md".to_owned(), b"Hello brave world!\n".to_vec()),
+        ("Plan.md".to_owned(), b"# Plan\n- a\n".to_vec()),
+        (
+            "Plan (conflict 2026-12-02).md".to_owned(),
+            b"# Plan\n- b\n".to_vec(),
+        ),
+        (
+            "img (conflict 2026-12-02).png".to_owned(),
+            b"\x89B".to_vec(),
+        ),
+        ("Ideas 2025.md".to_owned(), b"ideas\n".to_vec()),
+        (".trash/Old.md".to_owned(), b"old\n".to_vec()),
+    ])
+}
+
+/// The index's files: id and path.
+fn indexed(d: &Device) -> BTreeMap<FileId, String> {
+    let rows: Vec<(String, String)> = d
+        .vault
+        .index()
+        .read(|c| {
+            c.prepare("SELECT file_id, path FROM file")?
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect()
+        })
+        .unwrap();
+    rows.into_iter()
+        .map(|(id, path)| (FileId::parse(&id).unwrap(), path))
+        .collect()
+}
+
+/// Point 3 of the review: a rescan after the join, and a restart, change nothing. The scan
+/// finds each file by its record and leaves alone the entries with no file here. The
+/// index holds the shared ids.
+#[test]
+fn a_rescan_after_the_join_changes_nothing() {
+    let (a, mut b) = mixed(0x0D46, Backend::Memory);
+    b.join(&a);
+    assert_eq!(b.tree(), mixed_want());
+    assert_eq!(indexed(&b), b.view());
+    let before = (b.view(), b.tree(), b.snapshot().0);
+    b.run(b.vault.rescan()).unwrap();
+    b.settle();
+    assert_eq!((b.view(), b.tree(), b.snapshot().0), before);
+    b.restart();
+    assert_eq!((b.view(), b.tree(), b.snapshot().0), before);
+    assert_eq!(indexed(&b), b.view());
+    converge(&a, &b);
+}
+
+/// Point 6 of the review: a crash at every point of the mixed join, on both backends.
+/// Whenever it stops, B's own bytes of `Plan.md` and `img.png` are in some file (the
+/// shared file is never written over one not yet moved); after a restart, and the join
+/// again if it had not committed, B ends as the join with no crash leaves it.
+#[test]
+fn join_crash_sweep() {
+    for backend in [Backend::Memory, Backend::Colocated] {
+        let (a, mut b) = mixed(0x0D47, backend);
+        b.join(&a);
+        b.restart();
+        let want = mixed_outcome(&b);
+        assert_eq!(want.1, mixed_want());
+        let mut finished = false;
+        let mut points = 0;
+        for n in 0..400 {
+            let (a, mut b) = mixed(0x0D47, backend);
+            b.crash_after(n);
+            // Not settled: after a crash the vault's tasks fail until the restart.
+            let result = b.run(b.vault.attach_as_joiner(a.everything()));
+            let crashed = b.crash.crashed();
+            b.revive();
+            if crashed {
+                points += 1;
+                let tree = b.tree();
+                for own in [&b"# Plan\n- b\n"[..], b"\x89B"] {
+                    assert!(
+                        tree.values().any(|bytes| bytes == own),
+                        "{backend:?}, crash at {n}: {own:?} lost: {tree:?}"
+                    );
+                }
+            } else {
+                result.unwrap();
+            }
+            b.restart();
+            if !b.attached() {
+                b.join(&a);
+                b.restart();
+            }
+            assert_eq!(mixed_outcome(&b), want, "{backend:?}, crash at {n}");
+            assert_eq!(b.op_rows(), 0, "{backend:?}, crash at {n}");
+            converge(&a, &b);
+            if !crashed {
+                finished = true;
+                break;
+            }
+        }
+        assert!(finished, "the sweep never finished");
+        assert!(points > 10, "{backend:?}: {points} crash points");
+    }
+}
+
+/// Point 8 of the review: B and C join with the same local notes and both hit R3 on
+/// `Plan.md` the same day. The same copies merge as twins; different ones take ` 1`.
+/// Nothing is doubled.
+#[test]
+fn two_joiners() {
+    for same in [true, false] {
+        let env = env_at(0x0D48);
+        let a = Device::new(&env, Backend::Memory);
+        let b = Device::new(&env, Backend::Memory);
+        let c = Device::new(&env, Backend::Memory);
+        a.import("Plan.md", b"# Plan\n");
+        a.append(a.id("Plan.md"), "- a\n");
+        a.settle();
+        b.import("Plan.md", b"# Plan\n- b\n");
+        c.import(
+            "Plan.md",
+            if same {
+                b"# Plan\n- b\n"
+            } else {
+                b"# Plan\n- c\n"
+            },
+        );
+        for d in [&b, &c] {
+            d.import("Local.md", b"local\n");
+        }
+        attach(&a);
+        b.join(&a);
+        c.join(&a);
+        for _ in 0..2 {
+            for (p, q) in [(&a, &b), (&b, &c), (&a, &c)] {
+                exchange(p, q);
+            }
+        }
+        assert_converged(&a, &b);
+        assert_converged(&a, &c);
+        let mut want: BTreeSet<String> = ["Plan.md", "Local.md", "Plan (conflict 2026-12-02).md"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        if !same {
+            want.insert("Plan (conflict 2026-12-02) 1.md".to_owned());
+        }
+        assert_eq!(paths(&a), want);
+        for d in [&a, &b, &c] {
+            let texts: Vec<String> = d.view().keys().map(|id| d.text(*id)).collect();
+            for marker in ["- a", "- b", "local"] {
+                assert_eq!(
+                    texts
+                        .iter()
+                        .map(|t| t.matches(marker).count())
+                        .sum::<usize>(),
+                    1,
+                    "{marker} in {texts:?}"
+                );
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Random joins
+
+/// `SplitMix64`.
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    fn below(&mut self, n: u64) -> usize {
+        usize::try_from(self.next() % n).unwrap()
+    }
+
+    fn chance(&mut self, percent: u64) -> bool {
+        self.next() % 100 < percent
+    }
+}
+
+fn env_number(name: &str) -> Option<u64> {
+    std::env::var(name).ok()?.trim().parse().ok()
+}
+
+const NAMES: [&str; 5] = ["n0.md", "n1.md", "d/n2.md", "d/n3.md", "e/n4.md"];
+const FIRSTS: [&str; 3] = ["Alpha beta\n", "Gamma\nDelta\n", ""];
+const ATTACHMENTS: [&str; 2] = ["a0.png", "d/a1.png"];
+const BYTES: [&[u8]; 3] = [b"\x89one", b"\x89two", b"\x89three"];
+
+/// One device's provisional history of one random run: imports, edits with unique
+/// markers, outside changes, renames and deletes.
+fn random_side(d: &Device, rng: &mut Rng, tag: char, next: &mut u32) {
+    for name in NAMES {
+        if !rng.chance(70) {
+            continue;
+        }
+        let first = FIRSTS[rng.below(FIRSTS.len() as u64)];
+        d.import(name, first.as_bytes());
+        let id = d.id(name);
+        for _ in 0..rng.below(3) {
+            *next += 1;
+            let marker = format!("{tag}{next}x\n");
+            match rng.below(3) {
+                0 => d.append(id, &marker),
+                1 => d.insert(id, 0, &marker),
+                _ => {
+                    let mut text = d.text(id);
+                    text.push_str(&marker);
+                    let path = d.view()[&id].clone();
+                    d.import(&path, text.as_bytes());
+                }
+            }
+        }
+        match rng.below(10) {
+            0 => {
+                let to = format!("r{}.md", rng.below(3));
+                let _ = d.run(
+                    d.vault
+                        .rename(id, Device::path(&to), RenameOptions::default()),
+                );
+            }
+            1 => d.run(d.vault.delete(id, DeleteMode::Trash)).unwrap(),
+            _ => {}
+        }
+        d.settle();
+    }
+    for name in ATTACHMENTS {
+        if rng.chance(60) {
+            d.import(name, BYTES[rng.below(3)]);
+            if rng.chance(30) {
+                d.import(name, BYTES[rng.below(3)]);
+            }
+        }
+    }
+}
+
+fn is_note(path: &str) -> bool {
+    std::path::Path::new(path)
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
+}
+
+/// The bytes of the visible attachments.
+fn attachment_bytes(d: &Device) -> BTreeSet<Vec<u8>> {
+    d.view()
+        .values()
+        .filter(|path| !is_note(path))
+        .filter_map(|path| d.bytes(path))
+        .collect()
+}
+
+/// The markers in the visible notes.
+fn markers(d: &Device) -> Vec<String> {
+    let mut out = Vec::new();
+    for (id, path) in d.view() {
+        if !is_note(&path) {
+            continue;
+        }
+        for line in d.text(id).lines() {
+            let line = line.trim_start_matches(|c: char| !c.is_ascii_uppercase());
+            if line.len() > 1
+                && line.starts_with(['A', 'B'])
+                && line.ends_with('x')
+                && line[1..line.len() - 1].chars().all(|c| c.is_ascii_digit())
+            {
+                out.push(line.to_owned());
+            }
+        }
+    }
+    out
+}
+
+/// One random join; returns the markers live at the join and the rules it took.
+fn join_run(seed: u64) -> (usize, BTreeSet<Rule>) {
+    let env = env_at(0x0D50_0000 + seed);
+    let mut rng = Rng(seed);
+    let backend = if seed.is_multiple_of(2) {
+        Backend::Memory
+    } else {
+        Backend::Colocated
+    };
+    let (a, b) = two(&env, backend);
+    let mut next = 0;
+    random_side(&a, &mut rng, 'A', &mut next);
+    random_side(&b, &mut rng, 'B', &mut next);
+    let live: BTreeSet<String> = markers(&a).into_iter().chain(markers(&b)).collect();
+    let bytes = [attachment_bytes(&a), attachment_bytes(&b)];
+    attach(&a);
+    let report = b.join(&a);
+    converge(&a, &b);
+    // Each device keeps the bytes it had (another device's come with P4-09).
+    for (d, own) in [&a, &b].into_iter().zip(bytes) {
+        let tree: BTreeSet<Vec<u8>> = d.tree().into_values().collect();
+        for kept in own {
+            assert!(tree.contains(&kept), "seed {seed}: {kept:?} lost");
+        }
+    }
+    let after = markers(&a);
+    let mut found = BTreeSet::new();
+    for marker in &after {
+        assert!(found.insert(marker), "seed {seed}: {marker} twice");
+    }
+    for marker in &live {
+        assert!(found.contains(marker), "seed {seed}: {marker} lost");
+    }
+    assert_eq!(b.op_rows(), 0, "seed {seed}");
+    let rules = report.rules.values().map(|(rule, _)| *rule).collect();
+    (live.len(), rules)
+}
+
+#[test]
+fn join_random_runs() {
+    let runs = env_number("ROBSIDIAN_JOIN_RUNS").unwrap_or(64);
+    let start = env_number("ROBSIDIAN_JOIN_START").unwrap_or(0);
+    let (mut markers, mut rules) = (0, BTreeSet::new());
+    for seed in start..start + runs {
+        let (m, r) = join_run(seed);
+        markers += m;
+        rules.extend(r);
+    }
+    if runs >= 64 {
+        // The runs reach every rule, with text to lose.
+        assert_eq!(rules.len(), 4, "{rules:?}");
+        assert!(
+            markers >= usize::try_from(runs).unwrap(),
+            "{markers} markers"
+        );
+    }
+}

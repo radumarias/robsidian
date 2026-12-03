@@ -459,6 +459,44 @@ impl Device {
     }
 }
 
+impl Device {
+    /// Writes `path` from outside the app and scans: a file imported while offline.
+    pub(crate) fn import(&self, path: &str, bytes: &[u8]) {
+        self.write_outside(path, bytes);
+        self.run(self.vault.rescan()).expect("rescan");
+        self.settle();
+    }
+
+    /// Everything this replica holds, as a first download brings it.
+    pub(crate) fn everything(&self) -> Vec<SyncItem> {
+        let since = super::replica::ReplicaState {
+            vault: vec![0],
+            notes: BTreeMap::new(),
+        };
+        self.run(self.vault.export_since(since)).expect("export")
+    }
+
+    /// Attaches this provisional vault to the vault `creator` holds, as a joiner.
+    pub(crate) fn try_join(
+        &self,
+        creator: &Device,
+    ) -> crate::error::Result<super::join::JoinReport> {
+        let items = creator.everything();
+        let report = self.run(self.vault.attach_as_joiner(items));
+        self.settle();
+        report
+    }
+
+    pub(crate) fn join(&self, creator: &Device) -> super::join::JoinReport {
+        self.try_join(creator).expect("attach_as_joiner")
+    }
+
+    /// Whether the vault is attached to sync.
+    pub(crate) fn attached(&self) -> bool {
+        self.run(async { self.vault.inner().model.lock().await.attached })
+    }
+}
+
 /// Sends each device what the other lacks.
 pub(crate) fn exchange(a: &Device, b: &Device) {
     send(a, b, false);

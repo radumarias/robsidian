@@ -151,12 +151,23 @@ impl Shared {
             if let Some(list) = m.listeners.get_mut(&doc) {
                 list.retain(|tx| !tx.same_channel(&self.signals));
             }
-            m.listeners
-                .entry(target)
-                .or_default()
-                .push(self.signals.clone());
+            let list = m.listeners.entry(target).or_default();
+            if !list.iter().any(|tx| tx.same_channel(&self.signals)) {
+                list.push(self.signals.clone());
+            }
         }
-        let file = m.vault.view.resolve(self.file_id);
+        let file = m.resolve(self.file_id);
+        if !force && lineage == told {
+            // The same document under a new key (the join's R0 keeps the joiner's document
+            // under the shared id): the editor's document is right as it is, and
+            // `FileIdReplaced` tells the client the new id.
+            *lock(&self.binding) = Binding {
+                doc: target,
+                file,
+                lineage,
+            };
+            return Ok(None);
+        }
         let snapshot = snapshot(m, self.session, file, target).await?;
         *lock(&self.binding) = Binding {
             doc: target,
@@ -424,7 +435,7 @@ impl DocSession {
                     let _ = signals.try_send(NoteSignal::Retarget);
                     return Err(Error::Conflict {
                         code: ErrorCode::LineageChanged,
-                        target: Target::File(m.vault.view.resolve(file_id)),
+                        target: Target::File(m.resolve(file_id)),
                     });
                 }
                 ops::apply_local_update(&cx, &mut m, target, &update, Some(session)).await
@@ -544,7 +555,7 @@ pub(super) async fn open(vault: &Vault, id: FileId) -> Result<(DocSession, DocSn
             let mut m = cx.lock_model().await;
             let target = ops::resolve_for_doc(&m, id);
             ops::readable(&m, target)?;
-            let file = m.vault.view.resolve(id);
+            let file = m.resolve(id);
             let snapshot = snapshot(&mut m, session, file, target).await?;
             m.listeners.entry(target).or_default().push(tx);
             Ok((snapshot, target))
