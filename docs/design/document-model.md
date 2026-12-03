@@ -219,6 +219,31 @@ At 10,000 notes with 30-character names, the encoded vault document is about 2.4
 (update v1, measured with `yrs` 0.28.2), and renaming every note once adds about 0.1 MB.
 P4-14 measures first sync with it.
 
+### Absent registers
+
+Registers are replaced, never removed (rule 4), yet one can read as absent. Yjs applies an
+update's delete set on its own, and an update carries its sender's whole delete set even
+when it is made against a state vector ahead of the receiver's, and so holds none of the
+structs the receiver lacks. A device that gets the delete set of a write before the write
+has the old value deleted and no new one: the key is absent until the write arrives. The
+old value cannot be read back, since GC dropped it. `kind` and marks are never replaced,
+so they arrive with their entry. The others are read so (P1-02k):
+
+- **An absent `state` reads as `live`**, a file's and a folder's. A `state` is replaced by
+  a delete of an entry that showed on the writing device, or by a restore, a resurrection
+  or a change that brings back one that did not. So the entry either showed here too, and
+  keeps its path and its file until the delete arrives, as if nothing had come, or comes
+  back a little early. The one exception is a delete of an entry that the writer showed as
+  brought back and this device did not (its register said trashed): here it shows until
+  that delete arrives, and its file comes back from `.trash/` and goes again. Repairs the
+  view makes meanwhile are those of any partial state ([The view](#the-view)). Left out of
+  the snapshot instead, as before P1-02k, the entry freed its path in the view while its
+  file was still there: a note created at that path, and a `write_file` of that file's
+  bytes, put the old note's text into the new one (strict run 19564).
+- **An absent `name` or `parent` leaves the entry out** of the snapshot until the write
+  arrives: no value stands for a path the device does not know (Known limit 24).
+- **An absent `blob` reads as none** (E34d).
+
 ### Why names and parents, not paths
 
 A `path` string per entry would make a folder rename a write to every entry under it.
@@ -2200,6 +2225,17 @@ by P1-02m ([Deletion and tombstones](#deletion-and-tombstones), E22a, and
     notes held as bytes, and notes whose first text another note has too, which then also
     show twice. Nothing is lost. Found by P1-02i; it predates that row, and is left to a
     later row.
+24. An absent `name` or `parent` ([Absent registers](#absent-registers)) leaves its entry
+    out of the snapshot until the rename or move that replaced it arrives. The entry's
+    file stays where it was, and its path is free in this device's view meanwhile. A note
+    created there waits for that file to go, and a `write_file` of that file's bytes at the
+    path goes into the new note: once the rename arrives, the old note's text is in both
+    notes. The shrunk run of strict run 19564, with its delete made a rename to `b.md`,
+    does this (checked: "doubled: J1v in a.md and b.md on d0"). A folder's absent `name`
+    or `parent` hides the files under it the same way. The value the write replaced is not
+    in the document, so a fix reads it from the device, from its last snapshot or the path
+    of the entry's file, and the view takes no such fact for paths now. Found by P1-02k;
+    left to a later row.
 
 ## Changes this note asks of core-api.md
 
@@ -2255,7 +2291,7 @@ by P1-02m ([Deletion and tombstones](#deletion-and-tombstones), E22a, and
 | P1-08c | The journal and L3 (E37, E38). L3 also covers two cases of twin groups (E5a, after P1-02e): a renamed entry that became a member of a group whose keeper is another entry, whose rename is dropped, so that its own spans take the keeper's segment, as after a repair (Known limit 10); and a link rewritten in two twins before the mark that joins them arrived, which reads both new names run together once the group forms (Known limit 12) |
 | P1-02d | Built: the join as a function and its application in one transaction, local aliases, attachment conflict copies and merges (E17's alias half, E27 to E35), as in [Changes made by P1-02d](#changes-made-by-p1-02d). E35's merge is a mark. A local alias resolves first to its entry, then through that entry's twin group. An attachment twin whose bytes a device changed after the merge, before it saw the merge, is hidden with its member, and that device writes its bytes as a conflict copy, as in E34 |
 | P1-02f | Twin groups are part of the view. Written groups only grow, but the view's groups also hold merges decided and not written, which dissolve when a twin is renamed before its mark: an incremental view handles both, a mark that names an entry not arrived yet (it joins nothing until the entry comes), and a keeper switch, which gives a whole group a new path and id at once. It leaves members out of the trashed notes it looks at, and counts every member's `rw` ranges for the keeper |
-| P1-02c | Random edits, renames, moves, folder operations, deletes, outside changes, imports and (once P1-02d is merged) joins across several replicas, checking I1 to I7. Outside changes are events of one device; a folder-sync tool between devices is not modelled, since E26a (d) is a known limit. Each random insert carries a unique marker token, and I2 is checked as "every marker appears at most once". With P1-02h, attachments are created and changed in the app and outside it, twins included, and deleted to the trash and for good. Every version a device wrote is in one of that device's files at the end (its entry's, or a conflict copy's), unless the same device replaced it later, a change that saw it replaced it (its device's register of its entry, its keeper or its copy named it in the `seen` of another hash after the write), a permanent delete named it as `gone`, or a delete to the trash named it and its bytes are in that device's `.trash/` (for twins, Known limits 19 and 20). A delete counts only when the writing device saw it after the write: bytes written on an entry the device already held as deleted must stay. A write that failed but whose bytes the register names was committed, and counts. No version written once is the `blob` of two visible entries, every conflict copy holds bytes its device wrote, and every attachment shown has its bytes in a visible file of some device, unless a permanent delete of it named them (a restore, or Known limit 21), they were removed outside the app, or they are a twin's in a trash (Known limit 20). A run of 10,000 must reach the resurrection, written and not, and the copies of a deleted entry and of a twin member |
+| P1-02c | Random edits, renames, moves, folder operations, deletes, outside changes, imports and (once P1-02d is merged) joins across several replicas, checking I1 to I7. Outside changes are events of one device; a folder-sync tool between devices is not modelled, since E26a (d) is a known limit. Each random insert carries a unique marker token, and I2 is checked as "every marker appears at most once". With P1-02h, attachments are created and changed in the app and outside it, twins included, and deleted to the trash and for good. Every version a device wrote is in one of that device's files at the end (its entry's, or a conflict copy's), unless the same device replaced it later, a change that saw it replaced it (its device's register of its entry, its keeper or its copy named it in the `seen` of another hash after the write), a permanent delete named it as `gone`, or a delete to the trash named it and its bytes are in that device's `.trash/` (for twins, Known limits 19 and 20). A delete counts only when the writing device saw it after the write: bytes written on an entry the device already held as deleted must stay. A write that failed but whose bytes the register names was committed, and counts. No version written once is the `blob` of two visible entries, every conflict copy holds bytes its device wrote, and every attachment shown has its bytes in a visible file of some device, unless a permanent delete of it named them (a restore, or Known limit 21), they were removed outside the app, or they are a twin's in a trash (Known limit 20). A run of 10,000 must reach the resurrection, written and not, and the copies of a deleted entry and of a twin member, and (P1-02k) a `state` read while the write that replaced it has not arrived ([Absent registers](#absent-registers)) |
 | P4-02 | An entry held as bytes whose `blob` hash is not its `gone` is live, whatever its `state` register says (P1-02h): no purge of tombstones or of blobs may take it for deleted. Ids, names, genesis ids, client ids and state vectors stay inside the AEAD envelope; the creator uploads its state as it is and joiners never upload a provisional vault document; every attached device holds the document of every live note and of every member of a twin group whose keeper is live, whatever the member's own state; a fetch of one note's pending updates with a bounded wait (step 4); tombstoned notes' histories kept until purged, a member's history only once it has been applied everywhere, and an entry that carries a mark or that a mark names never purged; compaction merges updates and never restarts a history; a way to know that every device has seen an update (tombstone purge, journal expiry); blob addresses that do not reveal a plain content hash; a twin merge's mark and the keeper's update made with it are one commit, the outbox uploads a commit's vault update no later than its note updates, and the inbox applies vault updates before note updates. A device that gets the note update first shows the copied text in two notes until the mark arrives: that is transient, and P4-12 does not count it as a failure. A delayed mark strands nothing |
 | P4-08 | A join through `attach_as_joiner` once the first download has brought the shared vault document and every note document. Open editors are held read-only while it runs: an update sent between its flush and the `Reset` is refused with `lineageChanged`. A join refused as `busy` is retried. The join's copies, from its result or `join_copies`, are shown and then acknowledged (`acknowledge_join`); until then each open sends their warning again |
 | P4-09 | A disk record for bytes fetched from another device is marked as fetched, and E34's check skips it, so that only the device that wrote bytes copies them (rule 3 of [Attachments](#attachments)). The check runs wherever a file held as bytes has a record, a trashed or deleted entry's included (P1-02h), so the mark is read in `lost` itself. An entry brought back by a change (E34a) has no file on a device that removed its own until the fetch, as after any change made elsewhere. A device whose bytes are stale deletes the version its register names, which its user never saw (rule 6 of [Attachments](#attachments)): P4-09 decides whether such a device may delete for good or overwrite before it fetches, or must fetch first. A rule for a file that appears at an attachment's path while its entry has no record there: after E34's copy or a join's, the path is empty until the fetch, and embeds of it do not show meanwhile |
@@ -2557,6 +2593,53 @@ Considered and not used:
   bytes.
 - **A copy on every delete for good, this device's own included.** The user deleted the
   note where its file is; a copy would bring back what they had just deleted.
+
+## Changes made by P1-02k
+
+P1-02k ([#231](https://github.com/radumarias/robsidian/issues/231)) looked at strict run
+19564 of the random test, which failed I2 on `main` after P1-02j: "doubled: J1v in
+`a 1.md` and `a.md` on d0", with `collisionRenamed` and `resurrected`. **The model was
+wrong, not the test's oracle.** The fix is [Absent registers](#absent-registers).
+
+The run shrinks to 12 operations on three devices. d1 creates `a.md` from `J1v\nV2p\n`,
+sends it to d0 and trashes it; d0 edits it, an item past the delete's `gone`. d0 then gets
+an update from d2 made against a state vector ahead of d0's: it holds no structs, only
+d2's delete set, which deletes the `live` item of the note's `state`, while the `trashed`
+item that replaced it never comes. The key read as absent, and the snapshot left the
+entry out. On d0, `a.md` was free in the view while the note's file and disk record were
+still there. d0 created a new note at `a.md`, whose file waited for the old one to go, and
+a `write_file` built from the file at `a.md`, the old note's text, went into the new note.
+When the trash arrived, d0's edit brought the old note back (E7), it met the new note at
+`a.md`, the clash renamed it `a 1.md`, and the text was in both.
+
+So the row's question has its answer: a note brought back that meets a new note at its
+path carries none of the new note's text, and the test needs no excuse for it. The text
+was in both because the device wrote one note's file into another, which only the entry
+left out allowed: its view and its files disagreed over a state of the vault document
+that Yjs makes in the normal course.
+
+| # | Was | Now | Why |
+|---|---|---|---|
+| 1 | An entry with a register that does not decode is left out of the snapshot (the implementation plan's `model/snapshot.rs`), an absent register included | An absent `state` reads as `live`, a file's and a folder's. An absent `name` or `parent` still leaves the entry out (Known limit 24) | A register a write replaced reads as absent until the write arrives; the entry kept its file and lost its path |
+
+`absent_state_keeps_a_note_at_its_path` replays the shrunk run, and the whole run of the
+seed, in strict mode; the shrunk run fails on the code before P1-02k.
+`absent_state_reads_as_live` is the rule on two replicas, for a file and a folder. The
+random runs count `absent state read as live` and must reach it in a run of 10,000.
+
+Considered and not used:
+
+- **An oracle excuse** for a brought-back note that meets a new note at its path, as for
+  Known limit 7: nothing but the entry left out put one note's text in the other.
+- **Keeping the value the device read last** (its previous snapshot) for any absent
+  register: it covers `name` and `parent` too, but it is a fact of the device's memory,
+  lost on a restart, read for every register. It, or the path of the device's file, is
+  what Known limit 24 needs.
+- **Refusing a create at a path that another entry's file holds here**: it misses a note
+  created there on another device, which the view puts at that path while the old file is
+  still in its place.
+- **An absent `state` read as trashed**: the entry leaves the view and its path is free,
+  as before.
 
 ## Advisor review
 
