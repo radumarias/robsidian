@@ -392,8 +392,9 @@ async fn bytes_changed(
     if rec.kind == FileKind::Note
         && let Decoded::Text { text, envelope } = envelope::decode(&bytes)
     {
-        // E22 (b): the old entry is trashed, a new note takes the path and the file.
-        let gone = record.hash.0.to_vec();
+        // E22 (b): the old entry is trashed, a new note takes the path and the file. Its
+        // `gone` is the version its `blob` register names, as for any delete of bytes.
+        let gone = rec.blob.as_ref().map_or(record.hash, |b| b.hash).0.to_vec();
         let (new_id, mut rows) = super::ops::new_note_at(m, &rec, &text, source, |vd, txn| {
             vd.set_file_state(txn, id, &FileState::Trashed(gone));
         });
@@ -409,7 +410,17 @@ async fn bytes_changed(
         return Ok(Outcome::Bytes);
     }
     let blob = Blob::after(rec.blob.as_ref(), hash, size);
-    let commit = m.change_vault(source, |vd, txn| vd.set_blob(txn, id, &blob));
+    let commit = m.change_vault(source, |vd, txn| {
+        vd.set_blob(txn, id, &blob);
+        // A change of bytes on an entry that is trashed or deleted is past its delete,
+        // whatever bytes it writes: it brings the entry back (the note's Attachments,
+        // rule 6).
+        if rec.state != FileState::Live {
+            #[cfg(test)]
+            super::testkit::probe("change of a brought-back entry writes live");
+            vd.set_file_state(txn, id, &FileState::Live);
+        }
+    });
     let mut rows: Vec<Row> = commit.into_iter().map(Row::Commit).collect();
     rows.push(Row::PutFile(id, new_record));
     m.commit(rows).await?;

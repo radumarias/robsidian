@@ -99,7 +99,8 @@ pub enum ErrorCode {
     ConflictCopy,
     /// Two entries clashed and one was renamed (a warning).
     CollisionRenamed,
-    /// An edit past a delete brought a note back (a warning).
+    /// An edit past a delete brought a note back, or a change of an attachment's bytes made
+    /// at the same time as its delete brought it back (a warning).
     Resurrected,
     /// The scan held back trashing many vanished files (a warning).
     MassDeleteHeld,

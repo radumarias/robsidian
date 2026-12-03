@@ -49,7 +49,6 @@ pub(crate) async fn open(config: VaultConfig) -> Result<Vault> {
         hints: HashMap::new(),
         listeners: HashMap::new(),
         reported: BTreeSet::new(),
-        revived: BTreeSet::new(),
         aliases: loaded.aliases.into_iter().collect(),
         track: model::Tracking::default(),
     };

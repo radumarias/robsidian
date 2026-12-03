@@ -15,7 +15,7 @@ use crate::api::{ErrorCode, FileId, VaultPath};
 use crate::error::{Error, Result, Target};
 use crate::model::date::conflict_suffix;
 use crate::model::vaultdoc::{Blob, FileRec, FileState, Parent, Reg};
-use crate::model::view::{conflict_name, free_name, name_key};
+use crate::model::view::{conflict_name, free_name, name_key, path_in};
 
 /// Whether the bytes `record` holds lost to the register `blob`.
 pub(crate) fn lost(record: &DiskRecord, blob: Option<&Blob>) -> bool {
@@ -24,21 +24,42 @@ pub(crate) fn lost(record: &DiskRecord, blob: Option<&Blob>) -> bool {
         && blob.is_some_and(|b| b.hash != record.hash && !b.seen.contains(&record.hash))
 }
 
-/// The rows that make `id`'s file a copy next to the visible entry `beside` (`id` itself,
-/// or its group's keeper): a new entry `stem (conflict YYYY-MM-DD).ext` with the file's
-/// bytes as its `blob`, and the record moved to it, so files following the view move the
-/// file. The vault-document change is made in memory; the caller commits the rows.
+/// The rows that make `id`'s file a copy next to the entry `beside` (`id` itself, or its
+/// group's keeper): a new entry `stem (conflict YYYY-MM-DD).ext` with the file's bytes as
+/// its `blob`, and the record moved to it, so files following the view move the file. A
+/// visible `beside` gives its path; one that shows nowhere (trashed, deleted, or its
+/// folder not arrived) gives its `name` register, and the folder its `parent` register
+/// names, which then shows again (E12), or the root when that folder is not known here.
+/// The vault-document change is made in memory; the caller commits the rows.
 fn copy_rows(m: &mut Model, id: FileId, beside: FileId) -> Result<Option<(VaultPath, Vec<Row>)>> {
     let Some(record) = m.files.get(&id).cloned() else {
         return Ok(None);
     };
-    let (Some(at), Some(rec)) = (
-        m.vault.view.files.get(&beside).cloned(),
+    let (Some(rec), Some(by)) = (
         m.vault.snapshot.files.get(&id).cloned(),
+        m.vault.snapshot.files.get(&beside).cloned(),
     ) else {
         return Ok(None);
     };
-    let dir = at.parent();
+    let (parent, dir, name) = if let Some(at) = m.vault.view.files.get(&beside) {
+        let dir = at.parent();
+        let parent = dir
+            .as_ref()
+            .and_then(|d| m.vault.view.folder_at(d))
+            .map_or(Parent::Root, Parent::Folder);
+        (parent, dir, at.file_name().to_owned())
+    } else {
+        let parent = match by.parent.value {
+            Parent::Folder(f) => {
+                Parent::Folder(m.vault.view.folder_into.get(&f).copied().unwrap_or(f))
+            }
+            Parent::Root => Parent::Root,
+        };
+        match path_in(&m.vault.snapshot, parent, &by.name.value) {
+            Some(at) => (parent, at.parent(), by.name.value.clone()),
+            None => (Parent::Root, None, by.name.value.clone()),
+        }
+    };
     let taken: BTreeSet<String> = m
         .vault
         .view
@@ -48,7 +69,7 @@ fn copy_rows(m: &mut Model, id: FileId, beside: FileId) -> Result<Option<(VaultP
         .filter(|p| p.parent() == dir)
         .map(|p| name_key(p.file_name()))
         .collect();
-    let mut name = conflict_name(at.file_name(), &conflict_suffix(m.env.now()));
+    let mut name = conflict_name(&name, &conflict_suffix(m.env.now()));
     if taken.contains(&name_key(&name)) {
         name = free_name(&name, false, &taken);
     }
@@ -56,10 +77,6 @@ fn copy_rows(m: &mut Model, id: FileId, beside: FileId) -> Result<Option<(VaultP
         Some(d) => d.join(&name)?,
         None => VaultPath::new(name.clone())?,
     };
-    let parent = dir
-        .as_ref()
-        .and_then(|d| m.vault.view.folder_at(d))
-        .map_or(Parent::Root, Parent::Folder);
     let rev = m.vault.snapshot.max_rev() + 1;
     let copy = FileId::generate(&*m.env);
     let new = FileRec {

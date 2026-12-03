@@ -121,11 +121,15 @@ pub(super) enum Kind {
     Tick,
     Settle,
     Restart,
+    /// `write_file` of an attachment: a new one, or new bytes over a visible one (P1-02h).
+    AttachWrite,
+    /// An attachment's file overwritten outside the app (P1-02h).
+    OutAttach,
 }
 
 impl Kind {
     /// Weights of the generator.
-    const TABLE: [(Self, u64); 20] = [
+    const TABLE: [(Self, u64); 22] = [
         (Self::Insert, 18),
         (Self::Remove, 6),
         (Self::Create, 8),
@@ -146,6 +150,8 @@ impl Kind {
         (Self::Tick, 6),
         (Self::Settle, 2),
         (Self::Restart, 1),
+        (Self::AttachWrite, 5),
+        (Self::OutAttach, 2),
     ];
 
     /// Whether a crash may be armed around it.
@@ -262,6 +268,19 @@ enum St {
     Gone,
     /// Never committed, or perhaps deleted: only "at most once" applies.
     Maybe,
+}
+
+/// One attachment version: bytes a device wrote (P1-02h). The bytes are unique to the
+/// run, except a twin's (two devices may write the same) and a revert's.
+#[derive(Clone, Copy, Debug)]
+struct Version {
+    /// `Live` (its write succeeded), `Lazy` (written outside, left for a scan), `Maybe`
+    /// (its op crashed or failed), or `Gone` (removed or replaced on its own device).
+    st: St,
+    /// The entry it was written to, once known.
+    entry: Option<FileId>,
+    /// The number of polls of the devices' states before it was written.
+    at: u64,
 }
 
 #[derive(Clone, Debug)]
@@ -506,6 +525,27 @@ struct World {
     /// copy is renamed to later, and a delete in one of the two leaves the other
     /// ([`World::deleted`]).
     copies: BTreeMap<FileId, BTreeSet<u32>>,
+    /// Attachment versions, by the device that wrote them and their hash (P1-02h).
+    versions: BTreeMap<(usize, Hash), Version>,
+    /// How many times each attachment hash was written, on any device.
+    writes: BTreeMap<Hash, u32>,
+    /// The bytes of each attachment hash written, for a change back to them.
+    bytes_of: BTreeMap<Hash, Vec<u8>>,
+    /// Every `(entry, hash)` a delete to the trash named as `gone`, as the run saw it.
+    trashed_gones: BTreeSet<(FileId, Hash)>,
+    /// Polls of the devices' states so far.
+    polls: u64,
+    /// Each device's last `state` of each entry.
+    states_seen: BTreeMap<(usize, FileId), FileState>,
+    /// The last poll at which each device saw an entry enter a trashed (`false`) or deleted
+    /// (`true`) state naming a hash: `(device, entry, hash, deleted)`.
+    gone_seen: BTreeMap<(usize, FileId, Hash, bool), u64>,
+    /// The last poll at which each device's `blob` register of an entry named a hash in its
+    /// `seen` under another hash: `(device, entry, hash)`.
+    replaced_seen: BTreeMap<(usize, FileId, Hash), u64>,
+    /// Attachment bytes a device's file held when it was removed or overwritten outside the
+    /// app: the user threw them away there.
+    removed_outside: BTreeSet<Hash>,
     trace: Vec<String>,
     stats: Stats,
 }
@@ -558,6 +598,15 @@ impl World {
             kept: Vec::new(),
             recheck: Vec::new(),
             copies: BTreeMap::new(),
+            versions: BTreeMap::new(),
+            writes: BTreeMap::new(),
+            bytes_of: BTreeMap::new(),
+            trashed_gones: BTreeSet::new(),
+            polls: 0,
+            states_seen: BTreeMap::new(),
+            gone_seen: BTreeMap::new(),
+            replaced_seen: BTreeMap::new(),
+            removed_outside: BTreeSet::new(),
             trace: Vec::new(),
             stats: Stats::default(),
         }
@@ -565,6 +614,94 @@ impl World {
 
     fn log(&mut self, line: String) {
         self.trace.push(line);
+    }
+
+    /// New bytes for an attachment, unique to the run.
+    fn fresh_bytes(&mut self) -> Vec<u8> {
+        let mut b = format!("bin {}", self.next).into_bytes();
+        self.next += 1;
+        b.push(0xFF);
+        b
+    }
+
+    /// Records an attachment version that `d` wrote.
+    fn version(&mut self, d: usize, bytes: &[u8], st: St, entry: Option<FileId>) {
+        let hash = Hash::of(bytes);
+        *self.writes.entry(hash).or_default() += 1;
+        self.bytes_of.entry(hash).or_insert_with(|| bytes.to_vec());
+        let at = self.polls;
+        self.versions.insert((d, hash), Version { st, entry, at });
+    }
+
+    /// A version that `d` itself removed or replaced, in the app or outside: it need not
+    /// stay. With `maybe`, the op crashed and may or may not have replaced it.
+    fn replaced(&mut self, d: usize, bytes: Option<&[u8]>, maybe: bool) {
+        if let Some(v) = bytes.and_then(|b| self.versions.get_mut(&(d, Hash::of(b)))) {
+            v.st = if maybe { St::Maybe } else { St::Gone };
+        }
+    }
+
+    /// Notes every `gone` the devices hold now, with the poll at which each device first
+    /// held it, and the entries of versions written outside once a scan has recorded them.
+    fn poll(&mut self) {
+        self.polls += 1;
+        for d in 0..self.devs.len() {
+            if self.devs[d].crash.crashed() {
+                continue;
+            }
+            let (snapshot, _) = self.devs[d].snapshot();
+            for (id, rec) in &snapshot.files {
+                if let Some(b) = &rec.blob {
+                    for h in b.seen.iter().filter(|h| **h != b.hash) {
+                        self.replaced_seen.insert((d, *id, *h), self.polls);
+                    }
+                }
+                let new = self.states_seen.get(&(d, *id)) != Some(&rec.state);
+                if new {
+                    self.states_seen.insert((d, *id), rec.state.clone());
+                }
+                let (gone, deleted) = match &rec.state {
+                    FileState::Deleted(g) => (g, true),
+                    FileState::Trashed(g) => (g, false),
+                    FileState::Live => continue,
+                };
+                if let Ok(h) = <[u8; 32]>::try_from(gone.as_slice()) {
+                    if !deleted {
+                        self.trashed_gones.insert((*id, Hash(h)));
+                    }
+                    if new {
+                        self.gone_seen
+                            .insert((d, *id, Hash(h), deleted), self.polls);
+                    }
+                }
+            }
+            let open: Vec<Hash> = self
+                .versions
+                .iter()
+                .filter(|((vd, _), v)| *vd == d && v.entry.is_none())
+                .map(|((_, h), _)| *h)
+                .collect();
+            if open.is_empty() {
+                continue;
+            }
+            let dev = &self.devs[d];
+            let found: Vec<(Hash, FileId)> = dev.run(async {
+                let m = dev.vault.inner().model.lock().await;
+                open.iter()
+                    .filter_map(|h| {
+                        m.files
+                            .iter()
+                            .find(|(_, r)| r.hash == *h)
+                            .map(|(id, _)| (*h, *id))
+                    })
+                    .collect()
+            });
+            for (h, id) in found {
+                if let Some(v) = self.versions.get_mut(&(d, h)) {
+                    v.entry = Some(id);
+                }
+            }
+        }
     }
 
     fn new_mark(&mut self, dev: usize, r: u64) -> (u32, String) {
@@ -822,6 +959,7 @@ impl World {
 
     /// Reads every device's events; a warning of damage or a bug is a failure.
     fn drain(&mut self) -> Result<(), Fail> {
+        self.poll();
         for d in 0..self.devs.len() {
             let crashed = self.devs[d].crash.crashed();
             let mut copied = false;
@@ -1196,10 +1334,7 @@ impl World {
                     .map(|id| self.target(d, id));
                 let mut marks = Vec::new();
                 let bytes = if attachment {
-                    let mut b = format!("bin {}", self.next).into_bytes();
-                    self.next += 1;
-                    b.push(0xFF);
-                    b
+                    self.fresh_bytes()
                 } else {
                     let mut text = String::new();
                     for k in 0..=r2 % 2 {
@@ -1231,6 +1366,9 @@ impl World {
                 self.devs[d].write_outside(&path, &bytes);
                 if !check {
                     self.set(&marks, St::Lazy, None);
+                    if attachment {
+                        self.version(d, &bytes, St::Lazy, None);
+                    }
                     return Ok(());
                 }
                 self.arm(d, crash);
@@ -1241,13 +1379,21 @@ impl World {
                             return Err(format!("import: d{d} did not import {path}"));
                         };
                         self.ids.insert(home);
+                        if attachment {
+                            self.version(d, &bytes, St::Live, Some(home));
+                        }
                         if !attachment {
                             let home = self.verify(d, home, &marks, &[])?.unwrap_or(home);
                             self.set(&marks, St::Live, Some(home));
                             self.written.insert((d, home), bytes);
                         }
                     }
-                    None => self.pending.extend(marks.iter().map(|m| (*m, true))),
+                    None => {
+                        self.pending.extend(marks.iter().map(|m| (*m, true)));
+                        if attachment {
+                            self.version(d, &bytes, St::Maybe, None);
+                        }
+                    }
                 }
             }
             Kind::OutRemove => {
@@ -1281,6 +1427,10 @@ impl World {
                     .collect();
                 self.set(&lost, St::Maybe, None);
                 self.devs[d].remove_outside(&path);
+                if !is_note(&path) {
+                    self.replaced(d, Some(&bytes), false);
+                    self.removed_outside.insert(Hash::of(&bytes));
+                }
                 if let Some(home) = self.devs[d].disk_id(&path) {
                     self.written.remove(&(d, home));
                 }
@@ -1289,6 +1439,13 @@ impl World {
                     let res = self.devs[d].run(self.devs[d].vault.check_path(Device::path(&path)));
                     self.outcome(d, "outside remove check", res)?;
                 }
+            }
+            Kind::AttachWrite => self.attach_write(i, d, op)?,
+            Kind::OutAttach => {
+                let Some(d) = self.outside_dev(d) else {
+                    return Ok(());
+                };
+                self.out_attach(i, d, op)?;
             }
             Kind::OutMkdir => {
                 let Some(d) = self.outside_dev(d) else {
@@ -1428,6 +1585,167 @@ impl World {
     /// An edit of a note's file: through `write_file` (`id` given) or by an outside editor,
     /// merged at once (`check_path`) or left for later.
     /// The text the core last wrote or read at a note's file.
+    /// The bytes of an earlier version of `id`, when the run knows them: the newest hash its
+    /// `blob` on `d` replaced.
+    fn earlier_bytes(&self, d: usize, id: FileId) -> Option<Vec<u8>> {
+        let (snapshot, _) = self.devs[d].snapshot();
+        let blob = snapshot.files.get(&id)?.blob.clone()?;
+        blob.seen.iter().find_map(|h| self.bytes_of.get(h).cloned())
+    }
+
+    /// `Kind::AttachWrite`: `write_file` of an attachment. Two in three times, when one is
+    /// visible, new bytes over it, a quarter of them an earlier version's (a change back);
+    /// otherwise a new attachment, a quarter of them with bytes another device may write
+    /// at the same path too (`twin 0` or `twin 1`, in the root), so that twins form.
+    fn attach_write(&mut self, i: usize, d: usize, op: Op) -> Result<(), Fail> {
+        let [r0, r1, r2] = op.r;
+        let tag = if op.crash.is_some() {
+            " [crash armed]"
+        } else {
+            ""
+        };
+        let attachments: Vec<(FileId, String)> = self
+            .files(d, false)
+            .into_iter()
+            .filter(|(_, p)| !is_note(p))
+            .collect();
+        let over = if r1 % 3 == 0 {
+            None
+        } else {
+            pick(&attachments, r0)
+        };
+        let target = over.as_ref().map(|(id, _)| *id);
+        let (path, bytes, overwrite, what) = if let Some((id, path)) = over {
+            let back = if (r1 >> 8) % 4 == 0 {
+                self.earlier_bytes(d, id)
+            } else {
+                None
+            };
+            let what = if back.is_some() { "back" } else { "over" };
+            let bytes = back.unwrap_or_else(|| self.fresh_bytes());
+            (path, bytes, true, what)
+        } else if (r1 >> 8) % 4 == 0 {
+            let mut bytes = format!("twin {}", r2 % 2).into_bytes();
+            bytes.push(0xFF);
+            let path = ATTACHMENT_NAMES[(r2 >> 8) as usize % 2].to_owned();
+            (path, bytes, false, "twin")
+        } else {
+            let parent = pick(&self.parents(d), r2).flatten();
+            let path = join(parent.as_ref(), ATTACHMENT_NAMES[(r2 >> 8) as usize % 2]);
+            (path, self.fresh_bytes(), false, "new")
+        };
+        let old = if overwrite {
+            self.devs[d].bytes(&path)
+        } else {
+            None
+        };
+        self.log(format!(
+            "#{i} d{d} write attachment {path} ({what}) {:?}{tag}",
+            Hash::of(&bytes)
+        ));
+        self.arm(d, op.crash);
+        let res = self.devs[d].run(self.devs[d].vault.write_file(
+            Device::path(&path),
+            bytes.clone(),
+            overwrite,
+            None,
+        ));
+        // An overwrite of a file changed or removed outside and not scanned yet is refused
+        // (`changedInStorage`): the caller reads the file again.
+        if let Err(e) = &res
+            && overwrite
+            && e.kind() == ErrorKind::Conflict
+            && !self.devs[d].crash.crashed()
+        {
+            self.stats.bump("write attachment over an outside change");
+            self.log(format!("    -> {e:?}"));
+            return Ok(());
+        }
+        match self.outcome(d, "write attachment", res)? {
+            Some(entry) => {
+                self.ids.insert(entry.id);
+                self.replaced(d, old.as_deref(), false);
+                self.version(d, &bytes, St::Live, Some(entry.id));
+            }
+            None if self.devs[d].crash.crashed() => {
+                self.replaced(d, old.as_deref(), true);
+                self.version(d, &bytes, St::Maybe, None);
+            }
+            // Failed, but the entry's register names the bytes: the write was committed
+            // (its entry left the view after it, say), and the bytes must stay.
+            None if target.is_some_and(|id| self.blob_is(d, id, &bytes)) => {
+                self.stats.bump("write attachment committed, then failed");
+                self.replaced(d, old.as_deref(), false);
+                self.version(d, &bytes, St::Live, target);
+            }
+            None => {}
+        }
+        Ok(())
+    }
+
+    /// Whether `id`'s `blob` register on `d` names `bytes`.
+    fn blob_is(&self, d: usize, id: FileId, bytes: &[u8]) -> bool {
+        let (snapshot, _) = self.devs[d].snapshot();
+        snapshot
+            .files
+            .get(&id)
+            .and_then(|f| f.blob.as_ref())
+            .is_some_and(|b| b.hash == Hash::of(bytes))
+    }
+
+    /// `Kind::OutAttach`: an attachment's file overwritten outside the app, merged at once
+    /// three times in four, else left for a later scan; one in four times with an earlier
+    /// version's bytes.
+    fn out_attach(&mut self, i: usize, d: usize, op: Op) -> Result<(), Fail> {
+        let [r0, r1, r2] = op.r;
+        let tag = if op.crash.is_some() {
+            " [crash armed]"
+        } else {
+            ""
+        };
+        let files: Vec<(String, Vec<u8>)> = self
+            .stored_files(d)
+            .into_iter()
+            .filter(|(p, _)| !is_note(p))
+            .collect();
+        let Some((path, old)) = pick(&files, r0) else {
+            return Ok(());
+        };
+        let id = self.devs[d].disk_id(&path);
+        let back = if r1 % 4 == 0 {
+            id.and_then(|id| self.earlier_bytes(d, id))
+                .filter(|b| *b != old)
+        } else {
+            None
+        };
+        let what = if back.is_some() { "back" } else { "new" };
+        let bytes = back.unwrap_or_else(|| self.fresh_bytes());
+        let check = r2 % 4 != 0;
+        self.log(format!(
+            "#{i} d{d} outside attachment {path} ({what}) {:?}{}{tag}",
+            Hash::of(&bytes),
+            if check { " + check" } else { " (lazy)" }
+        ));
+        self.replaced(d, Some(&old), false);
+        self.removed_outside.insert(Hash::of(&old));
+        self.devs[d].write_outside(&path, &bytes);
+        if !check {
+            self.version(d, &bytes, St::Lazy, id);
+            return Ok(());
+        }
+        self.arm(d, op.crash);
+        let res = self.devs[d].run(self.devs[d].vault.check_path(Device::path(&path)));
+        // A file written outside stays on storage whatever the merge did: a later scan
+        // merges it if this one did not.
+        let st = if self.outcome(d, "outside attachment check", res)?.is_some() {
+            St::Live
+        } else {
+            St::Lazy
+        };
+        self.version(d, &bytes, st, id);
+        Ok(())
+    }
+
     fn base_text(&self, d: usize, id: FileId) -> Option<String> {
         let dev = &self.devs[d];
         dev.run(async {
@@ -1780,6 +2098,7 @@ impl World {
             self.log(format!("deliver to d{to}: {what:?}"));
             let res = self.devs[to].run(self.devs[to].vault.apply_remote(items));
             self.outcome(to, "deliver", res)?;
+            self.poll();
             let view = self.devs[to].view();
             self.log(format!("    view {view:?}"));
         }
@@ -1804,6 +2123,9 @@ impl World {
                         .map_err(|e| format!("error: export_since: {e:?}"))?;
                     let res = self.devs[to].run(self.devs[to].vault.apply_remote(items));
                     self.outcome(to, "final sync", res)?;
+                    // A state a device holds only between two of these steps counts too: a
+                    // delete it applied may have removed a file before another replaced it.
+                    self.poll();
                 }
             }
             self.wait(None);
@@ -2061,7 +2383,15 @@ impl World {
                         }
                     },
                     (FileKind::Attachment, Some(bytes)) => {
-                        if rec.blob.as_ref().is_none_or(|b| b.hash != Hash::of(bytes)) {
+                        // The register's bytes, or an older version this device keeps until
+                        // P4-09 fetches the newer (the harness does not fetch). Bytes that
+                        // are neither lost a change and should be a conflict copy.
+                        let h = Hash::of(bytes);
+                        if rec
+                            .blob
+                            .as_ref()
+                            .is_none_or(|b| b.hash != h && !b.seen.contains(&h))
+                        {
                             return Err(format!(
                                 "files: d{d}'s attachment {} has other bytes",
                                 path.as_str()
@@ -2103,6 +2433,7 @@ impl World {
                 }
             }
         }
+        self.check_versions(&view, &snapshot)?;
         for (id, path) in &view.files {
             if is_copy(path.as_str()) {
                 self.stats.bump("conflict copy");
@@ -2111,6 +2442,213 @@ impl World {
         }
         self.stats
             .bump(format!("visible files {}", view.files.len().min(9)));
+        Ok(())
+    }
+}
+
+impl World {
+    /// P1-02h: attachment bytes. Every version a device wrote is in one of its visible
+    /// files at the end, unless that device replaced or removed it itself, a change of its
+    /// entry (or of that entry's keeper) that saw it replaced it (it is in that `blob`'s
+    /// `seen`), or a permanent delete of that entry named it; one a delete to the trash
+    /// named may be in that device's `.trash/` instead. Then two checks that do not lean on
+    /// those rules: a hash written once is the `blob` of at most one visible entry, and a
+    /// conflict copy's file holds a version the device holding it wrote; every visible
+    /// attachment's bytes were written by some device.
+    fn check_versions(
+        &mut self,
+        view: &crate::model::view::View,
+        snapshot: &crate::model::vaultdoc::Snapshot,
+    ) -> Result<(), Fail> {
+        let n = self.devs.len();
+        let blob = |id: &FileId| snapshot.files.get(id).and_then(|r| r.blob.as_ref());
+        let in_a_trash: BTreeSet<Hash> = (0..n)
+            .flat_map(|d| self.devs[d].tree())
+            .filter(|(p, _)| p.starts_with(".trash/"))
+            .map(|(_, b)| Hash::of(&b))
+            .collect();
+        for d in 0..n {
+            let tree = self.devs[d].tree();
+            let visible: BTreeSet<Hash> =
+                self.stored_files(d).values().map(|b| Hash::of(b)).collect();
+            let trash: BTreeSet<Hash> = tree
+                .iter()
+                .filter(|(p, _)| p.starts_with(".trash/"))
+                .map(|(_, b)| Hash::of(b))
+                .collect();
+            let versions: Vec<((usize, Hash), Version)> = self
+                .versions
+                .iter()
+                .filter(|((vd, _), _)| *vd == d)
+                .map(|(k, v)| (*k, *v))
+                .collect();
+            for ((_, h), v) in versions {
+                match v.st {
+                    St::Live | St::Lazy => {}
+                    St::Gone => {
+                        self.stats.bump("attachment version replaced on its device");
+                        continue;
+                    }
+                    _ => continue,
+                }
+                if visible.contains(&h) {
+                    self.stats.bump("attachment version kept");
+                    continue;
+                }
+                let mut entries: Vec<FileId> =
+                    v.entry.map_or_else(Vec::new, |e| vec![e, view.resolve(e)]);
+                // A conflict copy of these bytes (E34) holds them under an entry of its own,
+                // which may since have been changed, trashed or deleted.
+                entries.extend(
+                    snapshot
+                        .files
+                        .iter()
+                        .filter(|(_, r)| {
+                            is_copy(&r.name.value)
+                                && r.blob
+                                    .as_ref()
+                                    .is_some_and(|b| b.hash == h || b.seen.last() == Some(&h))
+                        })
+                        .map(|(id, _)| *id),
+                );
+                // Replaced: its device's register named it in the `seen` of another hash
+                // after the write. Not the register's `seen` now: a change back to `h` puts
+                // `h` in its own `seen`, and that write must stay.
+                let replaced = entries.iter().any(|e| {
+                    self.replaced_seen
+                        .get(&(d, *e, h))
+                        .is_some_and(|at| *at > v.at)
+                });
+                if replaced {
+                    self.stats.bump("attachment version replaced by a change");
+                    continue;
+                }
+                // A delete excuses a version only when its device saw it come after the
+                // write: a write made on an entry this device already held as deleted (one
+                // the view brought back) must stay (the advisor's B3).
+                let after = |deleted: bool| {
+                    entries.iter().any(|e| {
+                        self.gone_seen
+                            .get(&(d, *e, h, deleted))
+                            .is_some_and(|at| *at > v.at)
+                    })
+                };
+                if after(true) {
+                    self.stats.bump("attachment version deleted");
+                    continue;
+                }
+                if trash.contains(&h) && after(false) {
+                    self.stats.bump("attachment version in the trash");
+                    continue;
+                }
+                // Known limit 19: a twin member's file is removed, not trashed, when its
+                // keeper is trashed; the keeper's bytes, the same, are in another trash.
+                let keeper = v
+                    .entry
+                    .map(|e| view.resolve(e))
+                    .filter(|k| Some(*k) != v.entry);
+                if in_a_trash.contains(&h)
+                    && keeper.is_some_and(|k| self.trashed_gones.contains(&(k, h)))
+                {
+                    self.stats
+                        .bump("known limit 19: a member's file under a trashed keeper");
+                    continue;
+                }
+                // Known limit 20: twins merged in the view and not written yet; the member's
+                // file stood for the keeper, and went to the trash with it when the keeper was
+                // trashed before the mark. Only bytes added more than once make twins.
+                if trash.contains(&h)
+                    && self.writes.get(&h).is_some_and(|w| *w > 1)
+                    && self.trashed_gones.iter().any(|(_, g)| *g == h)
+                {
+                    self.stats
+                        .bump("known limit 20: a twin's file in the trash");
+                    continue;
+                }
+                return Err(format!(
+                    "lost: attachment bytes {h:?} written on d{d} (to {:?}) are in no file there",
+                    v.entry
+                ));
+            }
+        }
+        let mut holders: BTreeMap<Hash, Vec<&str>> = BTreeMap::new();
+        for (id, path) in &view.files {
+            let Some(b) = blob(id) else { continue };
+            if snapshot.files[id].kind != FileKind::Attachment {
+                continue;
+            }
+            if !self.writes.contains_key(&b.hash) {
+                return Err(format!(
+                    "copy: {} holds bytes no device wrote",
+                    path.as_str()
+                ));
+            }
+            if self.writes.get(&b.hash) == Some(&1) {
+                holders.entry(b.hash).or_default().push(path.as_str());
+            }
+        }
+        if let Some((h, paths)) = holders.iter().find(|(_, p)| p.len() > 1) {
+            return Err(format!("doubled: attachment bytes {h:?} in {paths:?}"));
+        }
+        // Every attachment shown has its bytes in a visible file of some device, unless they
+        // went for good: a permanent delete of the entry named them (a restore of a deleted
+        // entry, or Known limit 21: the `state` register kept another delete's `gone`), or
+        // the user removed or overwrote them outside the app; or a twin's are in a trash
+        // (Known limit 20). This does not read the version excuses above.
+        let shown: BTreeSet<Hash> = (0..n)
+            .flat_map(|d| self.stored_files(d).into_values())
+            .map(|b| Hash::of(&b))
+            .collect();
+        for (id, path) in &view.files {
+            let Some(b) = blob(id) else { continue };
+            if snapshot.files[id].kind != FileKind::Attachment || shown.contains(&b.hash) {
+                continue;
+            }
+            let deleted = self.gone_seen.keys().any(|(_, e, h, deleted)| {
+                *deleted && *h == b.hash && (*e == *id || view.resolve(*e) == *id)
+            });
+            if deleted {
+                self.stats
+                    .bump("shown after a permanent delete named its bytes (or limit 21)");
+                continue;
+            }
+            if self.removed_outside.contains(&b.hash) {
+                self.stats
+                    .bump("shown after its bytes were removed outside");
+                continue;
+            }
+            // Known limit 20: a twin's file went to `.trash/` with its trashed keeper.
+            if in_a_trash.contains(&b.hash)
+                && self.writes.get(&b.hash).is_some_and(|w| *w > 1)
+                && self.trashed_gones.iter().any(|(_, g)| *g == b.hash)
+            {
+                self.stats
+                    .bump("known limit 20: shown, its bytes in a trash");
+                continue;
+            }
+            return Err(format!(
+                "unheld: {} shows bytes {:?} in no visible file",
+                path.as_str(),
+                b.hash
+            ));
+        }
+        for d in 0..n {
+            let files = self.stored_files(d);
+            for (id, path) in &view.files {
+                if !is_copy(path.as_str()) || is_note(path.as_str()) {
+                    continue;
+                }
+                let _ = id;
+                if let Some(bytes) = files.get(path.as_str())
+                    && !self.versions.contains_key(&(d, Hash::of(bytes)))
+                {
+                    return Err(format!(
+                        "copy: d{d}'s {} holds bytes d{d} did not write",
+                        path.as_str()
+                    ));
+                }
+            }
+        }
         Ok(())
     }
 }
@@ -2127,6 +2665,7 @@ fn run_case(case: &Case, trace: bool) -> (Result<(), Fail>, Stats, Vec<String>) 
 
 /// [`run_case`], strict or not whatever the environment says.
 fn run_strict(case: &Case, trace: bool, strict: bool) -> (Result<(), Fail>, Stats, Vec<String>) {
+    crate::vault::testkit::probes();
     let mut world = None;
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let w = world.insert(World::new(case, strict));
@@ -2148,12 +2687,29 @@ fn run_strict(case: &Case, trace: bool, strict: bool) -> (Result<(), Fail>, Stat
             Err(format!("panic: {msg}"))
         }
     };
-    let (stats, lines) = world.map_or_else(
+    let (mut stats, lines) = world.map_or_else(
         || (Stats::default(), Vec::new()),
         |w| (w.stats, if trace { w.trace } else { Vec::new() }),
     );
+    for (what, n) in crate::vault::testkit::probes() {
+        *stats.0.entry(format!("core: {what}")).or_default() += n;
+    }
     (result, stats, lines)
 }
+
+/// Paths of P1-02h that a run of at least [`REACHED_RUNS`] must take: the races the
+/// attachment oracle is about happened, not only passed.
+const REACHED: [&str; 6] = [
+    "core: attachment resurrected",
+    "core: attachment shown, not written back",
+    "core: copy of a trashed or deleted entry",
+    "core: copy of a member",
+    "attachment version deleted",
+    "attachment version in the trash",
+];
+
+/// The number of random runs from which [`REACHED`] is asserted.
+const REACHED_RUNS: u64 = 10_000;
 
 /// The class of a failure, which the shrinker keeps.
 fn class(fail: &str) -> &str {
@@ -2317,6 +2873,14 @@ fn random_runs_converge() {
     }
     if let Some((_, case, fail)) = failures.first() {
         panic!("{}", report(case, fail));
+    }
+    if runs >= REACHED_RUNS {
+        let missing: Vec<&str> = REACHED
+            .iter()
+            .copied()
+            .filter(|k| stats.0.get(*k).copied().unwrap_or(0) == 0)
+            .collect();
+        assert!(missing.is_empty(), "{runs} runs never reached {missing:?}");
     }
 }
 
@@ -3258,4 +3822,577 @@ fn in_app_delete_in_a_conflict_copy_leaves_its_note() {
             },
         ],
     });
+}
+
+// ---------------------------------------------------------------------------------------
+// P1-02h: attachments changed and deleted at once. The first seven fail the attachment
+// oracle on the code before P1-02h (checked): five are failing runs of 3,000 on that code,
+// shrunk; two were found on the code after it by its statistics. The eighth is Known limit
+// 21, the ninth a false failure of an earlier oracle. The last two are made by hand for the
+// advisor's B1 and B3, and each fails "lost" with its fix taken out (checked).
+
+/// [`check_case`], and the paths of the core the case must take (its statistics).
+fn check_reaching(case: &Case, paths: &[&str]) {
+    let (result, stats, trace) = run_case(case, true);
+    if let Err(fail) = result {
+        panic!("{fail}\n{}", trace.join("\n"));
+    }
+    for path in paths {
+        assert!(
+            stats.0.contains_key(*path),
+            "{path} not reached\n{}",
+            trace.join("\n")
+        );
+    }
+}
+
+/// E34a, seed run 163 (0xc565002c28b5b3f4): d2 creates `p.png`; d0, which has it, deletes
+/// it for good while d2 saves new bytes. Before P1-02h, d2 found its record unchanged when
+/// the delete arrived and removed the new bytes, the only copy; now the change brings the
+/// entry back.
+#[test]
+fn attachment_delete_racing_a_change() {
+    check_reaching(
+        &Case {
+            seed: 0xc565002c28b5b3f4,
+            backends: vec![
+                Backend::Memory,
+                Backend::Colocated,
+                Backend::Memory,
+                Backend::Memory,
+            ],
+            writers: vec![false, false, true, true],
+            ops: vec![
+                Op {
+                    kind: Kind::AttachWrite,
+                    dev: 2,
+                    crash: None,
+                    r: [0xb0f05f8814454367, 0xb31152f5139b55d, 0xa630d7d2f27e088a],
+                },
+                Op {
+                    kind: Kind::Send,
+                    dev: 2,
+                    crash: None,
+                    r: [0x196a9f2a76a27cf9, 0x170f81c75ca4691d, 0xba9cdd2b8e513560],
+                },
+                Op {
+                    kind: Kind::Deliver,
+                    dev: 2,
+                    crash: None,
+                    r: [0x2877c64926df046b, 0x4d812417e3491a61, 0xcb1593c065d126ed],
+                },
+                Op {
+                    kind: Kind::Delete,
+                    dev: 0,
+                    crash: None,
+                    r: [0xc2cc77efff918564, 0x1d3a2d29f069335b, 0x190e65164979e0c6],
+                },
+                Op {
+                    kind: Kind::AttachWrite,
+                    dev: 2,
+                    crash: None,
+                    r: [0x43422ed724f6577, 0x88b57de7f45c7126, 0xaa72815231c78ee],
+                },
+            ],
+        },
+        &["core: attachment resurrected"],
+    );
+}
+
+/// E34a with a delete to the trash, seed run 407 (0x9594102a9df23538): d2's new bytes went
+/// to its `.trash/` under a `gone` that named the bytes before them.
+#[test]
+fn attachment_trash_racing_a_change() {
+    check_reaching(
+        &Case {
+            seed: 0x9594102a9df23538,
+            backends: vec![Backend::Memory, Backend::Colocated, Backend::Memory],
+            writers: vec![true, true, true],
+            ops: vec![
+                Op {
+                    kind: Kind::AttachWrite,
+                    dev: 2,
+                    crash: None,
+                    r: [0x57e43c6155cd03d5, 0x1d3234a4854dd615, 0x677264363defdd47],
+                },
+                Op {
+                    kind: Kind::Send,
+                    dev: 2,
+                    crash: None,
+                    r: [0xcc23a04b55d9e9dc, 0x94514836b40cbb4c, 0xba4f52e37b9b3326],
+                },
+                Op {
+                    kind: Kind::Deliver,
+                    dev: 0,
+                    crash: None,
+                    r: [0x671bbe2de0461d9a, 0x6cdf630e4602b9b5, 0xdddd6b66dec6d49a],
+                },
+                Op {
+                    kind: Kind::Delete,
+                    dev: 0,
+                    crash: None,
+                    r: [0x3d2d87efaf97e89f, 0x964243daef8a3c2c, 0x2738b00e083fa165],
+                },
+                Op {
+                    kind: Kind::AttachWrite,
+                    dev: 2,
+                    crash: None,
+                    r: [0xde13ab4ae772ed4f, 0xb2acca0d057e5821, 0x441eb658f065cf03],
+                },
+            ],
+        },
+        &["core: attachment resurrected"],
+    );
+}
+
+/// E34a through `delete_folder`, seed run 347 (0xd11252be6d410fee): d0 moves `q.png` into a
+/// new folder `x` and saves new bytes while d1 deletes `x` for good.
+#[test]
+fn attachment_folder_delete_racing_a_change() {
+    check_reaching(
+        &Case {
+            seed: 0xd11252be6d410fee,
+            backends: vec![Backend::Colocated, Backend::Memory],
+            writers: vec![false, false],
+            ops: vec![
+                Op {
+                    kind: Kind::AttachWrite,
+                    dev: 0,
+                    crash: None,
+                    r: [0xe7d01d52c65fde45, 0xc083cff5cce9b501, 0xc3b8455081b7ada9],
+                },
+                Op {
+                    kind: Kind::MkFolder,
+                    dev: 0,
+                    crash: None,
+                    r: [0xbf1c439b4b1c75b1, 0xf575e0979ef07ee6, 0x7d3ffda39ade715b],
+                },
+                Op {
+                    kind: Kind::Rename,
+                    dev: 0,
+                    crash: None,
+                    r: [0xb2add4e0af5607d1, 0xdaac98cbfc9243e7, 0x5574bb9ec597a49e],
+                },
+                Op {
+                    kind: Kind::Send,
+                    dev: 0,
+                    crash: None,
+                    r: [0x53f6e667df0a9c56, 0x4a400194daa4c29d, 0xe95d9fafd85eab8e],
+                },
+                Op {
+                    kind: Kind::Deliver,
+                    dev: 1,
+                    crash: None,
+                    r: [0x81d47ff1189b8349, 0xc4561c79aa233d6f, 0xd9fe41a7e5695474],
+                },
+                Op {
+                    kind: Kind::AttachWrite,
+                    dev: 0,
+                    crash: None,
+                    r: [0x7dd6430dc089e25f, 0x775de2b173ebd739, 0x72392c7efa51e63c],
+                },
+                Op {
+                    kind: Kind::DeleteFolder,
+                    dev: 1,
+                    crash: None,
+                    r: [0x84fca0a3283e194e, 0xb4f773a8ee1fde5c, 0x34db96a2737c3ed2],
+                },
+            ],
+        },
+        &["core: attachment resurrected"],
+    );
+}
+
+/// E34a through an outside delete found by a check, seed run 1031 (0x5b45a4a7152f9b41):
+/// d0's file goes outside the app while d1 saves new bytes.
+#[test]
+fn attachment_outside_delete_racing_a_change() {
+    check_reaching(
+        &Case {
+            seed: 0x5b45a4a7152f9b41,
+            backends: vec![Backend::Memory, Backend::Memory],
+            writers: vec![false, false],
+            ops: vec![
+                Op {
+                    kind: Kind::OutCreate,
+                    dev: 0,
+                    crash: None,
+                    r: [0x64830bfac816e367, 0x38f4faf806c1c71c, 0x71d7a7ddfd081319],
+                },
+                Op {
+                    kind: Kind::Send,
+                    dev: 0,
+                    crash: None,
+                    r: [0x15c478b902e57cd7, 0xafd6fd02f672562e, 0x23be4acfe22e0e65],
+                },
+                Op {
+                    kind: Kind::OutRemove,
+                    dev: 0,
+                    crash: None,
+                    r: [0x97b55d80a9f2803b, 0xcad9e6e2a7db11, 0x45e2f38eaf6d9f67],
+                },
+                Op {
+                    kind: Kind::Deliver,
+                    dev: 0,
+                    crash: None,
+                    r: [0x8d4a2897e08348cb, 0x8e1a9c9572d4c827, 0x3dc0c68f5efe591c],
+                },
+                Op {
+                    kind: Kind::AttachWrite,
+                    dev: 1,
+                    crash: None,
+                    r: [0xd363e8446b35f8e4, 0x52b0b43309912ffb, 0x6d5b099494335e68],
+                },
+            ],
+        },
+        &["core: attachment resurrected"],
+    );
+}
+
+/// The advisor's N2, seed run 719 (0xb5127398348a336b): d0 deletes `q.png` in the app while
+/// its file holds bytes written outside and not scanned. Before P1-02h, the delete named
+/// the bytes before them and removed the file; the outside change is now merged first, so
+/// the delete names it.
+#[test]
+fn attachment_delete_over_an_outside_change_not_scanned() {
+    check_reaching(
+        &Case {
+            seed: 0xb5127398348a336b,
+            backends: vec![Backend::Memory, Backend::Memory],
+            writers: vec![false, true],
+            ops: vec![
+                Op {
+                    kind: Kind::AttachWrite,
+                    dev: 0,
+                    crash: None,
+                    r: [0xd5a1ef130d72ae59, 0xc43018c2ea32722e, 0x71223f9ea037a360],
+                },
+                Op {
+                    kind: Kind::OutAttach,
+                    dev: 0,
+                    crash: None,
+                    r: [0xa94dcbe51930ba96, 0x3ce1155943a6cced, 0x2510b0dc1dcf2574],
+                },
+                Op {
+                    kind: Kind::Delete,
+                    dev: 0,
+                    crash: None,
+                    r: [0x9656041508f32123, 0xa78e15f84be60acd, 0x7b8de894037d04bc],
+                },
+            ],
+        },
+        &["core: outside change merged before a delete"],
+    );
+}
+
+/// E34b with a delete to the trash, found on the code after P1-02h by its statistics (seed
+/// 0x514333d15cecb873, shrunk): d0 changes `o/p.png` outside; d1 saves other bytes, which
+/// win the register, and trashes it. d0's bytes lost to a write that had not seen them, so
+/// d0 keeps them as a copy; before P1-02h they went to d0's `.trash/` under a `gone` that
+/// did not name them.
+#[test]
+fn attachment_change_lost_to_a_trashed_change() {
+    check_reaching(
+        &Case {
+            seed: 0x514333d15cecb873,
+            backends: vec![Backend::Memory, Backend::Memory, Backend::Memory],
+            writers: vec![false, true, true],
+            ops: vec![
+                Op {
+                    kind: Kind::OutCreate,
+                    dev: 0,
+                    crash: None,
+                    r: [0x6475d21752e72937, 0x235f632deabc643e, 0xf1661b50b4428f8e],
+                },
+                Op {
+                    kind: Kind::Send,
+                    dev: 0,
+                    crash: None,
+                    r: [0xf82f91415144ecd4, 0x70fbb20882744360, 0x1509c838c09cb22c],
+                },
+                Op {
+                    kind: Kind::Deliver,
+                    dev: 0,
+                    crash: None,
+                    r: [0x1bdc4ea98246b242, 0x17e4895eeab3e55a, 0x8be8f316f9b663a3],
+                },
+                Op {
+                    kind: Kind::OutAttach,
+                    dev: 0,
+                    crash: None,
+                    r: [0x49e663929a6c7787, 0x6e3ce4d692586d77, 0x847b712b956ede0b],
+                },
+                Op {
+                    kind: Kind::AttachWrite,
+                    dev: 1,
+                    crash: None,
+                    r: [0x3e329a9e87b92c8d, 0xa2bf2ee90ac9ab55, 0x43408ca5b3efebf2],
+                },
+                Op {
+                    kind: Kind::Delete,
+                    dev: 1,
+                    crash: None,
+                    r: [0x616c05bceb7d8e53, 0xd53322c1daee77d3, 0xff4815f38d978077],
+                },
+            ],
+        },
+        &["core: copy of a trashed or deleted entry"],
+    );
+}
+
+/// E34c with a delete to the trash, found on the code after P1-02h by its statistics (seed
+/// 0xba7808ef17aca8e2, shrunk): d0 and d1 add the same `p.png`, which become twins; d0
+/// changes its file outside, not scanned, and d1 trashes the group. d0's bytes are neither
+/// the keeper's nor in its `seen`, so d0 keeps them as a copy at the root; before P1-02h,
+/// the copy needed the keeper's path in the view, and the file was removed.
+#[test]
+fn attachment_member_changed_while_its_keeper_is_trashed() {
+    check_reaching(
+        &Case {
+            seed: 0xba7808ef17aca8e2,
+            backends: vec![
+                Backend::Memory,
+                Backend::Memory,
+                Backend::Colocated,
+                Backend::Memory,
+            ],
+            writers: vec![true, false, true, true],
+            ops: vec![
+                Op {
+                    kind: Kind::AttachWrite,
+                    dev: 0,
+                    crash: None,
+                    r: [0xe475ab6255263cc9, 0x5d543515ebe61ce1, 0x5ad2fe91ac30bc50],
+                },
+                Op {
+                    kind: Kind::AttachWrite,
+                    dev: 1,
+                    crash: None,
+                    r: [0x8b85eab6e5b2025c, 0x2bbaeba631afc859, 0xeedf4c24687c2c8],
+                },
+                Op {
+                    kind: Kind::OutAttach,
+                    dev: 0,
+                    crash: None,
+                    r: [0x28c0a4697e08abe0, 0x1818db5044331509, 0x45ea5ba643c90c74],
+                },
+                Op {
+                    kind: Kind::Send,
+                    dev: 1,
+                    crash: None,
+                    r: [0x712f3cab76f86adf, 0x45af6a3105929217, 0xafced9216c98e8a9],
+                },
+                Op {
+                    kind: Kind::Send,
+                    dev: 0,
+                    crash: None,
+                    r: [0xca13471fa82ad1c, 0xabdd8b294adec4dc, 0x83afb586d7a015c],
+                },
+                Op {
+                    kind: Kind::Delete,
+                    dev: 1,
+                    crash: None,
+                    r: [0x93849fbde97c79e4, 0xdfb7cc40d69b7104, 0xdedd1b7ccd6836f2],
+                },
+            ],
+        },
+        &["core: copy of a member of a hidden keeper"],
+    );
+}
+
+/// Known limit 21, found by the 10,000 runs once a delete counted only when the writer saw
+/// it after the write (seed 0x44805950558191a7, shrunk): d1 changes `q.png` to h1; d2,
+/// which has only h0, removes its file outside; d0, which has the register's h1 and no
+/// bytes, deletes it for good. In the final sync d1 applies d0's delete first and removes
+/// h1, which that delete named; then d2's delete wins the `state` register, its `gone` is
+/// h0, and the entry comes back on every device. The oracle sees d1 hold the delete of h1
+/// between two steps of the sync.
+#[test]
+fn attachment_two_deletes_one_before_the_change() {
+    check_reaching(
+        &Case {
+            seed: 0x44805950558191a7,
+            backends: vec![Backend::Memory, Backend::Memory, Backend::Memory],
+            writers: vec![false, false, false],
+            ops: vec![
+                op(
+                    Kind::AttachWrite,
+                    2,
+                    [0xc5dd43761f9dbe7b, 0xd5d6150646003a30, 0x3aedd44e44f2d5be],
+                ),
+                op(
+                    Kind::Send,
+                    2,
+                    [0xdaaf4971e87193f7, 0x6bc668a30eaedfe6, 0xb6761b85b1563402],
+                ),
+                op(
+                    Kind::Deliver,
+                    2,
+                    [0x102a632a3576fa36, 0xbf4f81f512b2892c, 0xe54bdf73e80485a1],
+                ),
+                op(
+                    Kind::AttachWrite,
+                    1,
+                    [0x453574fd2acf9cbb, 0x8ea7da485df34aa2, 0xd2db5db932c99d79],
+                ),
+                op(
+                    Kind::OutRemove,
+                    2,
+                    [0xe704aa5992529022, 0x418fc646dbb969f2, 0x4e85fc5973a5658a],
+                ),
+                op(
+                    Kind::Send,
+                    1,
+                    [0xa57d3070d3b04901, 0xe8e5e8b6b1a52b4, 0x368a07e39237ef90],
+                ),
+                op(
+                    Kind::Deliver,
+                    0,
+                    [0x3c8ffa2a59d91d45, 0xd222d1624580c208, 0xf5208145aa4cdbb],
+                ),
+                op(
+                    Kind::Delete,
+                    0,
+                    [0xb142b821aaf16d03, 0xb157377fe626f39, 0x9a9a5cab323c6fc1],
+                ),
+            ],
+        },
+        &[
+            "attachment version deleted",
+            "core: attachment resurrected",
+            "shown after a permanent delete named its bytes (or limit 21)",
+        ],
+    );
+}
+
+/// A false failure of the oracle, found by the strict runs (run 14558, seed
+/// 0xb49ac92570f627c7, shrunk): d1 adds `p.png` (h0); d0 changes it to h1 and deletes it
+/// for good; d2, which had h1 and no bytes, changes it back to h0. In the final sync d1
+/// gets d0's change and delete first and removes its h0, which h1 replaced; d2's change
+/// then brings the entry back with h0, which d2 holds. d1's h0 was replaced by a change
+/// that saw it, though the register's hash is h0 again.
+#[test]
+fn attachment_change_back_on_another_device() {
+    check_reaching(
+        &Case {
+            seed: 0xb49ac92570f627c7,
+            backends: vec![Backend::Memory, Backend::Memory, Backend::Memory],
+            writers: vec![false, true, false],
+            ops: vec![
+                op(
+                    Kind::AttachWrite,
+                    1,
+                    [0x43c2f4d97f41901, 0x9df67519fd574181, 0xdd77b51c2b2b0c84],
+                ),
+                op(
+                    Kind::Send,
+                    1,
+                    [0xbb93580c6d5963c1, 0x55aad78b451a662f, 0x89659b497bac7577],
+                ),
+                op(
+                    Kind::Deliver,
+                    1,
+                    [0xdebeff36a23e57d2, 0x58566e2221dfc08, 0xaaa20f6d82627c5e],
+                ),
+                op(
+                    Kind::AttachWrite,
+                    0,
+                    [0x4ffada584fcea303, 0x36c8a0a85a320735, 0x95ee090ec7a02cd3],
+                ),
+                op(
+                    Kind::Send,
+                    0,
+                    [0xb4f47ab01df9fb21, 0xfeea22103d38e5f8, 0x9f830e26be2a53d2],
+                ),
+                op(
+                    Kind::Deliver,
+                    0,
+                    [0x2436a1bea2376edf, 0x2bde5f002af44e4d, 0xebf1d608a05f1e19],
+                ),
+                op(
+                    Kind::Delete,
+                    0,
+                    [0x7d68dd69db46d027, 0x17579b135b174264, 0x63a3dd09a5cb866e],
+                ),
+                op(
+                    Kind::AttachWrite,
+                    2,
+                    [0x186d1dba923c780c, 0x3024516500354896, 0x3ce994e4cac10114],
+                ),
+            ],
+        },
+        &[
+            "attachment version replaced by a change",
+            "core: attachment resurrected",
+        ],
+    );
+}
+
+/// An op with no crash, for the hand-made cases below.
+fn op(kind: Kind, dev: usize, r: [u64; 3]) -> Op {
+    Op {
+        kind,
+        dev,
+        crash: None,
+        r,
+    }
+}
+
+/// B3 of the advisor's review, made by hand: d0 adds `p.png` (h0) and changes it (h1);
+/// d1, which has only h0, deletes it for good. When the delete reaches d0, d0's view brings
+/// the entry back, and before the `live` write runs d0 writes h0 again (a change back).
+/// Without `live` in the same write, the blob is h0 again, equal to `gone`: the entry left
+/// the view and d0 removed the file for good, bytes written after the delete was seen.
+#[test]
+fn attachment_change_back_before_its_live_write() {
+    check_reaching(
+        &Case {
+            seed: 0xb3,
+            backends: vec![Backend::Memory, Backend::Memory],
+            writers: vec![false, false],
+            ops: vec![
+                op(Kind::AttachWrite, 0, [0, 0x102, 0]),
+                op(Kind::Send, 0, [0, 0, 1]),
+                op(Kind::Deliver, 0, [0, 1, 0]),
+                op(Kind::AttachWrite, 0, [0, 0x101, 0]),
+                op(Kind::Delete, 1, [0, 0, 0]),
+                op(Kind::Send, 1, [0, 0, 1]),
+                op(Kind::Deliver, 1, [0, 1, 0]),
+                op(Kind::AttachWrite, 0, [0, 2, 0]),
+            ],
+        },
+        &["core: change of a brought-back entry writes live"],
+    );
+}
+
+/// B1 of the advisor's review, made by hand: d2 makes folder `x`, d1 moves `p.png` into it
+/// and deletes it for good, while d0 changes it. d0 gets the move and the delete but not
+/// the folder (a send from d2's state). The change brings the entry back, but its folder
+/// is not there yet, so it is not in d0's view: d0 must keep the file, its record and the
+/// register naming the same bytes, until the folder comes.
+#[test]
+fn attachment_brought_back_in_a_folder_not_arrived() {
+    check_reaching(
+        &Case {
+            seed: 0xb1,
+            backends: vec![Backend::Memory, Backend::Memory, Backend::Memory],
+            writers: vec![false, false, false],
+            ops: vec![
+                op(Kind::AttachWrite, 0, [0, 0x102, 0]),
+                op(Kind::Send, 0, [0, 0, 1]),
+                op(Kind::Deliver, 0, [0, 1, 0]),
+                op(Kind::Send, 0, [1, 0, 1]),
+                op(Kind::Deliver, 0, [0, 1, 0]),
+                op(Kind::MkFolder, 2, [0, 0, 0]),
+                op(Kind::Send, 2, [1, 0, 1]),
+                op(Kind::Deliver, 0, [0, 1, 0]),
+                op(Kind::Rename, 1, [0, 1, 0]),
+                op(Kind::Delete, 1, [0, 0, 0]),
+                op(Kind::AttachWrite, 0, [0, 0x101, 0]),
+                op(Kind::Send, 1, [1, 0x203, 1]),
+                op(Kind::Deliver, 0, [0, 1, 0]),
+            ],
+        },
+        &["core: brought-back attachment keeps its file while hidden"],
+    );
 }

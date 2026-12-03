@@ -102,8 +102,6 @@ pub(crate) struct Model {
     pub(crate) listeners: HashMap<FileId, Vec<async_channel::Sender<NoteSignal>>>,
     /// Clash renames already reported with a `collisionRenamed` warning.
     pub(crate) reported: BTreeSet<FileId>,
-    /// Resurrections already reported with a `resurrected` warning.
-    pub(crate) revived: BTreeSet<FileId>,
     /// Local aliases (the join): an id the join replaced, to the shared entry it became.
     pub(crate) aliases: BTreeMap<FileId, FileId>,
     /// What keeps memory and private state in step, and what is warned about once.
