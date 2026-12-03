@@ -287,20 +287,22 @@ async fn leave(cx: &Arc<VaultInner>, m: &mut Model, id: FileId) -> Result<bool> 
         if rec.kind == FileKind::Note
             && !(m.stored.contains(&keeper)
                 && m.stored.contains(&id)
-                && super::after::written_keeper(m, id) == keeper)
+                && m.vault.view.written(id) == keeper)
         {
             return stand_in(cx, m, id, keeper).await;
         }
         if !confirm(cx, m, id).await? {
             return Ok(true);
         }
-        let record = m.files.get(&id).cloned();
-        if let Some(record) = record
-            && !m.files.contains_key(&keeper)
-            && record.path.as_ref() == m.vault.view.files.get(&keeper)
-        {
-            m.commit(vec![Row::DeleteFile(id), Row::PutFile(keeper, record)])
-                .await?;
+        // Where the keeper has no file here, this one stands for it: it moves to the
+        // keeper's path and its record becomes the keeper's, so the file keeps its bytes
+        // and envelope, and Obsidian sees a rename (E5a on B).
+        if stand_in(cx, m, id, keeper).await? {
+            return Ok(true);
+        }
+        let rows = super::after::carry(m, id, keeper).await?;
+        if !rows.is_empty() {
+            m.commit(rows).await?;
             return Ok(false);
         }
         return remove(cx, m, id).await.map(|()| false);
@@ -324,15 +326,17 @@ async fn leave(cx: &Arc<VaultInner>, m: &mut Model, id: FileId) -> Result<bool> 
             remove(cx, m, id).await?;
             Ok(false)
         }
-        // Live but not visible (its folder has not arrived), or merged into itself.
-        FileState::Live | FileState::Merged(_) => Ok(false),
+        // Live but not visible: its folder has not arrived.
+        FileState::Live => Ok(false),
     }
 }
 
-/// A merge loser waiting for its keeper keeps its file, which stands for the keeper on this
-/// device (E5). While the keeper has no file here, the loser's file follows the keeper's
-/// path: a keeper renamed meanwhile must not leave it holding a path the view gave to
-/// another entry, whose file could then never be written.
+/// A twin group's member keeps its file while the keeper has none here: the file stands
+/// for the keeper on this device (E5) and follows the keeper's path. A keeper renamed
+/// meanwhile must not leave it holding a path the view gave to another entry, whose file
+/// could then never be written; and once the member's text is in the keeper, the file at
+/// the keeper's path becomes the keeper's (E5a). `Ok(true)`: an untracked file in the way
+/// was imported.
 async fn stand_in(cx: &Arc<VaultInner>, m: &mut Model, id: FileId, keeper: FileId) -> Result<bool> {
     let Some(want) = m.vault.view.files.get(&keeper).cloned() else {
         return Ok(false);

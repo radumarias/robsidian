@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::FolderId;
-use super::vaultdoc::{FileRec, FileState, FolderState, Parent, Reg, Repair, Snapshot};
+use super::vaultdoc::{FileRec, FileState, FolderState, Mark, Parent, Reg, Repair, Snapshot};
 use crate::api::{FileId, FileKind, StorageCaps, VaultPath};
 
 /// How names clash on this device's storage.
@@ -40,8 +40,12 @@ pub(crate) struct LocalFacts {
 pub(crate) struct View {
     pub(crate) files: BTreeMap<FileId, VaultPath>,
     pub(crate) folders: BTreeMap<FolderId, VaultPath>,
-    /// Each merged file (written, or an eligible note or attachment twin) to its keeper.
+    /// Each member of a twin group that is not its keeper, to the keeper: the groups the
+    /// written marks make with the merges the fixed point decided. A member stands for its
+    /// keeper.
     pub(crate) merged_into: BTreeMap<FileId, FileId>,
+    /// The same for the groups the written marks alone make: where a member's text goes.
+    pub(crate) written_into: BTreeMap<FileId, FileId>,
     /// Each merged folder to its keeper.
     pub(crate) folder_into: BTreeMap<FolderId, FolderId>,
 }
@@ -67,16 +71,15 @@ impl View {
             .map(|(id, _)| *id)
     }
 
-    /// Follows merges to the end.
+    /// The keeper of the twin group `id` is in: `id` itself unless it is a member.
     pub(crate) fn resolve(&self, id: FileId) -> FileId {
-        let mut cur = id;
-        for _ in 0..64 {
-            match self.merged_into.get(&cur) {
-                Some(next) if *next != cur => cur = *next,
-                _ => break,
-            }
-        }
-        cur
+        self.merged_into.get(&id).copied().unwrap_or(id)
+    }
+
+    /// The keeper of the group the written marks put `id` in, whose document holds its
+    /// text once both are here.
+    pub(crate) fn written(&self, id: FileId) -> FileId {
+        self.written_into.get(&id).copied().unwrap_or(id)
     }
 }
 
@@ -134,25 +137,71 @@ fn resolve_folder(s: &Snapshot, id: FolderId) -> FolderId {
     }
 }
 
-fn resolve_file(s: &Snapshot, id: FileId) -> FileId {
-    let mut seen: Vec<FileId> = Vec::new();
-    let mut cur = id;
+/// The root of `x` in a union-find forest, halving the path on the way.
+fn find(parent: &mut BTreeMap<FileId, FileId>, x: FileId) -> FileId {
+    let mut cur = x;
     loop {
-        match s.files.get(&cur).map(|f| &f.state) {
-            Some(FileState::Merged(into)) if s.files.contains_key(into) => {
-                if let Some(at) = seen.iter().position(|x| *x == cur) {
-                    return seen[at..]
-                        .iter()
-                        .copied()
-                        .min_by_key(|x| (s.files[x].rev(), *x))
-                        .unwrap_or(cur);
-                }
-                seen.push(cur);
-                cur = *into;
+        let up = parent.get(&cur).copied().unwrap_or(cur);
+        if up == cur {
+            return cur;
+        }
+        let grand = parent.get(&up).copied().unwrap_or(up);
+        parent.insert(cur, grand);
+        cur = grand;
+    }
+}
+
+/// Twin groups (the note's "Twin groups"): files joined by marks, in either direction,
+/// directly or through other files. Returns each member that is not its group's keeper,
+/// mapped to the keeper. A mark to an entry not in `s` joins nothing yet. The keeper is
+/// the member with the smallest `(born, id)`, ids compared as their canonical strings; a
+/// member's `born` comes from the marks that join it (the smallest, should two differ),
+/// and an unknown one orders after every known one.
+pub(crate) fn groups(s: &Snapshot) -> BTreeMap<FileId, FileId> {
+    let mut parent: BTreeMap<FileId, FileId> = BTreeMap::new();
+    let mut born: BTreeMap<FileId, u64> = BTreeMap::new();
+    let mut note = |id: FileId, value: Option<u64>| {
+        if let Some(v) = value {
+            born.entry(id).and_modify(|b| *b = (*b).min(v)).or_insert(v);
+        }
+    };
+    for (id, rec) in &s.files {
+        for (to, mark) in &rec.marks {
+            if to == id || !s.files.contains_key(to) {
+                continue;
             }
-            _ => return cur,
+            note(*id, mark.born);
+            note(*to, mark.keeper_born);
+            parent.entry(*id).or_insert(*id);
+            parent.entry(*to).or_insert(*to);
+            let (a, b) = (find(&mut parent, *id), find(&mut parent, *to));
+            if a != b {
+                parent.insert(a, b);
+            }
         }
     }
+    let ids: Vec<FileId> = parent.keys().copied().collect();
+    let mut members: BTreeMap<FileId, Vec<FileId>> = BTreeMap::new();
+    for id in ids {
+        let root = find(&mut parent, id);
+        members.entry(root).or_default().push(id);
+    }
+    let mut out = BTreeMap::new();
+    for group in members.values() {
+        let Some(keeper) = group
+            .iter()
+            .min_by_key(|x| (born.get(x).copied().unwrap_or(u64::MAX), x.to_string()))
+            .copied()
+        else {
+            continue;
+        };
+        for member in group {
+            if *member != keeper {
+                out.insert(*member, keeper);
+            }
+        }
+    }
+    out
 }
 
 fn folder_is_node(s: &Snapshot, id: FolderId) -> bool {
@@ -248,9 +297,13 @@ fn visible(s: &Snapshot) -> Visible {
             mark(&all, &mut folders);
         }
     }
+    // A member's own `state`, `name` and `parent` are not read: its group shows as its
+    // keeper.
+    let members = groups(s);
     let mut files = BTreeMap::new();
     for (id, rec) in &s.files {
         if rec.state == FileState::Live
+            && !members.contains_key(id)
             && let Some(up) = chain(s, rec.parent.value)
         {
             mark(&up, &mut folders);
@@ -337,14 +390,19 @@ fn resolve_clashes(s: &mut Snapshot, case: CaseMode, rev: u64, repairs: &mut Vec
                         keeper: k,
                     }),
                     (Node::File(k), Node::File(l)) => {
+                        // Both are untouched, so each `rev` is the one it was created at:
+                        // its `born`, and the clash order is the groups' order.
+                        let mark = Mark::new(s.files[&l].rev(), s.files[&k].rev());
                         match merge_kind(&s.files[&k], &s.files[&l]) {
                             Some(FileKind::Attachment) => Some(Repair::AttachmentMerge {
                                 loser: l,
                                 keeper: k,
+                                mark,
                             }),
                             Some(_) => Some(Repair::NoteMerge {
                                 loser: l,
                                 keeper: k,
+                                mark,
                             }),
                             None => None,
                         }
@@ -400,9 +458,18 @@ pub(crate) fn apply(s: &mut Snapshot, repair: &Repair) {
                 rec.state = FolderState::Merged(*keeper);
             }
         }
-        Repair::AttachmentMerge { loser, keeper } | Repair::NoteMerge { loser, keeper } => {
+        Repair::AttachmentMerge {
+            loser,
+            keeper,
+            mark,
+        }
+        | Repair::NoteMerge {
+            loser,
+            keeper,
+            mark,
+        } => {
             if let Some(rec) = s.files.get_mut(loser) {
-                rec.state = FileState::Merged(*keeper);
+                rec.marks.entry(*keeper).or_insert(*mark);
             }
         }
         Repair::Resurrect(id) => {
@@ -429,7 +496,13 @@ pub(crate) fn compute(snapshot: &Snapshot, facts: &LocalFacts) -> (View, Vec<Rep
     let mut s = snapshot.clone();
     let rev = snapshot.max_rev() + 1;
     let mut repairs = Vec::new();
+    let written = groups(snapshot);
     for id in &facts.past_gone {
+        // A member's `state` is not read, so none is written for it: its edits go to its
+        // keeper, whose own `gone` decides.
+        if written.contains_key(id) {
+            continue;
+        }
         if let Some(rec) = s.files.get_mut(id)
             && matches!(rec.state, FileState::Trashed(_) | FileState::Deleted(_))
         {
@@ -466,11 +539,9 @@ pub(crate) fn compute(snapshot: &Snapshot, facts: &LocalFacts) -> (View, Vec<Rep
         {
             view.files.insert(*id, path);
         }
-        let to = resolve_file(&s, *id);
-        if to != *id {
-            view.merged_into.insert(*id, to);
-        }
     }
+    view.merged_into = groups(&s);
+    view.written_into = written;
     (view, repairs)
 }
 
@@ -500,6 +571,7 @@ mod tests {
             state: FileState::Live,
             genesis: Some(rev * 1000 + 7),
             blob: None,
+            marks: BTreeMap::new(),
         }
     }
 
@@ -573,7 +645,8 @@ mod tests {
             repairs,
             vec![Repair::NoteMerge {
                 loser: fid(0xdb),
-                keeper: fid(0xda)
+                keeper: fid(0xda),
+                mark: Mark::new(6, 4),
             }]
         );
         assert_eq!(view.merged_into[&fid(0xdb)], fid(0xda));
@@ -678,11 +751,329 @@ mod tests {
                 Repair::Resurrect(fid(3)),
                 Repair::AttachmentMerge {
                     loser: fid(2),
-                    keeper: fid(1)
+                    keeper: fid(1),
+                    mark: Mark::new(2, 1),
                 }
             ]
         );
         assert_eq!(paths(&view), vec!["Draft.md", "img.png"]);
+    }
+
+    fn twin(name: &str, born: u64) -> FileRec {
+        let mut rec = file(name, Parent::Root, born, 0);
+        rec.genesis = Some(77);
+        rec
+    }
+
+    fn mark(s: &mut Snapshot, loser: FileId, keeper: FileId) {
+        let m = Mark::new(s.files[&loser].rev(), s.files[&keeper].rev());
+        s.files.get_mut(&loser).unwrap().marks.insert(keeper, m);
+    }
+
+    /// E5a: `f:c` was merged into `f:b` on B and into `f:a` on A; `f:b` was then renamed.
+    /// The three are one group, its keeper the first by `(born, id)`, and the group shows
+    /// at the keeper's path; had `f:b` come first, at `f:b`'s new name.
+    #[test]
+    fn e05a_three_twins_decided_apart_are_one_group() {
+        for b_first in [false, true] {
+            let mut s = Snapshot::default();
+            let (a, b, c) = (fid(0xa), fid(0xb), fid(0xc));
+            s.files.insert(a, twin("a.md", if b_first { 2 } else { 1 }));
+            s.files.insert(b, twin("a.md", if b_first { 1 } else { 2 }));
+            s.files.insert(c, twin("a.md", 3));
+            mark(&mut s, c, b);
+            mark(&mut s, c, a);
+            // B renames its note after the merge: its `rev` moves, its `born` does not.
+            let born_b = s.files[&b].rev();
+            s.files.get_mut(&b).unwrap().name = Reg::user("c.md".into(), 9, born_b);
+            let (view, repairs) = compute(&s, &facts(CaseMode::Exact));
+            assert_eq!(repairs, []);
+            let keeper = if b_first { b } else { a };
+            let path = if b_first { "c.md" } else { "a.md" };
+            assert_eq!(paths(&view), vec![path]);
+            assert_eq!(view.files[&keeper].as_str(), path);
+            for member in [a, b, c] {
+                assert_eq!(view.resolve(member), keeper);
+                assert_eq!(view.written(member), keeper);
+            }
+        }
+    }
+
+    /// E5b: a member's own `state` is not read. A trashed or restored member stays in its
+    /// group, and no resurrection is written for it; the keeper's state is the group's.
+    #[test]
+    fn e05b_a_members_state_is_not_read() {
+        let mut s = Snapshot::default();
+        let (x, y) = (fid(0xb), fid(0xa));
+        s.files.insert(x, twin("b.md", 1));
+        s.files.insert(y, twin("b.md", 1));
+        mark(&mut s, x, y);
+        for state in [FileState::Trashed(vec![1]), FileState::Live] {
+            s.files.get_mut(&x).unwrap().state = state;
+            let mut f = facts(CaseMode::Exact);
+            f.past_gone.insert(x);
+            let (view, repairs) = compute(&s, &f);
+            assert_eq!(repairs, []);
+            assert_eq!(paths(&view), vec!["b.md"]);
+            assert_eq!(view.resolve(x), y);
+        }
+        // The keeper trashed: the group is in the trash, until an edit past its `gone`.
+        s.files.get_mut(&y).unwrap().state = FileState::Trashed(vec![1]);
+        let (view, repairs) = compute(&s, &facts(CaseMode::Exact));
+        assert_eq!((paths(&view), repairs), (vec![], vec![]));
+        let mut f = facts(CaseMode::Exact);
+        f.past_gone.insert(y);
+        let (view, repairs) = compute(&s, &f);
+        assert_eq!(repairs, vec![Repair::Resurrect(y)]);
+        assert_eq!(paths(&view), vec!["b.md"]);
+    }
+
+    /// The advisor's point 10: a mark can arrive before the entry it names. It joins
+    /// nothing yet: the file carrying it stays visible, and nothing shows twice. Once the
+    /// keeper's entry arrives, the two are one group.
+    #[test]
+    fn a_mark_to_an_unknown_entry_joins_nothing() {
+        let mut s = Snapshot::default();
+        let (k, l, m) = (fid(1), fid(2), fid(3));
+        s.files.insert(l, twin("t.md", 2));
+        s.files.insert(m, twin("t.md", 3));
+        s.files
+            .get_mut(&l)
+            .unwrap()
+            .marks
+            .insert(k, Mark::new(2, 1));
+        mark(&mut s, m, l);
+        let (view, repairs) = compute(&s, &facts(CaseMode::Exact));
+        assert_eq!(repairs, []);
+        assert_eq!(paths(&view), vec!["t.md"]);
+        assert_eq!(view.resolve(m), l);
+        assert_eq!(view.resolve(l), l);
+        s.files.insert(k, twin("t.md", 1));
+        let (view, repairs) = compute(&s, &facts(CaseMode::Exact));
+        assert_eq!(repairs, []);
+        assert_eq!(view.files.keys().copied().collect::<Vec<_>>(), vec![k]);
+        assert_eq!((view.resolve(l), view.resolve(m)), (k, k));
+    }
+
+    /// A group that meets a twin that comes first: the clash's keeper is the keeper of the
+    /// group the merge makes, and the old keeper becomes a member. For text the written
+    /// group still has its old keeper until the mark is written.
+    #[test]
+    fn the_clash_keeper_is_the_group_keeper() {
+        let mut s = Snapshot::default();
+        let (a, b, c) = (fid(0xc), fid(0xb), fid(0xa));
+        s.files.insert(a, twin("t.md", 1));
+        s.files.insert(b, twin("t.md", 2));
+        s.files.insert(c, twin("t.md", 3));
+        mark(&mut s, c, b);
+        let (view, repairs) = compute(&s, &facts(CaseMode::Exact));
+        assert_eq!(
+            repairs,
+            vec![Repair::NoteMerge {
+                loser: b,
+                keeper: a,
+                mark: Mark::new(2, 1),
+            }]
+        );
+        assert_eq!((view.resolve(b), view.resolve(c)), (a, a));
+        assert_eq!(view.written(c), b);
+        assert_eq!(view.written(b), b);
+        // Unknown `born` (a format-1 merge) orders after every known one, then by id.
+        let mut s = Snapshot::default();
+        s.files.insert(a, twin("t.md", 1));
+        s.files.insert(b, twin("t.md", 1));
+        s.files.get_mut(&a).unwrap().marks.insert(b, Mark::UNKNOWN);
+        let (view, _) = compute(&s, &facts(CaseMode::Exact));
+        assert_eq!(view.resolve(a), b, "by id: {b} < {a}");
+    }
+
+    /// A small deterministic random source for the property test.
+    struct Rng(u64);
+
+    impl Rng {
+        fn below(&mut self, n: u64) -> u64 {
+            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            (z ^ (z >> 31)) % n
+        }
+
+        /// An index below `n`.
+        fn index(&mut self, n: usize) -> usize {
+            usize::try_from(self.below(u64::try_from(n).unwrap_or(u64::MAX))).unwrap_or(0)
+        }
+    }
+
+    /// The rules of twin groups on one snapshot: the groups are those the marks make, each
+    /// with its smallest `(born, id)` as keeper; a merge's clash keeper is the keeper of
+    /// the group it makes; no keeper carries a mark to an entry here; members never show;
+    /// and the repairs reach a fixed point.
+    fn check_groups(s: &Snapshot, born: &BTreeMap<FileId, u64>) {
+        let (view, repairs) = compute(s, &facts(CaseMode::Exact));
+        let mut s2 = s.clone();
+        for r in &repairs {
+            apply(&mut s2, r);
+        }
+        let mut adj: BTreeMap<FileId, Vec<FileId>> = BTreeMap::new();
+        for (id, rec) in &s2.files {
+            for to in rec.marks.keys() {
+                if to != id && s2.files.contains_key(to) {
+                    adj.entry(*id).or_default().push(*to);
+                    adj.entry(*to).or_default().push(*id);
+                }
+            }
+        }
+        let mut expect = BTreeMap::new();
+        let mut seen = BTreeSet::new();
+        for start in adj.keys() {
+            if !seen.insert(*start) {
+                continue;
+            }
+            let mut group = vec![*start];
+            let mut i = 0;
+            while i < group.len() {
+                for next in &adj[&group[i]] {
+                    if seen.insert(*next) {
+                        group.push(*next);
+                    }
+                }
+                i += 1;
+            }
+            let keeper = *group
+                .iter()
+                .min_by_key(|x| (born[x], x.to_string()))
+                .unwrap();
+            for member in group.into_iter().filter(|m| *m != keeper) {
+                expect.insert(member, keeper);
+            }
+        }
+        assert_eq!(view.merged_into, expect, "{s2:#?}");
+        for r in &repairs {
+            if let Repair::NoteMerge { loser, keeper, .. } = r {
+                assert_eq!(view.resolve(*loser), *keeper, "{s2:#?}");
+            }
+        }
+        for keeper in expect.values() {
+            assert!(
+                s2.files[keeper]
+                    .marks
+                    .keys()
+                    .all(|t| !s2.files.contains_key(t)),
+                "a keeper carries a mark: {s2:#?}"
+            );
+        }
+        assert!(view.files.keys().all(|id| !expect.contains_key(id)));
+        let (again, more) = compute(&s2, &facts(CaseMode::Exact));
+        assert_eq!(more, [], "{s2:#?}");
+        assert_eq!(
+            (again.files, again.merged_into),
+            (view.files, view.merged_into)
+        );
+    }
+
+    /// The advisor's point 19: random twins, marks, renames and deletes, each written as
+    /// its own update of the vault document on its own device, applied in two random
+    /// orders. After every update the group rules hold (`check_groups`), and both orders
+    /// end with the same snapshot and the same view.
+    #[test]
+    fn twin_groups_hold_in_any_arrival_order() {
+        use crate::env::ManualEnv;
+        use crate::model::client::{apply as apply_update, load};
+        use crate::model::vaultdoc::VaultDoc;
+        use yrs::Transact;
+
+        let mut grouped = 0;
+        for seed in 0..300 {
+            let env = ManualEnv::new(seed);
+            let mut rng = Rng(seed);
+            let n = 2 + rng.below(5);
+            let names = ["a.md", "b.md", "c.md"];
+            let mut born = BTreeMap::new();
+            let mut made: Vec<(FileId, FileRec, Vec<u8>)> = Vec::new();
+            let mut updates: Vec<Vec<u8>> = Vec::new();
+            let encode = |f: &dyn Fn(&VaultDoc, &mut yrs::TransactionMut<'_>), base: &[&[u8]]| {
+                let doc = load(&env, "v", base.iter().copied()).unwrap();
+                let vd = VaultDoc::new(&doc);
+                let mut txn = doc.transact_mut();
+                f(&vd, &mut txn);
+                txn.encode_update_v1()
+            };
+            for i in 0..n {
+                let id = fid(u8::try_from(i + 1).unwrap());
+                let b = 1 + rng.below(3);
+                let mut rec = file(names[rng.index(2)], Parent::Root, b, 0);
+                rec.genesis = Some(1 + rng.below(2));
+                let created = encode(&|vd, txn| vd.insert_file(txn, id, &rec), &[]);
+                born.insert(id, b);
+                updates.push(created.clone());
+                made.push((id, rec, created));
+            }
+            // Marks go downhill, between untouched twins at one path.
+            for (l, lrec, lup) in &made {
+                for (k, krec, kup) in &made {
+                    let downhill = (born[k], k.to_string()) < (born[l], l.to_string());
+                    if downhill
+                        && lrec.name.value == krec.name.value
+                        && lrec.genesis == krec.genesis
+                        && rng.below(3) == 0
+                    {
+                        let merge = Repair::NoteMerge {
+                            loser: *l,
+                            keeper: *k,
+                            mark: Mark::new(born[l], born[k]),
+                        };
+                        updates.push(encode(
+                            &|vd, txn| {
+                                vd.repair(txn, &merge);
+                            },
+                            &[lup, kup],
+                        ));
+                    }
+                }
+            }
+            // Renames and deletes, on devices that saw only the entry.
+            for (id, _, up) in &made {
+                if rng.below(4) == 0 {
+                    let reg = Reg::user(
+                        names[rng.index(3)].to_owned(),
+                        born[id] + 1 + rng.below(3),
+                        born[id],
+                    );
+                    updates.push(encode(&|vd, txn| vd.set_file_name(txn, *id, &reg), &[up]));
+                }
+                if rng.below(5) == 0 {
+                    let state = FileState::Trashed(vec![1]);
+                    updates.push(encode(
+                        &|vd, txn| vd.set_file_state(txn, *id, &state),
+                        &[up],
+                    ));
+                }
+            }
+            let mut ends = Vec::new();
+            for _ in 0..2 {
+                let mut order = updates.clone();
+                for i in (1..order.len()).rev() {
+                    let j = rng.index(i + 1);
+                    order.swap(i, j);
+                }
+                let doc = load(&env, "v", []).unwrap();
+                let vd = VaultDoc::new(&doc);
+                for update in &order {
+                    apply_update(&doc, update, "sync").unwrap();
+                    check_groups(&vd.snapshot(&doc.transact()), &born);
+                }
+                let end = vd.snapshot(&doc.transact());
+                let view = compute(&end, &facts(CaseMode::Exact));
+                ends.push((end, view));
+            }
+            assert_eq!(ends[0], ends[1], "seed {seed}");
+            grouped += usize::from(ends[0].1.0.merged_into.len() > 1);
+        }
+        assert!(
+            grouped > 30,
+            "only {grouped} runs made a group of three or more"
+        );
     }
 
     #[test]

@@ -180,6 +180,7 @@ pub(crate) fn new_note_rows(
         state: FileState::Live,
         genesis: genesis_id(text),
         blob: None,
+        marks: std::collections::BTreeMap::new(),
     };
     let id = FileId::generate(&*m.env);
     let commit = m.change_vault(source, |vd, txn| {
@@ -212,6 +213,7 @@ pub(crate) fn new_note_at(
         state: FileState::Live,
         genesis: genesis_id(text),
         blob: None,
+        marks: std::collections::BTreeMap::new(),
     };
     let id = FileId::generate(&*m.env);
     let commit = m.change_vault(source, |vd, txn| {
@@ -271,14 +273,14 @@ pub(crate) fn list(m: &Model, dir: Option<&VaultPath>) -> Result<DirListing> {
     Ok(listing)
 }
 
-/// The id reads and edits go to: a merged id answers for its keeper once the keeper's
-/// document is here; until then the loser held here answers for both (E5 while it
-/// waits). Text follows only written `merged` marks (the twin merges write each with its
-/// text), so a loser whose merge the view decided and nobody has written yet still answers
-/// for itself.
+/// The id reads and edits go to: a twin group's member answers for the keeper of its
+/// written group once that keeper's document is here; until then a member held here
+/// answers for the group (E5 while it waits). Text follows only written marks (the twin
+/// merges write each with its text), so a loser whose merge the view decided and nobody
+/// has written yet still answers for itself.
 pub(crate) fn resolve_for_doc(m: &Model, id: FileId) -> FileId {
     let view = &m.vault.view;
-    let holder = super::after::written_keeper(m, id);
+    let holder = view.written(id);
     if m.stored.contains(&holder) {
         return holder;
     }
@@ -627,6 +629,7 @@ async fn new_bytes_entry(
             hash,
             u64::try_from(bytes.len()).unwrap_or(u64::MAX),
         )),
+        marks: std::collections::BTreeMap::new(),
     };
     let id = FileId::generate(&*m.env);
     let commit = m.change_vault(Source::Local, |vd, txn| {
@@ -780,9 +783,12 @@ pub(crate) async fn delete(
 }
 
 /// Brings a trashed or deleted entry back at its last name. The file comes back from
-/// `.trash/` when it still has its hash, else it is written from the document.
+/// `.trash/` when it still has its hash, else it is written from the document. A twin
+/// group's member is not restored on its own: the call restores its keeper, and answers
+/// `NotFound` when the keeper is neither trashed nor deleted.
 pub(crate) async fn restore(cx: &Arc<VaultInner>, m: &mut Model, id: FileId) -> Result<FileEntry> {
     cx.check_writable(m)?;
+    let id = m.vault.view.resolve(id);
     let rec = m
         .vault
         .snapshot

@@ -2427,10 +2427,10 @@ fn crash_sweep_move_of_a_file_changed_outside() {
 /// created at one path on three devices. B merges C's into its own, writes the mark and
 /// renames its note; A, which has not seen B's mark, merges C's note into its own and
 /// writes another mark. Each device chose the keeper among the twins it knew, so C's text
-/// went into two notes, and B's rename keeps them apart: C's marker is in both. A keeper
-/// chosen without knowing every twin cannot be made consistent here; see Known limit 8.
+/// went into two notes, and B's rename kept them apart: C's marker was in both (Known
+/// limit 8 until P1-02e). C now keeps both marks, the three are one twin group, and the
+/// marker shows once (E5a).
 #[test]
-#[ignore = "design: twins decided on devices that know different twins (Known limit 8)"]
 fn three_twins_decided_apart_double() {
     let mut doubled = 0;
     for seed in 0..8 {
@@ -2470,12 +2470,11 @@ fn three_twins_decided_apart_double() {
 /// I2, seed runs 10651 (0xc830cef34133a1a) and 11384 (0x6448157efcbd755f): B merges A's
 /// twin into its own note (the mark and the text in one commit) while A, which has not
 /// seen it, trashes its note and restores it (or deletes it and a concurrent edit brings
-/// it back). The `state` register keeps one value: when A's `live` wins over the
-/// `merged` mark, A's note is visible again while its text is in B's note too, and a
-/// rename keeps the two apart. The mark would have to survive a concurrent state write;
-/// see Known limit 9.
+/// it back). The `state` register kept one value: when A's `live` won over the `merged`
+/// mark, A's note was visible again while its text was in B's note too, and a rename
+/// kept the two apart (Known limit 9 until P1-02e). The mark is now a key of its own,
+/// which no `state` write touches (E5b).
 #[test]
-#[ignore = "design: a merged mark overwritten by a concurrent restore (Known limit 9)"]
 fn twin_mark_overwritten_by_a_restore_doubles() {
     let mut doubled = 0;
     for seed in 0..8 {
@@ -2545,10 +2544,11 @@ fn twin_loser_deletes_reach_its_keeper() {
 
 /// I3 (deleted text back), seed run 7290 (0x4aacb1fbf3be3923) in strict mode: C merges A's
 /// note into B's twin while A's note still holds `U2h`; A, which has not seen the twin,
-/// deletes `U2h` and then the note. The `state` register keeps one of the concurrent
-/// `merged` and `deleted`; when the delete wins, the loser's edits were no longer carried,
-/// and `U2h` stayed in the keeper. Run with several seeds, so that A's note is the loser
-/// and the delete wins at least once.
+/// deletes `U2h` and then the note. Before P1-02e the `state` register kept one of the
+/// concurrent `merged` and `deleted`; when the delete won, the loser's edits were no
+/// longer carried, and `U2h` stayed in the keeper. A member's edits are now carried
+/// whatever its `state`. Run with several seeds, so that A's note is the deleted member
+/// at least once.
 #[test]
 fn twin_mark_overwritten_by_a_delete_still_carries_deletes() {
     let mut overwritten = 0;

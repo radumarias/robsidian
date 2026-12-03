@@ -4,7 +4,9 @@
 //!
 //! Entries are inserted once with `MapRef::insert` of a `MapPrelim` (never
 //! `get_or_init`). User writes replace a register; repairs use `Map::try_update`, which
-//! writes nothing when the register already holds an equal value.
+//! writes nothing when the register already holds an equal value. A twin merge's mark
+//! (`merged:<FileId>`) is a key of its own on the loser's entry, inserted only when absent
+//! and never removed (P1-02e).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -18,8 +20,12 @@ use crate::api::{FileId, FileKind};
 const FILES: &str = "files";
 const FOLDERS: &str = "folders";
 const META: &str = "meta";
-/// The vault document format this core writes. A higher one opens the vault read-only.
-pub(crate) const FORMAT: i64 = 1;
+/// The vault document format this core writes. A higher one opens the vault read-only;
+/// a lower one is raised with the first local transaction. Format 2 (P1-02e) keeps file
+/// merges as marks, not in `state`.
+pub(crate) const FORMAT: i64 = 2;
+/// The prefix of a mark's key: `merged:<keeper FileId>`.
+const MARK: &str = "merged:";
 /// At most this many hashes in a `blob` register's `seen` list.
 pub(crate) const SEEN_MAX: usize = 8;
 
@@ -135,13 +141,45 @@ pub(crate) enum Parent {
 }
 
 /// A file entry's `state`. `gone` is the note document's state vector (`encode_v1`) or,
-/// for an attachment or a note held as bytes, its hash.
+/// for an attachment or a note held as bytes, its hash. A merge is not a state: it is a
+/// [`Mark`].
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) enum FileState {
     Live,
     Trashed(Vec<u8>),
     Deleted(Vec<u8>),
-    Merged(FileId),
+}
+
+/// A twin merge's mark, `merged:<keeper> [born, keeper born]`: the `rev` each of the two
+/// entries was created at. `None` where the value does not decode; an unknown `born` orders
+/// after every known one. A format-1 merge reads as [`Mark::LEGACY`].
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct Mark {
+    pub(crate) born: Option<u64>,
+    pub(crate) keeper_born: Option<u64>,
+}
+
+impl Mark {
+    pub(crate) const UNKNOWN: Self = Self {
+        born: None,
+        keeper_born: None,
+    };
+
+    /// A format-1 merge (`state ["merged", into]`) read as a mark: the loser's `born` is
+    /// unknown and the keeper's reads as 0, so `into` stays the keeper.
+    pub(crate) const LEGACY: Self = Self {
+        born: None,
+        keeper_born: Some(0),
+    };
+
+    /// The mark a merge of an entry created at `born` into one created at `keeper_born`
+    /// writes.
+    pub(crate) fn new(born: u64, keeper_born: u64) -> Self {
+        Self {
+            born: Some(born),
+            keeper_born: Some(keeper_born),
+        }
+    }
 }
 
 /// A folder entry's `state`.
@@ -184,6 +222,8 @@ pub(crate) struct FileRec {
     pub(crate) state: FileState,
     pub(crate) genesis: Option<u64>,
     pub(crate) blob: Option<Blob>,
+    /// The marks this entry carries, by the keeper each names.
+    pub(crate) marks: BTreeMap<FileId, Mark>,
 }
 
 impl FileRec {
@@ -232,20 +272,23 @@ pub(crate) enum Repair {
     FileName(FileId, Reg<String>),
     FolderName(FolderId, Reg<String>),
     FolderParent(FolderId, Reg<Parent>),
-    /// Two folders, or two attachments with one hash.
+    /// Two folders.
     FolderMerge {
         loser: FolderId,
         keeper: FolderId,
     },
+    /// Two attachments with one hash: the loser's mark.
     AttachmentMerge {
         loser: FileId,
         keeper: FileId,
+        mark: Mark,
     },
-    /// Two notes with one genesis, created at one path. Written only by a device holding
-    /// both documents, after the loser's state was applied to the keeper.
+    /// Two notes with one genesis, created at one path: the loser's mark. Written only by
+    /// a device holding both documents, with the loser's state applied to the keeper.
     NoteMerge {
         loser: FileId,
         keeper: FileId,
+        mark: Mark,
     },
     /// An edit past `gone` brought a deleted note back.
     Resurrect(FileId),
@@ -344,9 +387,27 @@ fn file_state_any(state: &FileState) -> Any {
         FileState::Live => vec![Any::from("live")],
         FileState::Trashed(gone) => vec![Any::from("trashed"), Any::from(gone.clone())],
         FileState::Deleted(gone) => vec![Any::from("deleted"), Any::from(gone.clone())],
-        FileState::Merged(into) => vec![Any::from("merged"), Any::from(into.to_string())],
     };
     Any::Array(items.into())
+}
+
+fn mark_any(mark: &Mark) -> Any {
+    let n = |v: Option<u64>| v.map_or(Any::Null, num);
+    Any::Array(vec![n(mark.born), n(mark.keeper_born)].into())
+}
+
+fn decode_mark(any: &Any) -> Mark {
+    let Any::Array(items) = any else {
+        return Mark::UNKNOWN;
+    };
+    Mark {
+        born: items.first().and_then(as_u64),
+        keeper_born: items.get(1).and_then(as_u64),
+    }
+}
+
+fn mark_key(keeper: FileId) -> String {
+    format!("{MARK}{keeper}")
 }
 
 fn folder_state_any(state: FolderState) -> Any {
@@ -358,15 +419,18 @@ fn folder_state_any(state: FolderState) -> Any {
     Any::Array(items.into())
 }
 
-fn decode_file_state(any: &Any) -> Option<FileState> {
+/// A file's `state`, and the keeper of a format-1 merge (`["merged", into]`), which
+/// format 2 reads as `live` with a [`Mark::LEGACY`] to `into`.
+fn decode_file_state(any: &Any) -> Option<(FileState, Option<FileId>)> {
     let Any::Array(items) = any else { return None };
     match as_str(items.first()?)? {
-        "live" => Some(FileState::Live),
-        "trashed" => Some(FileState::Trashed(as_buf(items.get(1)?)?.to_vec())),
-        "deleted" => Some(FileState::Deleted(as_buf(items.get(1)?)?.to_vec())),
-        "merged" => FileId::parse(as_str(items.get(1)?)?)
-            .ok()
-            .map(FileState::Merged),
+        "live" => Some((FileState::Live, None)),
+        "trashed" => Some((FileState::Trashed(as_buf(items.get(1)?)?.to_vec()), None)),
+        "deleted" => Some((FileState::Deleted(as_buf(items.get(1)?)?.to_vec()), None)),
+        "merged" => {
+            let into = FileId::parse(as_str(items.get(1)?)?).ok()?;
+            Some((FileState::Live, Some(into)))
+        }
         _ => None,
     }
 }
@@ -436,15 +500,32 @@ fn decode_file<T: ReadTxn>(map: &MapRef, txn: &T) -> Option<FileRec> {
         None | Some(Any::Null | Any::Undefined) => None,
         Some(any) => Some(decode_blob(&any)?),
     };
+    let (state, legacy) = decode_file_state(&get_any(map, txn, "state")?)?;
+    // Every `merged:<FileId>` key is a mark; a key whose suffix is not a `FileId` is not.
+    let mut marks = BTreeMap::new();
+    for (key, out) in map.iter(txn) {
+        let Some(keeper) = key.strip_prefix(MARK).and_then(|k| FileId::parse(k).ok()) else {
+            continue;
+        };
+        let mark = match out {
+            Out::Any(any) => decode_mark(&any),
+            _ => Mark::UNKNOWN,
+        };
+        marks.insert(keeper, mark);
+    }
+    if let Some(into) = legacy {
+        marks.entry(into).or_insert(Mark::LEGACY);
+    }
     Some(FileRec {
         kind,
         name: decode_reg(&get_any(map, txn, "name")?, |a| {
             as_str(a).map(str::to_owned)
         })?,
         parent: decode_reg(&get_any(map, txn, "parent")?, decode_parent)?,
-        state: decode_file_state(&get_any(map, txn, "state")?)?,
+        state,
         genesis,
         blob,
+        marks,
     })
 }
 
@@ -500,9 +581,13 @@ impl VaultDoc {
         snapshot
     }
 
-    /// Writes `meta.format` if no one has.
+    /// Writes `meta.format` if no one has, and raises a lower one to [`FORMAT`].
     pub(crate) fn ensure_format(&self, txn: &mut TransactionMut<'_>) {
-        if self.meta.get(txn, "format").is_none() {
+        let current = get_any(&self.meta, txn, "format").and_then(|a| match a {
+            Any::Number(n) => n.as_i64(),
+            _ => None,
+        });
+        if current.is_none_or(|f| f < FORMAT) {
             self.meta
                 .insert(txn, "format", Any::Number(Number::Int(FORMAT)));
         }
@@ -519,6 +604,12 @@ impl VaultDoc {
         if let Some(blob) = &rec.blob {
             fields.push(("blob", blob_any(blob)));
         }
+        let marks: Vec<(String, Any)> = rec
+            .marks
+            .iter()
+            .map(|(keeper, mark)| (mark_key(*keeper), mark_any(mark)))
+            .collect();
+        fields.extend(marks.iter().map(|(k, v)| (k.as_str(), v.clone())));
         self.files
             .insert(txn, id.to_string(), MapPrelim::from_iter(fields));
     }
@@ -629,7 +720,16 @@ impl VaultDoc {
         );
     }
 
-    /// Writes a repair with `try_update`. Returns whether anything was written.
+    /// Whether entry `id` was never renamed or moved and `born` is its `rev`: what a mark
+    /// says of both its entries when it is written (the note's rule 6).
+    fn untouched_since<T: ReadTxn>(&self, txn: &T, id: FileId, born: Option<u64>) -> bool {
+        self.file_map(txn, id)
+            .and_then(|map| decode_file(&map, txn))
+            .is_some_and(|r| r.name.base == 0 && r.parent.base == 0 && Some(r.rev()) == born)
+    }
+
+    /// Writes a repair with `try_update` (a mark: inserted when absent). Returns whether
+    /// anything was written.
     pub(crate) fn repair(&self, txn: &mut TransactionMut<'_>, repair: &Repair) -> bool {
         match repair {
             Repair::FileName(id, reg) => {
@@ -647,13 +747,32 @@ impl VaultDoc {
                 "state",
                 folder_state_any(FolderState::Merged(*keeper)),
             ),
-            Repair::AttachmentMerge { loser, keeper } | Repair::NoteMerge { loser, keeper } => {
-                Self::try_set(
-                    self.file_map(txn, *loser),
-                    txn,
-                    "state",
-                    file_state_any(&FileState::Merged(*keeper)),
-                )
+            Repair::AttachmentMerge {
+                loser,
+                keeper,
+                mark,
+            }
+            | Repair::NoteMerge {
+                loser,
+                keeper,
+                mark,
+            } => {
+                let Some(map) = self.file_map(txn, *loser) else {
+                    return false;
+                };
+                let key = mark_key(*keeper);
+                // Inserted only when absent: `try_update` would replace a different value,
+                // and a mark is never written again.
+                if map.get(txn, &key).is_some() {
+                    return false;
+                }
+                debug_assert!(
+                    self.untouched_since(txn, *loser, mark.born)
+                        && self.untouched_since(txn, *keeper, mark.keeper_born),
+                    "a mark is written only for two untouched entries, with their `rev`"
+                );
+                map.insert(txn, key, mark_any(mark));
+                true
             }
             Repair::Resurrect(id) => Self::try_set(
                 self.file_map(txn, *id),
@@ -680,6 +799,7 @@ mod tests {
             state: FileState::Live,
             genesis: Some(1_921_648_015_257_371),
             blob: None,
+            marks: BTreeMap::new(),
         }
     }
 
@@ -709,7 +829,7 @@ mod tests {
         }
         let snap = vd.snapshot(&doc.transact());
         assert_eq!(snap.files[&id], rec);
-        assert_eq!(snap.format, Some(1));
+        assert_eq!(snap.format, Some(FORMAT));
         assert_eq!(snap.max_rev(), 4);
 
         let fix = Repair::FileName(id, Reg::repair("Foo 1.md".into(), 5, 4));
@@ -726,5 +846,99 @@ mod tests {
             ovd.snapshot(&other.transact()).files[&id].name,
             Reg::repair("Foo 1.md".into(), 5, 4)
         );
+    }
+
+    /// A mark is a key of its own: inserted once, never replaced by a different value,
+    /// and left alone by a concurrent write of `state` (E5b).
+    #[test]
+    fn marks_round_trip_and_survive_a_state_write() {
+        let env = ManualEnv::new(7);
+        let doc = load(&env, "v", []).unwrap();
+        let vd = VaultDoc::new(&doc);
+        let (x, y) = (FileId::generate(&env), FileId::generate(&env));
+        {
+            let mut txn = doc.transact_mut();
+            vd.ensure_format(&mut txn);
+            vd.insert_file(&mut txn, x, &note("b.md", 1));
+            vd.insert_file(&mut txn, y, &note("b.md", 1));
+        }
+        let merge = Repair::NoteMerge {
+            loser: x,
+            keeper: y,
+            mark: Mark::new(1, 1),
+        };
+        let shared = full_state(&doc);
+        // The other device trashes and restores `x` without having seen the merge.
+        let other = load(&env, "v", [shared.as_slice()]).unwrap();
+        let ovd = VaultDoc::new(&other);
+        {
+            let mut txn = other.transact_mut();
+            ovd.set_file_state(&mut txn, x, &FileState::Trashed(vec![1]));
+        }
+        ovd.set_file_state(&mut other.transact_mut(), x, &FileState::Live);
+        assert!(vd.repair(&mut doc.transact_mut(), &merge));
+        let other_mark = Repair::NoteMerge {
+            loser: x,
+            keeper: y,
+            mark: Mark::new(1, 9),
+        };
+        assert!(
+            !vd.repair(&mut doc.transact_mut(), &other_mark),
+            "a mark is not written again, even with another value"
+        );
+        apply(&doc, &full_state(&other), "sync").unwrap();
+        apply(&other, &full_state(&doc), "sync").unwrap();
+        for d in [&doc, &other] {
+            let rec = &VaultDoc::new(d).snapshot(&d.transact()).files[&x];
+            assert_eq!(rec.state, FileState::Live);
+            assert_eq!(rec.marks, BTreeMap::from([(y, Mark::new(1, 1))]));
+        }
+    }
+
+    /// A format-1 document: a file merge in `state` reads as `live` with a mark that keeps
+    /// `into` the keeper, whichever id is smaller, and the first local transaction raises
+    /// the format to 2. A key that is not `merged:<FileId>` is not a mark, and a mark that
+    /// does not decode has unknown `born`.
+    #[test]
+    fn format_one_merges_read_as_marks() {
+        let env = ManualEnv::new(9);
+        let mut ids = [FileId::generate(&env), FileId::generate(&env)];
+        ids.sort_by_key(ToString::to_string);
+        // The loser's id smaller than its keeper's, then larger.
+        for (x, y) in [(ids[0], ids[1]), (ids[1], ids[0])] {
+            let doc = load(&env, "v", []).unwrap();
+            let vd = VaultDoc::new(&doc);
+            {
+                let mut txn = doc.transact_mut();
+                vd.meta
+                    .insert(&mut txn, "format", Any::Number(Number::Int(1)));
+                vd.insert_file(&mut txn, x, &note("b.md", 1));
+                vd.insert_file(&mut txn, y, &note("b.md", 2));
+                let map = vd.file_map(&txn, x).unwrap();
+                map.insert(
+                    &mut txn,
+                    "state",
+                    Any::Array(vec![Any::from("merged"), Any::from(y.to_string())].into()),
+                );
+                let map = vd.file_map(&txn, y).unwrap();
+                map.insert(&mut txn, "merged:nonsense", Any::from("x"));
+                map.insert(&mut txn, mark_key(x), Any::from("x"));
+            }
+            let snap = vd.snapshot(&doc.transact());
+            assert_eq!(snap.format, Some(1));
+            assert_eq!(snap.bad, Vec::<String>::new());
+            assert_eq!(snap.files[&x].state, FileState::Live);
+            assert_eq!(snap.files[&x].marks, BTreeMap::from([(y, Mark::LEGACY)]));
+            assert_eq!(snap.files[&y].marks, BTreeMap::from([(x, Mark::UNKNOWN)]));
+            assert_eq!(
+                crate::model::view::groups(&snap),
+                BTreeMap::from([(x, y)]),
+                "`into` stays the keeper"
+            );
+            vd.ensure_format(&mut doc.transact_mut());
+            let snap = vd.snapshot(&doc.transact());
+            assert_eq!(snap.format, Some(FORMAT));
+            assert_eq!(snap.files[&x].marks, BTreeMap::from([(y, Mark::LEGACY)]));
+        }
     }
 }

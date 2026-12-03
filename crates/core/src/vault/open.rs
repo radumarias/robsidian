@@ -30,7 +30,10 @@ pub(crate) async fn open(config: VaultConfig) -> Result<Vault> {
         target: Target::None,
         source: None,
     })?;
-    let read_only = vault.snapshot.format.is_some_and(|f| f > 1);
+    let read_only = vault
+        .snapshot
+        .format
+        .is_some_and(|f| f > crate::model::vaultdoc::FORMAT);
     let mut m = Model {
         env,
         state: config.state.clone(),

@@ -24,17 +24,28 @@ const PASSES: usize = 4;
 /// Computes the view from the snapshot and this device's facts, and returns the repairs
 /// that take it to its fixed point. A trashed or deleted note whose stored document cannot
 /// be read counts as not edited past its delete, with a `corrupt` warning once: one bad
-/// document does not keep the vault from opening.
+/// document does not keep the vault from opening. A twin group's member is not looked at
+/// (its `state` is not read); its keeper's edits past `gone` leave out the link-rewrite
+/// ranges listed for every member of its group, since a rewrite made in a member reaches
+/// the keeper with the same item ids (E7a).
 pub(crate) async fn compute_view(m: &mut Model) -> Result<Vec<Repair>> {
+    let written = view::groups(&m.vault.snapshot);
     let gone: Vec<(FileId, FileRec)> = m
         .vault
         .snapshot
         .files
         .iter()
-        .filter(|(_, r)| matches!(r.state, FileState::Trashed(_) | FileState::Deleted(_)))
+        .filter(|(id, r)| {
+            matches!(r.state, FileState::Trashed(_) | FileState::Deleted(_))
+                && !written.contains_key(id)
+        })
         .map(|(id, r)| (*id, r.clone()))
         .collect();
-    let rewrites = m.vault.snapshot.rewrites();
+    let mut rewrites: BTreeMap<FileId, Vec<(u64, u64, u64)>> = BTreeMap::new();
+    for (id, ranges) in m.vault.snapshot.rewrites() {
+        let keeper = written.get(&id).copied().unwrap_or(id);
+        rewrites.entry(keeper).or_default().extend(ranges);
+    }
     let mut past_gone = BTreeSet::new();
     for (id, rec) in gone {
         let except = rewrites.get(&id).map_or(&[][..], Vec::as_slice);
@@ -99,10 +110,15 @@ pub(crate) async fn after_change(
     let mut repairs = Vec::new();
     for _ in 0..PASSES {
         repairs = compute_view(m).await?;
-        let written = twin_merges(cx, m, &repairs).await?;
-        repairs
-            .retain(|r| !matches!(r, Repair::NoteMerge { loser, .. } if written.contains(loser)));
-        if !super::files::follow(cx, m).await? {
+        let merged = twin_merges(cx, m, &repairs).await?;
+        repairs.retain(
+            |r| !matches!(r, Repair::NoteMerge { loser, .. } if merged.written.contains(loser)),
+        );
+        let again = super::files::follow(cx, m).await?;
+        // Text a member brought to a trashed or deleted keeper may be past its `gone`:
+        // the view is computed again, so the keeper comes back in this step and not with
+        // the next change.
+        if !again && !merged.revive {
             break;
         }
     }
@@ -189,23 +205,6 @@ fn report(cx: &VaultInner, m: &mut Model, old: &View, repairs: &[Repair]) {
     m.revived = revived;
 }
 
-/// Follows the `merged` marks written in the vault document from `id` to their end.
-/// Pending merges (decided by the view, not written yet) are not followed. Keepers come
-/// first in the view's order, so written marks never loop.
-pub(crate) fn written_keeper(m: &Model, id: FileId) -> FileId {
-    let files = &m.vault.snapshot.files;
-    let mut cur = id;
-    for _ in 0..64 {
-        match files.get(&cur).map(|r| &r.state) {
-            Some(FileState::Merged(into)) if *into != cur && files.contains_key(into) => {
-                cur = *into;
-            }
-            _ => break,
-        }
-    }
-    cur
-}
-
 /// Whether `id` is a note whose document is here.
 fn note_here(m: &Model, id: FileId) -> bool {
     m.stored.contains(&id)
@@ -216,81 +215,71 @@ fn note_here(m: &Model, id: FileId) -> bool {
             .is_some_and(|r| r.kind == FileKind::Note)
 }
 
-/// Note twins whose two documents are both here. The text merge and the `merged` mark are
-/// one decision, made once: a merge the view decided and nobody has written yet is
-/// written now, in one commit with the loser's state applied to its keeper. Text only
-/// ever follows a written mark, so every device ends with the same result in any order:
-/// a rename of either twin before the mark ends the clash, and then nothing was merged;
-/// a rename after it does not bring the loser back, since a written mark stands whatever
-/// the names become. A mark written earlier, here or elsewhere, carries the edits that
-/// reached the loser since into its keeper. So does a mark that a concurrent delete of the
-/// loser then overwrote (the `state` register keeps one of the two): the keeper holds the
-/// loser's text from before, and the edits made to it before the delete (deletes among
-/// them) follow it once, when this device sees the mark give way. The loser's file record
-/// goes to the keeper when the keeper has none (the file is at the keeper's path
-/// already), with the loser's base, since that is what the file holds. Returns the losers
-/// whose marks it wrote.
-async fn twin_merges(
-    cx: &Arc<VaultInner>,
-    m: &mut Model,
-    repairs: &[Repair],
-) -> Result<BTreeSet<FileId>> {
-    let mut written = BTreeSet::new();
+/// What [`twin_merges`] did.
+#[derive(Default)]
+struct Merged {
+    /// The losers whose marks it wrote.
+    written: BTreeSet<FileId>,
+    /// Whether it applied text to a keeper that is trashed or deleted in the view.
+    revive: bool,
+}
+
+/// Note twins whose two documents are both here. The text merge and the mark are one
+/// decision, made once: a merge the view decided and nobody has written yet is written
+/// now, in one commit with the loser's state applied to its keeper. Text only ever
+/// follows a written mark, so every device ends with the same result in any order: a
+/// rename of either twin before the mark ends the clash, and then nothing was merged; a
+/// rename after it does not bring the loser back, since a written mark stands whatever the
+/// names and states become. Then every member of a group the written marks make (those
+/// just written included) has its document applied to that group's keeper: the edits
+/// that reached it since, deletes among them, follow it every time (the note's "Twin
+/// groups", rule 4).
+async fn twin_merges(cx: &Arc<VaultInner>, m: &mut Model, repairs: &[Repair]) -> Result<Merged> {
+    let mut out = Merged::default();
     // A vault that cannot write the mark merges nothing: the loser keeps its own text,
     // and reads and edits of it go to its own document meanwhile (`resolve_for_doc`).
     if cx.check_writable(m).is_ok() {
         for repair in repairs {
-            let Repair::NoteMerge { loser, keeper } = repair else {
+            let Repair::NoteMerge { loser, keeper, .. } = repair else {
                 continue;
             };
-            if merge_twin(m, *loser, *keeper, true).await? {
-                written.insert(*loser);
+            if merge_twin(m, *loser, *keeper, Some(repair))
+                .await?
+                .is_some()
+            {
+                out.written.insert(*loser);
             }
         }
     }
-    let marked: BTreeMap<FileId, FileId> = m
-        .vault
-        .snapshot
-        .files
-        .iter()
-        .filter_map(|(id, r)| match r.state {
-            FileState::Merged(into) => Some((*id, into)),
-            _ => None,
-        })
-        .collect();
-    for (loser, into) in &marked {
-        merge_twin(m, *loser, *into, false).await?;
-    }
-    // Marks a delete overwrote since the last pass; one whose documents are not both here
-    // yet waits for them.
-    let mut waiting = BTreeMap::new();
-    for (loser, into) in core::mem::take(&mut m.track.merged) {
-        let gone = m
-            .vault
-            .snapshot
-            .files
-            .get(&loser)
-            .is_some_and(|r| matches!(r.state, FileState::Trashed(_) | FileState::Deleted(_)));
-        if gone && !merge_twin(m, loser, into, false).await? {
-            waiting.insert(loser, into);
+    let written = view::groups(&m.vault.snapshot);
+    m.vault.view.written_into.clone_from(&written);
+    for (member, keeper) in &written {
+        if merge_twin(m, *member, *keeper, None).await? == Some(true) {
+            let gone =
+                m.vault.snapshot.files.get(keeper).is_some_and(|r| {
+                    matches!(r.state, FileState::Trashed(_) | FileState::Deleted(_))
+                });
+            out.revive |= gone && !m.vault.view.files.contains_key(keeper);
         }
     }
-    waiting.extend(marked);
-    m.track.merged = waiting;
-    Ok(written)
+    Ok(out)
 }
 
-/// Applies a loser's state to the end of the written keeper chain from `into`; with
-/// `mark`, writes the loser's `merged` mark (into `into`) in the same commit. Returns
-/// whether it did: both documents must be here and readable.
-async fn merge_twin(m: &mut Model, loser: FileId, into: FileId, mark: bool) -> Result<bool> {
-    let keeper = written_keeper(m, into);
+/// Applies a member's state to its keeper; with `mark` (the view's `NoteMerge`), writes
+/// the loser's mark in the same commit. Returns `None` when it did nothing (both
+/// documents must be here and readable), else whether the keeper's document changed.
+async fn merge_twin(
+    m: &mut Model,
+    loser: FileId,
+    keeper: FileId,
+    mark: Option<&Repair>,
+) -> Result<Option<bool>> {
     if keeper == loser || !note_here(m, loser) || !note_here(m, keeper) {
-        return Ok(false);
+        return Ok(None);
     }
     let (Some(keeper_sv), Some(_)) = (sv_or_warn(m, keeper).await, sv_or_warn(m, loser).await)
     else {
-        return Ok(false);
+        return Ok(None);
     };
     // Always the diff: a delete adds nothing to the state vector, so the loser's deletes
     // (of its own text, or of the genesis text both twins share) are carried even when
@@ -301,34 +290,40 @@ async fn merge_twin(m: &mut Model, loser: FileId, into: FileId, mark: bool) -> R
         .doc
         .transact()
         .encode_diff_v1(&keeper_sv);
-    let mut rows: Vec<Row> = m
-        .apply_note_update(keeper, &diff, Source::Repair)
-        .await?
-        .map(Row::Commit)
-        .into_iter()
-        .collect();
-    if mark {
-        let repair = Repair::NoteMerge {
-            loser,
-            keeper: into,
-        };
+    let text = m.apply_note_update(keeper, &diff, Source::Repair).await?;
+    let changed = text.is_some();
+    let mut rows: Vec<Row> = text.map(Row::Commit).into_iter().collect();
+    if let Some(repair) = mark {
         rows.extend(
             m.change_vault(Source::Repair, |vd, txn| {
-                vd.repair(txn, &repair);
+                vd.repair(txn, repair);
             })
             .map(Row::Commit),
         );
     }
-    let carry = m.files.get(&loser).cloned().filter(|r| {
+    rows.extend(carry(m, loser, keeper).await?);
+    if !rows.is_empty() {
+        m.commit(rows).await?;
+    }
+    Ok(Some(changed))
+}
+
+/// The rows that give a member's disk record to its keeper, when the keeper has none here
+/// and the member's file is at the keeper's path already: the file stands for the keeper
+/// and keeps its bytes and envelope. A note's base goes with it, since that is what the
+/// file holds. Nothing otherwise.
+pub(crate) async fn carry(m: &mut Model, member: FileId, keeper: FileId) -> Result<Vec<Row>> {
+    let Some(record) = m.files.get(&member).cloned().filter(|r| {
         r.path.is_some()
             && !m.files.contains_key(&keeper)
             && r.path.as_ref() == m.vault.view.files.get(&keeper)
-    });
-    if let Some(record) = carry {
-        let base = m.note(loser).await?.base.clone();
+    }) else {
+        return Ok(Vec::new());
+    };
+    let mut rows = vec![Row::DeleteFile(member), Row::PutFile(keeper, record)];
+    if note_here(m, member) && note_here(m, keeper) {
+        let base = m.note(member).await?.base.clone();
         let tail = full_state(&m.note(keeper).await?.doc);
-        rows.push(Row::DeleteFile(loser));
-        rows.push(Row::PutFile(keeper, record));
         rows.push(Row::Rebase {
             doc: DocKey::Note(keeper),
             base,
@@ -336,10 +331,7 @@ async fn merge_twin(m: &mut Model, loser: FileId, into: FileId, mark: bool) -> R
         });
         m.hints.remove(&keeper);
     }
-    if !rows.is_empty() {
-        m.commit(rows).await?;
-    }
-    Ok(true)
+    Ok(rows)
 }
 
 /// The repair task's body: the view again, and what is still needed written in one

@@ -1,7 +1,9 @@
 # Document model: file ids, the path map, note documents and the genesis rule
 
 Row: P1-02a ([#20](https://github.com/radumarias/robsidian/issues/20)). Status: revised
-after the advisor's review ([Advisor review](#advisor-review)).
+after the advisor's review ([Advisor review](#advisor-review)), then by P1-02e
+([#195](https://github.com/radumarias/robsidian/issues/195)) for twin merges
+([Twin groups](#twin-groups), [Changes made by P1-02e](#changes-made-by-p1-02e)).
 
 This note fixes how the core holds a vault as Yjs data: the id of each file, the shared
 map from ids to paths, one Yjs document per note, how a change made to a `.md` file
@@ -35,7 +37,9 @@ and [Changes this note asks of storage.md](#changes-this-note-asks-of-storagemd)
    two entries at one path, or a folder cycle, every device computes the same fix and
    writes it back with `Map::try_update` (a **repair**). Two notes created at one path
    from the same text (the daily note case) are merged into one. Other clashes rename
-   the newer entry to `Name 1.md`.
+   the newer entry to `Name 1.md`. A merge is a mark of its own that nothing undoes, and
+   files joined by marks, directly or through another file, show as one (a **twin
+   group**).
 5. One Yjs document per note, the **note document**, with one root `Y.Text` named
    `markdown`. It holds the note's text with `\n` line breaks only. The file's BOM and
    line endings are kept per device in an **envelope**, so files the user did not edit
@@ -141,7 +145,7 @@ roots:
 ```text
 files:   Y.Map<FileId string, Y.Map>     // one entry per file ever tracked
 folders: Y.Map<FolderId string, Y.Map>   // one entry per folder ever tracked
-meta:    Y.Map { format: 1 }
+meta:    Y.Map { format: 2 }             // 1 until P1-02e: file merges in `state`
 ```
 
 A file entry. Each register's value is one `Any`, so a field and its metadata are always
@@ -152,9 +156,10 @@ written together and win or lose together:
 | `kind` | `"note"` or `"attachment"` | the creator, once | Never changes. An extension change across `.md` is a delete plus a create |
 | `name` | `[name, rev, base, by]`, or `[name, rev, base, by, rw]` | create, rename, repair | The file name with its extension, exactly as on disk |
 | `parent` | `[FolderId or "", rev, base, by]`, or with `rw` | create, move, repair | The folder the file is in; `""` is the vault root |
-| `state` | `["live"]`, `["trashed", gone]`, `["deleted", gone]`, `["merged", into]` | create, delete, restore, merge, resurrection | `gone`: for a note, the note document's state vector (`StateVector::encode_v1`, a buffer) when it was deleted; for an attachment, its hash. `into`: the `FileId` it was merged into |
+| `state` | `["live"]`, `["trashed", gone]`, `["deleted", gone]` | create, delete, restore, resurrection | `gone`: for a note, the note document's state vector (`StateVector::encode_v1`, a buffer) when it was deleted; for an attachment, its hash |
 | `genesis` | number or null | the creator, once, when the document is made | Notes: the genesis id (below 2^53, exact in a JS number). Null while the note's first text is empty, and for a note held as bytes |
 | `blob` | `[hash, size, seen]` | attachments and notes held as bytes: create, change | SHA-256 of the content, its size in bytes, and the hashes the writer had seen for this file, newest first, at most 8 |
+| `merged:<FileId>` | `[born, keeper born]` | a twin merge, once per keeper; never removed | A **mark**: this file was merged into the file the key names ([Twin groups](#twin-groups)). `born` and `keeper born` are the two entries' `rev` when the merge was decided; both were untouched then, so each is the `rev` its entry was created at, which never changes. A file merged into two keepers (on two devices) has two marks |
 
 The metadata in `name` and `parent`:
 
@@ -168,7 +173,9 @@ The metadata in `name` and `parent`:
 The `rev` of an entry is the larger of its `name` and `parent` revs; the view uses it.
 
 A folder entry has `name`, `parent` and `state` (`["live"]`, `["deleted"]`, `["merged",
-into]`), with the same meaning.
+into]`), with the same meaning. A folder's merge stays in its `state`: a folder holds no
+text, and a merge that a concurrent delete overwrites is decided again when the folder
+shows again with a live child (view step 3).
 
 Rules for writing it:
 
@@ -183,7 +190,25 @@ Rules for writing it:
    equal `Any` (arrays compare element by element; checked), so a repair seen twice adds
    nothing.
 4. Entries are never removed from the maps in v1. Tombstones keep their registers.
-5. A core that reads `meta.format` higher than it knows opens the vault read-only.
+5. A core that reads `meta.format` higher than its own `FORMAT` opens the vault
+   read-only. Format 2 (P1-02e) moved file merges out of `state` into marks; a core that
+   writes format 2 raises a format-1 document with its first vault transaction. Only
+   tests made a format-1 file `state` `["merged", into]`: twins need two devices, or one
+   vault moved from storage that keeps case to storage that ignores it (`Note.md` and
+   `note.md` created with one text), and sync is not built. Format 2 reads such an entry
+   as `["live"]` with a mark to `into` whose `born` is unknown for the loser and 0 for
+   `into`, and writes nothing for it: the two stay one group, and `into` stays its
+   keeper whichever id is smaller.
+6. A mark (`merged:<FileId>`) is written only by a twin merge, inserted only when its key
+   is absent (`try_update` would replace a different value), and never removed or
+   written again: it is not a register whose value a later write replaces. A delete, a
+   restore, a resurrection or another merge leaves it as it is. A key whose suffix is not
+   a `FileId` is not a mark; a value that does not decode is a mark whose `born` values
+   are unknown, ordered after every known one. Both `born` values are the `rev` the
+   entries were created at: every create writes `name` and `parent` at one `rev` with
+   `base` 0, every later write of either has `base` 1 or more, a merge is decided only
+   while both entries are untouched, and a repair earlier in the same fixed point makes
+   an entry touched. The core asserts this at the write in debug builds.
 
 At 10,000 notes with 30-character names, the encoded vault document is about 2.4 MB
 (update v1, measured with `yrs` 0.28.2), and renaming every note once adds about 0.1 MB.
@@ -203,16 +228,20 @@ children (E12).
 Every device computes paths from the vault document with the same steps, after every
 transaction that touches it (local or remote):
 
-1. **Merged entries.** A folder or a file with `state` `merged` stands for the entry in
-   its `into`, followed to the end. If `into` links form a loop, the member with the
-   smallest `(rev, id)` is treated as live.
+1. **Merged entries.** A folder with `state` `merged` stands for the entry in its
+   `into`, followed to the end. If `into` links form a loop, the member with the smallest
+   `(rev, id)` is treated as live. Files joined by marks form **twin groups**: every
+   member of a group stands for the group's keeper, its member with the smallest
+   `(born, id)` ([Twin groups](#twin-groups)). A file that no mark joins to another is a
+   group of one.
 2. **Cycles.** Follow each folder's `parent`, each step resolved through `into` as in
    step 1, to the root. If a chain loops, the folder in the loop with the greatest
    `(rev, FolderId)` is treated as a child of the root.
 3. **Visible folders.** A folder is visible when its state is `live`, or when any live
    file or folder is under it. A deleted folder with a new child shows again (E12).
-4. **Visible files.** A file is visible when its state is `live` and it has a visible
-   parent.
+4. **Visible files.** A file is visible when it is its group's keeper, its state is
+   `live` and it has a visible parent. A member's own `name`, `parent` and `state` are
+   kept but not read.
 5. **Clashes.** Visible siblings (same resolved parent) clash when their names are equal,
    or, on a device whose storage ignores case (`StorageCaps::case_insensitive`), when
    their `VaultPath::key()` (NFC plus case folding) is equal. Files and folders share
@@ -221,12 +250,15 @@ transaction that touches it (local or remote):
    it is eligible (next section), and otherwise renamed to the first free
    `stem N.ext` with N from 1 (`Plan 1.md`, `Projects 1`). Free means that no visible
    sibling has the same key, on every device, including those whose storage keeps case,
-   so that every device picks the same N. Losers are taken in `(rev, id)` order.
+   so that every device picks the same N. Losers are taken in `(rev, id)` order. A file
+   merge joins the two groups; the clash's keeper is the keeper of the group it makes
+   ([Twin groups](#twin-groups), "Why `born`").
 6. **Paths.** A path is the names from the root joined with `/`.
 
-Steps 1, 2 and 5 are written back as repairs: `state` for a merge, `parent` set to `""`
-for a cycle, `name` for a rename, each with `by: "repair"`, a new `rev`, and `base` set
-to the register's previous `rev`. Step 3 is not written back.
+Steps 1, 2 and 5 are written back as repairs: `state` for a folder merge, a mark for a
+file merge, `parent` set to `""` for a cycle, `name` for a rename, each register write
+with `by: "repair"`, a new `rev`, and `base` set to the register's previous `rev`. Step 3
+is not written back.
 
 How repairs are written:
 
@@ -238,11 +270,13 @@ How repairs are written:
   device that holds both note documents ([When a clash is merged](#when-a-clash-is-merged)).
   Every other repair has all its inputs in the vault document.
 - **Termination.** Each round of the fixed point merges an entry, breaks a cycle, or
-  renames clash losers. A merge lowers the number of live entries. A cycle break moves a
+  renames clash losers. A merge lowers the number of visible entries (a file merge joins
+  two groups, and the loser's group no longer shows). A cycle break moves a
   folder to the root, where it cannot be in a cycle, and changes no live count. A rename
   lowers the number of clashing entries and makes no new clash, because its name is free
   by key among the visible siblings. The triple (live entries, folders in cycles,
-  clashing entries) falls in lexicographic order, so the rounds stop. Devices with the
+  clashing entries) falls in lexicographic order, with live entries counted as visible
+  ones, so the rounds stop. Devices with the
   same state reach the same fixed point, and `try_update` turns their equal writes into
   nothing, so once updates stop flowing no device writes again. A repair made from a
   partial state may be replaced by a later one; it is still a register write, and the
@@ -261,8 +295,8 @@ instead: that would be a different repair from the one other devices make (E5).
 | Clash between | Merged when | What the merge does |
 |---|---|---|
 | Two folders | always | The loser gets `state ["merged", keeper]`. Its children are not rewritten: the view resolves them through `into`, so a concurrent move of one of them is not undone |
-| Two notes | both have the same non-null `genesis`, and both `name` and `parent` registers of both have `base` 0 (neither was ever renamed or moved, so both were created at this path) | A device holding both note documents, and able to write, applies the loser's state to the keeper's document (`encode_diff_v1` of the loser against the keeper's state vector) and writes `state ["merged", keeper]` on the loser, in one commit, as soon as both documents are here (not with the repairs, after their jitter). Applying it twice changes nothing, so any number of devices may do it. Text only ever follows a written mark: a rename of either twin before the mark ends the clash and nothing is merged; a rename after it does not bring the loser back |
-| Two attachments | same `hash`, and all four registers have `base` 0 | The loser gets `state ["merged", keeper]` |
+| Two notes | both have the same non-null `genesis`, and both `name` and `parent` registers of both have `base` 0 (neither was ever renamed or moved, so both were created at this path) | A device holding both note documents, and able to write, applies the loser's state to the keeper's document (`encode_diff_v1` of the loser against the keeper's state vector) and writes the mark `merged:<keeper>` on the loser, in one commit, as soon as both documents are here (not with the repairs, after their jitter). Applying it twice changes nothing, so any number of devices may do it. Text only ever follows a written mark: a rename of either twin before the mark ends the clash and nothing is merged; nothing after it brings the loser back, neither a rename nor a write to its `state` |
+| Two attachments | same `hash`, and all four registers have `base` 0 | The loser gets the mark `merged:<keeper>` |
 | Anything else | never | The loser is renamed `stem N.ext` |
 
 The `base` 0 condition keeps two different notes made from one template, renamed into
@@ -271,13 +305,117 @@ merging their histories is ordinary concurrent editing of one document: nothing 
 doubled. Edits that reach the loser's document after the merge (a device that had not
 seen it yet) are applied to the keeper too, by any device that holds both documents: the
 loser's diff against the keeper's state vector is applied every time, since a delete adds
-nothing to a state vector and is carried only that way (an empty diff is no commit).
-When a delete of the loser, concurrent with the merge, overwrites the mark (the `state`
-register keeps one value), the keeper still holds the loser's text from before; a device
-that saw the mark carries the loser's edits once more when the mark gives way. A loser
-waiting for the keeper's document keeps standing for it on disk: when the keeper is
-renamed, the loser's file moves to the keeper's new path. Known limits 8 and 9 are the
-merges this cannot keep single.
+nothing to a state vector and is carried only that way (an empty diff is no commit). A
+loser waiting for the keeper's document keeps standing for it on disk: when the keeper is
+renamed, the loser's file moves to the keeper's new path. [Twin groups](#twin-groups)
+says what a merge joins, which entry keeps the path, and what concurrent writes do.
+
+### Twin groups
+
+A merge is decided from what one device knows, and its text cannot be taken back: once
+the loser's items are in the keeper's document, the two must show as one note for ever,
+or the loser's text shows twice. P1-02c's random runs found two ways this broke while a
+merge was a value of the loser's `state` register (Known limits 8 and 9 before P1-02e):
+
+- **Twins decided apart** (seed runs 11677 and 16775 from 10,000). Notes are created at
+  one path on A, B and C. B, knowing B's and C's, merges C's into B's and renames B's; A,
+  knowing A's and C's, merges C's into A's. Each device chose the keeper among the twins
+  it knew. C's `state` kept one of the two marks, and C's text was in A's note at the old
+  path and in B's note at the new one. No rule that picks one keeper can avoid this: a
+  device cannot know that no other twin exists, and a merge cannot wait for one.
+- **A mark overwritten** (seed runs 10651 and 11384). B merges A's twin into its own note
+  while A, which has not seen the merge, trashes its note and restores it, or deletes it
+  and an edit past the delete brings it back. The `state` register keeps one value, so
+  `live` could win over `merged`: A's note was visible again, its text in B's note too,
+  and a rename of either kept them apart.
+
+The rules:
+
+1. **A merge is a mark of its own.** The loser gets the key `merged:<keeper id>` with
+   the value `[born, keeper born]`. Only a twin merge writes a mark, nothing removes one,
+   and no write to `state` touches it. A file merged into two keepers on two devices
+   keeps both marks: the keys differ, so Yjs keeps both writes.
+2. **A twin group** is a set of files joined by marks, in either direction, directly or
+   through other files. A file that no mark joins to another is a group of one. A mark
+   whose other entry has not arrived joins nothing yet: the file carrying it stays
+   visible, the entry it names is not here, and nothing shows twice.
+3. **Its keeper** is the member with the smallest `(born, id)`, ids compared as their
+   canonical strings, as in the view's order. A member's `born` is read from the marks
+   that join it: a mark gives the `born` of both its ends (should two disagree, the
+   smallest counts). Every other member stands for the keeper: it has no path, its id
+   resolves to the keeper (`FileIdReplaced`), and its sessions move to the keeper (E41
+   c). The group's path and state are the keeper's.
+4. **Text.** Every member's document is applied to the keeper's (`encode_diff_v1`
+   against the keeper's state vector) by any device holding both, after every
+   vault-document change, as a twin merge's loser is now. For text the group is the one
+   the written marks make, and the keeper is that group's; a merge the view decided and
+   nobody has written moves no text. When the text applied to a trashed or deleted
+   keeper is past its `gone`, the same step computes the view again, so the keeper comes
+   back at once and not with the next change.
+5. **Files.** On a device where the keeper has no file, a member's file stands for it:
+   it moves to the keeper's path, and once the member's text is in the keeper its disk
+   record (with its envelope, and for a note its base) becomes the keeper's. The file
+   keeps its bytes and line endings, and Obsidian sees a rename, not a delete and a
+   create (E5a on B).
+
+Written groups only grow: marks are never removed. The view's groups also hold the merges
+it decided and nobody has written, and such a merge dissolves when a twin is renamed
+before its mark is written; so a group in the view can shrink, but only by merges that
+moved no text.
+
+**Why nothing is doubled.** Every character is an item of the document it was typed in.
+It is copied only from a member of a written group to that group's keeper, always as the
+same item, which Yjs keeps once, so every document that holds it is in the written group
+of the document it was typed in. Written groups only grow, so a document stays in that
+group for ever, and a group shows as one note. Once the devices have exchanged their
+updates and written the merges they decided, every item shows at most once. Twins share
+their genesis, so a group's documents are concurrent edits of one document, as two
+twins' are (E5).
+
+**Why `born`.** `born` never changes, so a rename of a member never moves the group to
+another keeper. A clash merges only untouched twins, whose `rev` is the `rev` they were
+created at, so the clash order `(rev, id)` and the group order `(born, id)` agree: every
+mark points from a later member to an earlier one, the keeper of a clash is the keeper of
+the group its merge makes, and the group's keeper never carries a mark to another member
+(a member some device merged away never shows again). When a group gains a member that
+comes first, that member becomes the keeper, and the old keeper's document, which holds
+the others', is applied to it. The `born` values come from the marks, so the entries need no new
+field; the marks that join a member all give it the same `born`, since each was written
+while the member was untouched.
+
+What concurrent writes do to a group, on a device that had not seen the merge:
+
+| Write | Result |
+|---|---|
+| A member is renamed or moved | Dropped: the group has its keeper's path, as a loser's rename always was. This includes a twin that was the keeper on its own device and is not the group's keeper: in E5a, B's rename is dropped when A's twin comes first (or A's note moves to B's new name when B's twin comes first). Known limit 10 |
+| A member is trashed, deleted or restored, or an edit past its delete would bring it back | Nothing changes: a member's `state` is not read, and no resurrection is written for it. Its edits are applied to the keeper (E5b) |
+| A member is edited | The edit is applied to the keeper |
+| A link in a member is rewritten by a rename (P1-08a) | The rewrite reaches the keeper with the member's other items, and its `rw` range counts for the keeper too: the keeper's edits past `gone` leave out the `rw` ranges of every member of its group, so the rewrite does not bring a trashed group back (E7a) |
+| The keeper is trashed or deleted | The group is in the trash or deleted, unless a member brings edits past the keeper's `gone` with it: they make the keeper come back (an edit wins over a delete), in the step that applies them |
+
+So in a group of twins decided apart, a delete made before the devices met stands when it
+was made on the twin that comes first and no other member holds an item past its `gone`,
+so it deletes nothing anyone else typed; made on any other twin it is always dropped
+(Known limit 11). Either way no text is doubled.
+
+`restore` of a member acts on its keeper: the keeper comes back if it is trashed or
+deleted, and otherwise the call answers `NotFound`. Every other call that takes a
+`FileId` already resolves a member to its keeper. A trash view lists keepers only.
+
+Considered and not used: a register only a merge writes, apart from `state`, which the
+issue proposed for the overwritten mark; it keeps one keeper per loser, so it fixes the
+overwrite but not twins decided apart. Waiting until every twin is known: no device can
+know that. Taking a merge back: the loser's items cannot be withdrawn from the keeper's
+document. Giving the group the `name` and `parent` registers with the greatest `rev`
+among its members, so that a member's rename is kept: the keeper of a clash would then
+not always be the keeper of the group it makes, and "untouched" would become a property
+of the group; the dropped rename is Known limit 10 instead. Copying a member's delete
+onto the keeper: it would fight the resurrection of a keeper whose members hold edits
+past it, and a user's later restore of the keeper would be trashed again for ever. A
+`born` field on every entry: the marks carry it, so no entry needs a migration. A
+`resurrected` warning when a member is trashed or deleted and its keeper is live: the
+member's own `state` is never written again, so the warning would come back at every
+open.
 
 ### Operations
 
@@ -288,7 +426,7 @@ merges this cannot keep single.
 | Rename or move a folder (`rename_folder`) | The folder's `name` and/or `parent`, with `rw`. Entries under it are not touched |
 | Delete a file | `state ["trashed", gone]` or `["deleted", gone]` |
 | Delete a folder (`delete_folder`) | The folder's `state ["deleted"]`, and every visible entry under it, as for a single delete |
-| Restore from trash | `state ["live"]`; clash rules apply at the old path |
+| Restore from trash | `state ["live"]`; clash rules apply at the old path. A twin group's member is not restored on its own: the call restores its keeper |
 | Change an attachment | `blob [hash, size, seen]` |
 
 The API refuses a create, a rename or a restore onto a visible sibling's name, on every
@@ -840,13 +978,15 @@ text, which is one case of R2.
    local alias from each old id to the new one.
 2. **At any later time, when two files created at one path are merged** (the view's merge
    rule): the same daily note created offline on two devices (E5), or the same
-   attachment added on two. The loser's id may already be uploaded. Its tombstone
-   (`state ["merged", into]`) is the synced alias, so every device resolves it.
+   attachment added on two. The loser's id may already be uploaded. Its mark
+   (`merged:<keeper>`) is the synced alias: every device resolves it to its group's
+   keeper. When a group gains a member that comes first, the old keeper's id is replaced
+   by that member's too (E5a).
 
 Never otherwise. Each replacement sends `FileIdReplaced { old, new }` and a `Reset` to
 sessions of the old id. Every API call that takes a `FileId` resolves it first through the
-local aliases, then through `into` links, and fails with `NotFound` only when neither
-finds a live or trashed entry (E17).
+local aliases to its entry, then through that entry's twin group to the keeper, and fails
+with `NotFound` only when neither finds a live or trashed entry (E17).
 
 ## Deletion and tombstones
 
@@ -857,8 +997,9 @@ finds a live or trashed entry (E17).
 | Delete outside the app | Written as `trashed`, so other devices keep a copy | E15 |
 | Rename and delete at once | The delete wins: `state` is not touched by a rename. The trashed entry keeps the new name, which a restore uses | E6 |
 | Edit and delete at once | The edit wins. A device whose note document has items past `gone` (some client at a higher clock in its state vector than in `gone`) writes `state ["live"]` with a `Warning` (`resurrected`). Any device may do it; the value is the same | E7 |
-| A rename's link rewrite and a delete at once | The delete stands. Items listed in an `rw` range for this note (`[client, from, to]`) are not counted as past `gone` | E7a |
+| A rename's link rewrite and a delete at once | The delete stands. Items listed in an `rw` range for this note (`[client, from, to]`) are not counted as past `gone`; for a twin group's keeper, neither are those listed for any member of its group, since a rewrite in a member reaches the keeper with the same item ids | E7a |
 | Other automatic edits and a delete at once | L3 fixes, the application of a twin merge and a join's edit do bring the note back: the last two carry user text, and L3 fixes are rare | |
+| A twin merged while it is deleted, trashed or restored, or edited past its delete | The merge stands: the mark is not in `state`, and a member's `state` is not read. Its edits go to the keeper; a delete of the keeper itself stands unless they are past it ([Twin groups](#twin-groups)) | E5b |
 | An edit that only deletes text, at the same time as the delete | Deleting text adds no item and does not move the state vector (checked), so the note stays deleted | |
 | Attachment changed and deleted at once | The change wins: a `hash` different from `gone` brings it back | |
 | A device receives a delete while its file has an outside change not yet merged | It merges the change first. That change is past `gone`, so the note comes back | |
@@ -879,7 +1020,11 @@ In v1 tombstones are never removed from the vault document, and a device keeps t
 document of a trashed note so that it can be restored. A device may drop the document of
 a permanently deleted note; if the note comes back, it downloads the document again, so
 P4-02 keeps the history of tombstoned notes. Tombstones are purged only when P4-02 can
-tell that every device has seen the delete; until then they and their documents grow.
+tell that every device has seen the delete; until then they and their documents grow. A
+twin group's member is not a tombstone while its keeper is live, whatever its own
+`state`: its document is kept until it has been applied to the keeper on every device.
+An entry that carries a mark, or that a mark names, is never purged: in E5a, purging
+`f:c` would split `{f:a, f:b, f:c}` into two visible notes that share text.
 
 ## Attachments
 
@@ -1113,7 +1258,8 @@ as `f:db` with `rev` 6. Both have `genesis g(T)` and `base` 0 in both registers.
 After: the two clash. Same non-null genesis and all bases 0: merged. Keeper `f:da` (`rev`
 4 is smaller than 6). A device holding both documents applies `f:db`'s state to `f:da`'s
 document: the text is `"# 2026-12-02\n\n## Log\n- call Ana\n\n## Tasks\n- [ ] buy
-milk\n"` (checked; applying it twice gives the same). `f:db state ["merged", f:da]`. B
+milk\n"` (checked; applying it twice gives the same). `f:db` gets the mark
+`merged:f:da [6, 4]`, in the same commit; `f:db`'s `state` stays `["live"]`. B
 sends `FileIdReplaced {old f:db, new f:da}`, and B's editor on `f:db` gets `Reset` with
 the keeper's lineage. One file on each device. Without the shared genesis the merged text
 would hold `T` twice.
@@ -1122,6 +1268,39 @@ While B has A's vault update but not yet `f:da`'s document, the view gives the p
 `f:db`'s document, and the merge carries them over when `f:da`'s document arrives. A, in
 the same position, does not write `f:db`'s file. Neither renames anything to
 `2026-12-02 1.md` while it waits.
+
+**E5a. Three twins decided apart.** [P1-02e]
+Before: no `a.md` anywhere. Devices A, B and C each create `a.md` from `#\n` while
+offline: `f:a`, `f:b` and `f:c`, each with `rev` 1, `base` 0 and `genesis g("#\n")`; as
+strings, `f:a` < `f:b` < `f:c`.
+Operations: C sends B its state, then types `J1t` in `f:c`. B sees `f:b` and `f:c` clash:
+keeper `f:b`. B applies `f:c`'s state to `f:b` and writes `merged:f:b [1, 1]` on `f:c`,
+then renames `f:b` to `c.md` (`name ["c.md", 2, 1, user]`). A and C exchange: A sees `f:a`
+and `f:c` clash, keeper `f:a`; A applies `f:c`'s state, `J1t` with it, to `f:a` and
+writes `merged:f:a [1, 1]` on `f:c`.
+After all exchange: `f:c` holds both marks. The group is `{f:a, f:b, f:c}`, keeper `f:a`
+(`(1, f:a)` comes first). The note is `a.md` on every device: `f:b`'s rename is dropped.
+`f:b`'s document, with B's edits and `f:c`'s items, is applied to `f:a`'s; `J1t` is one
+item in all three documents, so `f:a` holds it once. B sends `FileIdReplaced {old f:b,
+new f:a}` and `EntryRenamed` for `f:a` from `c.md` to `a.md`, and B's file `c.md`, where
+`f:a` has no file of its own, moves to `a.md` with its disk record (its envelope, a BOM or
+CRLF line endings, is kept). Had `f:b` come first, the
+note would be `c.md` on every device, and A would see its note renamed. Before P1-02e,
+`f:c`'s `state` kept one mark, and `J1t` was in `a.md` and in `c.md`
+(`three_twins_decided_apart_double` doubled it in 1 of its 8 seeds).
+
+**E5b. A merge and a restore at once.** [P1-02e]
+Before: A creates `b.md` from `#\n` (`f:x`, `rev` 1) and types `Q1s`; B creates `b.md`
+from `#\n` (`f:y`, `rev` 1); `f:y` < `f:x`.
+Operations: A sends B its state. B merges: keeper `f:y`; B applies `f:x`'s state to `f:y`,
+writes `merged:f:y [1, 1]` on `f:x`, and renames `f:y` to `c.md`. A, which has not seen the
+merge, trashes `f:x` (`state ["trashed", ...]`) and restores it (`state ["live"]`).
+After the exchange: `f:x`'s `state` is `["live"]` and its mark stands, so `f:x` is a
+member of `{f:x, f:y}`, keeper `f:y`: one note, `c.md`, with `Q1s` once. Before P1-02e,
+A's `["live"]` could win over B's `["merged", f:y]` in the one `state` register, and `b.md`
+and `c.md` both held `Q1s` (`twin_mark_overwritten_by_a_restore_doubles` doubled it in 3
+of its 8 seeds). The same holds when A deletes `f:x` and an edit made elsewhere is past
+its delete: no resurrection is written for a member, and the edit goes to `f:y`.
 
 **E6. Rename and delete at once.** [P1-02b]
 Before: `f:x {name ["Old.md", 2, 0, user], state ["live"]}`, text `Draft\n`.
@@ -1231,9 +1410,9 @@ device would trash the vault.
 **E17. An old id after a merge.** [P1-02b; the alias half: P1-02d]
 Before: after E5, on B, the editor still holds `f:db`.
 Operation: `read_text(f:db)`.
-After: `f:db` is `state ["merged", f:da]`, so the call reads `f:da` and returns the
-merged text. On a device that attached in bulk, the local alias table answers the same
-way for its old ids.
+After: `f:db` has the mark `merged:f:da`, so the call reads `f:da`, its group's keeper,
+and returns the merged text. On a device that attached in bulk, the local alias table
+answers the same way for its old ids.
 
 ### Outside changes
 
@@ -1491,7 +1670,7 @@ needless copy.
 **E35. The same attachment added on two devices.** [P1-02d]
 Before: no `img.png`.
 Operations: A and B each add `img.png` with the same bytes (`hash h1`, all bases 0).
-After: they clash, same hash, all bases 0: merged, `f:b state ["merged", f:a]`. With
+After: they clash, same hash, all bases 0: merged, the mark `merged:f:a` on `f:b`. With
 different bytes, B's would become `img 1.png` (or A's, by `(rev, id)`).
 
 ### Links
@@ -1574,18 +1753,25 @@ change reached T1 from the core with the `CORE` origin. Undo deletes `x`. Both t
 7. After a merge by hunks that leaves in-app edits pending, a second outside change that
    arrives before the core's own write, and whose merge conflicts, becomes a conflict
    copy rather than a scratch merge. So do `write_file`'s bytes in that window.
-8. Twins are merged into the keeper among the twins a device knows. Three or more notes
-   created at one path on devices that do not all know each other can be merged into two
-   different keepers, one mark per device; when one of the keepers is renamed before
-   they meet, the loser's text is in both. A keeper chosen without knowing every twin
-   cannot be made consistent; avoiding it needs a merge that waits for the others, or a
-   way to take a merge back.
-9. A twin's `merged` mark is a value of its `state` register. A restore, or a delete and
-   then an edit past it, made concurrently on a device that had not seen the mark, can
-   win over it: the loser is visible again while its text is in the keeper too, and a
-   rename keeps the two apart. Keeping the mark needs it apart from `state` (a register
-   only a merge writes, which the view reads first): a change to the vault document's
-   shape.
+
+Known limits 8 (three or more twins decided apart) and 9 (a `merged` mark overwritten by
+a concurrent restore) were fixed by P1-02e ([Twin groups](#twin-groups)); the numbers are
+not reused.
+
+10. A rename or move of a twin made on a device that had not seen the merge, when the
+    twin is not its group's keeper, is dropped: the group has its keeper's name (E5a).
+11. A delete of a twin made before twins decided apart met is dropped when that twin is
+    not its group's keeper, and the note comes back although no edit competed with the
+    delete: the group errs toward keeping. Made on the keeper, it stands only when no
+    other member holds an item past its `gone`.
+12. Before the mark that joins two twins arrives (E5a), a device can show them as two
+    notes. A rename of a link target there rewrites the same genesis link in both
+    documents: the same items are deleted, and two different items are inserted. Once
+    the group forms, the link reads both new names run together (`[[yy]]`). P1-08c
+    decides whether L3 mends it.
+13. On a device where a twin group's keeper is trashed and has no file, a member's file
+    stands for nothing: it is removed, not moved into `.trash/`, as before P1-02e. Its
+    text is in the keeper's document, and a restore writes the keeper's file from it.
 
 ## Changes this note asks of core-api.md
 
@@ -1638,10 +1824,12 @@ change reached T1 from the core with the `CORE` origin. Undo deletes `x`. Both t
 | P1-04a | Link resolution through the view, case-insensitive as in Obsidian; unresolved links reported, including links left by L4 and by three-way renames |
 | P1-05a | Apply core updates with the `CORE` symbol origin, never `null`; leave CodeMirror's `history()` out; handle `Reset` by lineage; keep the `Y.Text` free of `\r` |
 | P1-08a | L1 to L4: segment-only rewrites replaced whole, `rw` ranges in the register, trashed and deleted notes skipped, the journal with the produced path, the L3 trigger on a changed path, each note's rewrite committed with its progress mark. Built: L1, L2, L4, `rw`, E7a, one commit for the rename and its rewrites; the journal and L3 (E37, E38) are left to P1-08c |
-| P1-02d | The join as a function and its application with progress marks, local aliases, attachment conflict copies and merges (E17's alias half, E27 to E35) |
+| P1-08c | The journal and L3 (E37, E38). L3 also covers two cases of twin groups (E5a, after P1-02e): a renamed entry that became a member of a group whose keeper is another entry, whose rename is dropped, so that its own spans take the keeper's segment, as after a repair (Known limit 10); and a link rewritten in two twins before the mark that joins them arrived, which reads both new names run together once the group forms (Known limit 12) |
+| P1-02d | The join as a function and its application with progress marks, local aliases, attachment conflict copies and merges (E17's alias half, E27 to E35). E35's merge is a mark. A local alias resolves first to its entry, then through that entry's twin group. An attachment twin whose bytes a device changed after the merge, before it saw the merge, is hidden with its member; P1-02d decides whether that device writes its bytes as a conflict copy, as in E34 |
+| P1-02f | Twin groups are part of the view. Written groups only grow, but the view's groups also hold merges decided and not written, which dissolve when a twin is renamed before its mark: an incremental view handles both, a mark that names an entry not arrived yet (it joins nothing until the entry comes), and a keeper switch, which gives a whole group a new path and id at once. It leaves members out of the trashed notes it looks at, and counts every member's `rw` ranges for the keeper |
 | P1-02c | Random edits, renames, moves, folder operations, deletes, outside changes, imports and (once P1-02d is merged) joins across several replicas, checking I1 to I7. Outside changes are events of one device; a folder-sync tool between devices is not modelled, since E26a (d) is a known limit. Each random insert carries a unique marker token, and I2 is checked as "every marker appears at most once" |
-| P4-02 | Ids, names, genesis ids, client ids and state vectors stay inside the AEAD envelope; the creator uploads its state as it is and joiners never upload a provisional vault document; every attached device holds every live note's document; a fetch of one note's pending updates with a bounded wait (step 4); tombstoned notes' histories kept until purged; compaction merges updates and never restarts a history; a way to know that every device has seen an update (tombstone purge, journal expiry); blob addresses that do not reveal a plain content hash |
-| P4-12 | E6a and E26a with sync; joins under dropped and repeated messages |
+| P4-02 | Ids, names, genesis ids, client ids and state vectors stay inside the AEAD envelope; the creator uploads its state as it is and joiners never upload a provisional vault document; every attached device holds the document of every live note and of every member of a twin group whose keeper is live, whatever the member's own state; a fetch of one note's pending updates with a bounded wait (step 4); tombstoned notes' histories kept until purged, a member's history only once it has been applied everywhere, and an entry that carries a mark or that a mark names never purged; compaction merges updates and never restarts a history; a way to know that every device has seen an update (tombstone purge, journal expiry); blob addresses that do not reveal a plain content hash; a twin merge's mark and the keeper's update made with it are one commit, the outbox uploads a commit's vault update no later than its note updates, and the inbox applies vault updates before note updates. A device that gets the note update first shows the copied text in two notes until the mark arrives: that is transient, and P4-12 does not count it as a failure. A delayed mark strands nothing |
+| P4-12 | E6a and E26a with sync; joins under dropped and repeated messages. A twin merge's copied text shown in two notes while its mark is on its way (P4-02's row) is transient, not a failure |
 | S-01 | A person a note is shared with learns its genesis id, and with it can confirm a guess of the note's first text, even if that text was later deleted. The sharing spec decides whether a shared note starts a new history from its current text |
 
 ## Crate versions
@@ -1717,6 +1905,26 @@ found these. The sections above are updated.
 | 8 | A new file's write began its row before it met an untracked file at its path | The path is looked at first | Recovery merged that file into the note and lost its text |
 | 9 | Recovery of a `Rename` whose file changed outside left the record at the old path | The file found only at the new path is the note's, recorded there with its old stat | The scan imported it as a second note |
 
+Row 2's "a mark a delete overwrote carries once more" is replaced by P1-02e: no mark is
+overwritten any more.
+
+## Changes made by P1-02e
+
+P1-02e ([#195](https://github.com/radumarias/robsidian/issues/195)) fixed Known limits 8
+and 9, which P1-02c's random runs had found, with the design in
+[Twin groups](#twin-groups). The sections above are updated, and the two limits are gone.
+
+| # | Was | Now | Why |
+|---|---|---|---|
+| 1 | A file merge was `state ["merged", into]`, one value of the `state` register | A mark, `merged:<keeper> [born, keeper born]`, a key of its own that is never removed; a file's `state` is `live`, `trashed` or `deleted`; `meta.format` 2 | A restore, or a delete and an edit past it, could win over the mark (E5b) |
+| 2 | A merged file stood for the entry in its `into`, followed to the end, with a loop rule | It stands for its twin group's keeper, the member with the smallest `(born, id)`; text goes from every member to the keeper of its written group | A twin merged into two keepers on two devices was in both (E5a) |
+| 3 | A mark a delete overwrote carried the loser's edits once more | Every member's edits are carried every time; no mark is overwritten | Row 2 of P1-02c's table is no longer needed |
+| 4 | `restore` of a merged loser wrote `live` | It restores the group's keeper | A member must not leave its group |
+| 5 | An edit past a merged loser's delete wrote `live` on it | No resurrection is written for a member; its edits go to the keeper, which comes back when they are past its own delete, in the same step | As 4 |
+| 6 | A trashed note's edits past `gone` left out the `rw` ranges listed for that note | For a group's keeper, those listed for every member too | A rewrite in a member reaches the keeper with the same item ids (E7a) |
+| 7 | A loser's disk record went to the keeper only when the file was at the keeper's path already | A member's file moves to the keeper's path when the keeper has no file here, and its record follows | A rename of the twin left the file elsewhere; it was removed and the keeper's written anew, losing its envelope (E5a on B) |
+| 8 | `meta.format` 1 | 2; a format-1 file `state ["merged", into]` reads as `live` with a mark that keeps `into` the keeper | Marks are a new shape of the document |
+
 ## Advisor review
 
 The advisor reviewed the first version of this note. Each point, and what was done.
@@ -1746,3 +1954,40 @@ The advisor reviewed the first version of this note. Each point, and what was do
 
 Nothing was rejected. Open question 13 of the first version (P1-02a's dependency on P0-07)
 is removed from the note; the owner handles it.
+
+## Advisor review (P1-02e)
+
+The advisor reviewed the twin-groups design before the code. Its verdict: the design
+converges, no ordering doubles text or loses it for good, and two devices with the same
+vault document cannot pick different groups or keepers. Each point, and what was done.
+
+| # | Point | What was done |
+|---|---|---|
+| 1 | Groups and keepers are deterministic | Kept |
+| 2 | `born` equals the creation `rev`; write the invariant down and assert it | Rule 6 states it; `VaultDoc::repair` asserts it in debug builds |
+| 3 | Text never leaves a group | Kept |
+| 4 | Write a mark only when its key is absent | Rule 6; `VaultDoc::repair` inserts when absent |
+| 5 | A keeper's edits past `gone` must leave out every member's `rw` ranges | The deletion table, the concurrent-writes table, `compute_view`, and a test |
+| 6 | A member's edits must bring a trashed keeper back in the same step | Rule 4; the after-change step computes the view again, and a test on a device at rest |
+| 7 | The view's groups can shrink | The paragraph after rule 5, and P1-02f's row |
+| 8 | Hold and keep every member's document; never purge an entry in a mark | P4-02's row and [Deletion and tombstones](#deletion-and-tombstones) |
+| 9 | State the upload order simply; the transient double is not a failure | P4-02's and P4-12's rows |
+| 10 | A mark can arrive before its keeper's entry | Rule 2, and a unit test |
+| 11 | A local alias resolves to its entry, then through the group | P1-02d's row and [When a `FileId` is replaced](#when-a-fileid-is-replaced) |
+| 12 | A link rewritten in two twins before their mark reads `[[yy]]` | Known limit 12 and P1-08c's row |
+| 13 | Change the plan rows that gain work | `docs/plan/tasks-v1.md`: P1-08c (which now needs P1-02e), P1-02f, P1-02d, P4-02 |
+| 14 | E5a on B must carry `c.md` to `a.md` with its record and envelope | Rule 5, E5a, and a test with CRLF line endings |
+| 19 | A property test of the view; random runs with a third device around a merge; unit tests for 5, 6, 10 and 14 | Done |
+| Q1 | An uneven delete | Accepted: Known limit 11, in the advisor's words; copying the delete onto the keeper is under "Considered and not used", and so is a `resurrected` warning for a member |
+| Q2 | A dropped rename | Accepted: Known limit 10; the group taking the newest `name` is under "Considered and not used" |
+| Q3 | `born` in the marks | Kept |
+| Q4 | Format 2 | Kept, with the format-1 entry read as a mark (rule 5); `open` compares with `FORMAT` |
+
+The advisor's second review, of the diff, found nothing that blocks, and two minor points:
+
+| # | Point | What was done |
+|---|---|---|
+| S1 | A format-1 merge read with both `born` values unknown made the smaller id the keeper, not `into` | The keeper's `born` reads as 0 (`Mark::LEGACY`), so `into` stays the keeper (rule 5), with a unit test for both id orders |
+| S2 | A trashed keeper with no file here: the member's file is removed, not moved into `.trash/` | Known limit 13; no code change |
+
+Nothing was rejected.
