@@ -19,6 +19,17 @@ pub(super) const KIND_DIR: i64 = 2;
 /// `fs_entry.kind` of a staging row: chunks of an uncommitted writer. Never listed.
 pub(super) const KIND_STAGING: i64 = 3;
 
+/// The page size of a new database (P1-15c). A note of a few KB is one `fs_chunk` row kept
+/// in its table page; larger pages pack those rows with less slack per page. Set once,
+/// before the first table: a database keeps the size it was made with.
+pub(super) const PAGE_SIZE: u32 = 16 * 1024;
+
+/// SQLite's page cache on the browser connection, in KiB (P1-15c). `sqlite-wasm-rs` builds
+/// SQLite with a default of 16 MB; the cache fills once and then holds that much Wasm
+/// memory for as long as the vault is open.
+#[cfg(target_family = "wasm")]
+pub(super) const BROWSER_CACHE_KIB: u32 = 4 * 1024;
+
 /// Where the database lives. Sets the flags and the journal mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Flavour {
@@ -354,7 +365,9 @@ pub(super) fn init(
     let fresh = version == 0;
     if fresh {
         // Before the first table.
-        conn.execute_batch("PRAGMA page_size = 4096; PRAGMA auto_vacuum = INCREMENTAL;")?;
+        conn.execute_batch(&format!(
+            "PRAGMA page_size = {PAGE_SIZE}; PRAGMA auto_vacuum = INCREMENTAL;"
+        ))?;
     }
     let journal = match flavour {
         #[cfg(not(target_family = "wasm"))]
@@ -376,9 +389,13 @@ pub(super) fn init(
     // Nothing else can open the file anyway: the pool's access handles are exclusive, and
     // the vault's Web Lock keeps other tabs out. Natively the reader connection needs the
     // lock released (WAL), so this is the browser's only.
+    //
+    // The page cache is capped at `BROWSER_CACHE_KIB` (P1-15c, docs/design/storage.md).
     #[cfg(target_family = "wasm")]
     if flavour == Flavour::Browser {
-        conn.execute_batch("PRAGMA locking_mode = EXCLUSIVE;")?;
+        conn.execute_batch(&format!(
+            "PRAGMA locking_mode = EXCLUSIVE; PRAGMA cache_size = -{BROWSER_CACHE_KIB};"
+        ))?;
     }
     let vault_id = if fresh {
         let vault_id = want.unwrap_or_else(|| VaultId::generate(env));
@@ -404,6 +421,14 @@ pub(super) fn init(
     Ok(Opened { conn, vault_id })
 }
 
+/// The `fs_` schema of a new database.
+///
+/// `fs_chunk` is a rowid table with a unique index on `(entry, seq)` (P1-15c): its rows are
+/// kept in the table's pages up to almost a page, where a `WITHOUT ROWID` table keeps at
+/// most about a quarter of a page in the B-tree and sends the rest of a note to an
+/// overflow page of its own. A database made before P1-15c keeps its `WITHOUT ROWID` table
+/// and its 4 KB pages: every statement here reads and writes both layouts alike, so it is
+/// not migrated (owner decision O6 of the Phase 1 gate, docs/plan/gate-p1.md).
 fn create_schema(conn: &Connection, env: &dyn Env, vault_id: VaultId) -> Result<(), StorageError> {
     let tx = conn.unchecked_transaction()?;
     tx.execute_batch(
@@ -423,8 +448,8 @@ fn create_schema(conn: &Connection, env: &dyn Env, vault_id: VaultId) -> Result<
            entry  INTEGER NOT NULL REFERENCES fs_entry(id) ON DELETE CASCADE,
            seq    INTEGER NOT NULL,
            data   BLOB NOT NULL,
-           PRIMARY KEY (entry, seq)
-         ) WITHOUT ROWID;
+           UNIQUE (entry, seq)
+         );
          CREATE TABLE fs_meta (key TEXT PRIMARY KEY, value) WITHOUT ROWID;",
     )?;
     tx.execute(

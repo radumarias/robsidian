@@ -16,8 +16,10 @@ use crate::storage::{
     is_within,
 };
 
-/// A writer moves its chunks into the database in transactions of about this size.
-const FLUSH_BYTES: usize = 16 * CHUNK_BYTES;
+/// A writer moves its chunks into the database in transactions of about this size: 2 MB,
+/// which with the piece being written bounds what a writer holds (P1-15c, storage.md's
+/// attachment memory budget).
+const FLUSH_BYTES: usize = 8 * CHUNK_BYTES;
 
 /// A [`Storage`] on a file table in SQLite: the browser backend, and natively a backend
 /// on an in-memory or file database for tests.

@@ -13,7 +13,8 @@
 // 4. In the last tab: memory (page JS heap, Wasm memory), the file tree with every folder
 //    expanded (render and scroll), opening a note, typing in the 20 KB note (keystroke to the
 //    next frame and to `data-doc-sync=synced`), the quick switcher, search, the backlinks and
-//    outline panels, and a rename of `Hub.md` with link rewriting.
+//    outline panels, a rename of `Hub.md` with link rewriting, and an export of the vault as a
+//    zip (click to download, P1-15c).
 // 5. The size of the Wasm module in dist/.
 //
 // Usage: pnpm --filter web build && node e2e/perf-5000.mjs   (or `pnpm --filter web perf`)
@@ -61,6 +62,7 @@ const LIMITS = {
   wasmMemoryMb: 512,
   pageHeapMb: 256,
   wasmBytesMb: 16,
+  exportMs: 300_000,
 };
 
 const stats = (xs) => {
@@ -261,7 +263,7 @@ const results = { notes: notes.length, opens: [] };
 const problems = [];
 const profile = process.env.PERF_PROFILE ?? mkdtempSync(join(tmpdir(), "robsidian-perf-"));
 const seeded = join(profile, "robsidian-perf-seeded");
-const ctx = await chromium.launchPersistentContext(profile, { viewport: { width: 1400, height: 900 }, colorScheme: "light" });
+const ctx = await chromium.launchPersistentContext(profile, { viewport: { width: 1400, height: 900 }, colorScheme: "light", acceptDownloads: true });
 try {
   await ctx.addInitScript(instrument);
   const watch = (page) => {
@@ -542,6 +544,30 @@ try {
   // Back, so that a kept profile (PERF_PROFILE) can be measured again.
   await core(page, { type: "rename", id: hubId, to: "Hub.md", options: { updateLinks: true } });
 
+  // ---- Export as zip (storage.md: 30 MB/s, worker to zip) ----
+  // The toolbar's export: list, read every file in 2 MB ranges, deflate the notes, build the
+  // zip. Timed from the click to the download, and divided into the vault's file bytes.
+  const listed = await core(page, { type: "listFiles", dir: null, recursive: true });
+  const vaultFiles = listed.entries.filter((e) => e.kind === "file");
+  const vaultBytes = vaultFiles.reduce((n, e) => n + e.size, 0);
+  const download = page.waitForEvent("download", { timeout: LIMITS.exportMs });
+  const e0 = Date.now();
+  await page.getByRole("button", { name: "Export vault as zip" }).click();
+  const zip = await download;
+  const exportMs = Date.now() - e0;
+  const zipPath = join(profile, "perf-export.zip");
+  await zip.saveAs(zipPath);
+  const zipBytes = statSync(zipPath).size;
+  rmSync(zipPath, { force: true });
+  results.export = {
+    files: vaultFiles.length,
+    vaultMb: +(vaultBytes / 1e6).toFixed(1),
+    zipMb: +(zipBytes / 1e6).toFixed(1),
+    ms: exportMs,
+    mbPerS: +(vaultBytes / 1e6 / (exportMs / 1e3)).toFixed(1),
+  };
+  console.log(`perf: export as zip ${JSON.stringify(results.export)}`);
+
   // ---- The Wasm module ----
   const assets = join(here, "../dist/assets");
   const wasm = readdirSync(assets).find((f) => f.endsWith(".wasm"));
@@ -578,6 +604,7 @@ const checks = [
   ["Wasm memory", results.memory.wasmMemoryMb ?? 0, LIMITS.wasmMemoryMb],
   ["page JS heap", results.memory.pageHeapMb ?? 0, LIMITS.pageHeapMb],
   ["the Wasm module", results.wasm?.rawMb ?? 0, LIMITS.wasmBytesMb],
+  ["an export as zip", results.export.ms, LIMITS.exportMs],
 ];
 const failed = checks.filter(([, got, limit]) => !(got <= limit));
 for (const [what, got, limit] of failed) console.error(`perf: REGRESSION: ${what} ${got} > ${limit}`);

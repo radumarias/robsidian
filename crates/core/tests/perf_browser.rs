@@ -3,8 +3,9 @@
 //! OPFS (docs/design/performance.md). `wasm-bindgen-test` in a dedicated worker, as the core
 //! runs on the web.
 //!
-//! The numbers are reported, not asserted, except for clear regressions (several times the
-//! budget): a container's timings are noisy. Run with
+//! Timings are reported, not asserted, except for clear regressions (several times the
+//! budget): a container's timings are noisy. The database size and the attachment memory do
+//! not depend on the machine, so their budgets are asserted (P1-15c). Run with
 //! `scripts/test-wasm-browser.sh --release --test perf_browser -- --nocapture`.
 //!
 //! Heap numbers come from a counting wrapper around the global allocator: what the Rust
@@ -22,7 +23,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use common::{env, performance_now};
 use robsidian_core::api::{FileId, VaultId, VaultPath};
 use robsidian_core::index::synthetic::synthetic_vault;
-use robsidian_core::storage::{BatchOp, SqliteVault, Storage, WriteCondition};
+use robsidian_core::storage::{BatchOp, EntryKind, SqliteVault, Storage, WriteCondition};
 use robsidian_core::{Vault, VaultConfig};
 use wasm_bindgen_test::{console_log, wasm_bindgen_test, wasm_bindgen_test_configure};
 use yrs::updates::decoder::Decode;
@@ -105,6 +106,14 @@ fn spread(mut xs: Vec<f64>) -> (f64, f64, f64) {
 fn path(s: &str) -> VaultPath {
     VaultPath::new(s).unwrap()
 }
+
+/// The range of one read of an export (`RANGE_BYTES` in `apps/web/src/export/zip.ts`).
+const RANGE: u64 = 2 << 20;
+
+/// storage.md's budgets: the database against its files, and the Wasm heap above a warm page
+/// cache while an attachment streams.
+const SIZE_RATIO: f64 = 1.3;
+const STREAM_BYTES: usize = 4 << 20;
 
 /// About 20 KB of the vault's own note text.
 fn note_20k() -> String {
@@ -252,9 +261,50 @@ async fn storage_and_document_budgets_on_opfs() {
         .unwrap();
     let rename_ms = performance_now() - start;
 
-    // An attachment of 32 MB streamed in and read back in 4 MB ranges: the heap above idle.
+    // Export as the web app does it (`apps/web/src/export`): list the vault, then read every
+    // file in ranges of `RANGE` bytes. The worker's half of "export throughput"; the zip is
+    // the page's and `apps/web/e2e/perf-5000.mjs` measures the whole.
+    let start = performance_now();
+    let entries = files.list(None, true).await.unwrap();
+    let mut exported: u64 = 0;
+    for entry in &entries {
+        if entry.stat.kind != EntryKind::File {
+            continue;
+        }
+        let mut offset = 0;
+        loop {
+            let got = files.read_range(&entry.path, offset, RANGE).await.unwrap();
+            let n = u64::try_from(got.len()).unwrap();
+            offset += n;
+            exported += n;
+            if n < RANGE {
+                break;
+            }
+        }
+    }
+    let export_ms = performance_now() - start;
+
+    // An attachment of 32 MB streamed in and read back in `RANGE` ranges: the heap above a
+    // warm page cache (storage.md's budget). A first attachment of the same size, written,
+    // read and removed, fills SQLite's page cache, which then holds its size whatever
+    // streams through it.
     let size: u64 = 32 << 20;
     let chunk = vec![7u8; 1 << 20];
+    let warm = path("warm.bin");
+    let mut writer = files
+        .create_writer(&warm, WriteCondition::CreateNew, None)
+        .await
+        .unwrap();
+    for _ in 0..(size >> 20) {
+        writer.write(&chunk).await.unwrap();
+    }
+    writer.commit().await.unwrap();
+    let mut offset = 0;
+    while offset < size {
+        let got = files.read_range(&warm, offset, RANGE).await.unwrap();
+        offset += u64::try_from(got.len()).unwrap();
+    }
+    files.remove_file(&warm).await.unwrap();
     let big = path("big.bin");
     let base = idle();
     let start = performance_now();
@@ -268,13 +318,11 @@ async fn storage_and_document_budgets_on_opfs() {
     writer.commit().await.unwrap();
     let write_attachment_ms = performance_now() - start;
     let write_peak = peak_above(base);
-    // Still held after the commit: SQLite's page cache, filled by the new pages.
-    let write_kept = HELD.load(Ordering::Relaxed).saturating_sub(base);
     let base = idle();
     let start = performance_now();
     let mut offset = 0;
     while offset < size {
-        let got = files.read_range(&big, offset, 4 << 20).await.unwrap();
+        let got = files.read_range(&big, offset, RANGE).await.unwrap();
         offset += u64::try_from(got.len()).unwrap();
     }
     let read_attachment_ms = performance_now() - start;
@@ -336,9 +384,10 @@ async fn storage_and_document_budgets_on_opfs() {
     let (doc_p50, doc_p95, _) = spread(doc_opens);
     let (key_p50, key_p95, key_max) = spread(keys);
     #[allow(clippy::cast_precision_loss, reason = "ratios for a report")]
-    let (ratio, ratio_with_state) = (
+    let (ratio, ratio_with_state, export_mb_s) = (
         db_bytes as f64 / file_bytes as f64,
         db_with_state as f64 / file_bytes as f64,
+        exported as f64 / 1e6 / (export_ms / 1e3),
     );
     console_log!(
         "perf (browser, OPFS): first open of the stores {first_open:.0} ms; reopen p50 \
@@ -346,13 +395,19 @@ async fn storage_and_document_budgets_on_opfs() {
          {list_p50:.1} ms p95 {list_p95:.1} ms; read of a {} KB note p50 {read_p50:.2} ms \
          p95 {read_p95:.2} ms; durable write of it p50 {write_p50:.2} ms p95 {write_p95:.2} \
          ms; import of 1,000 notes {import_ms:.0} ms; rename of a folder of 1,000 notes \
-         {rename_ms:.1} ms; a 32 MB attachment written in {write_attachment_ms:.0} ms \
-         (heap peak +{:.1} MB, +{:.1} MB still held after) and read in 4 MB ranges in {read_attachment_ms:.0} ms (heap \
-         peak +{:.1} MB); database {:.1} MB for {:.1} MB of files ({ratio:.2}x), {:.1} MB \
-         ({ratio_with_state:.2}x) once the vault stored every note's document",
+         {rename_ms:.1} ms; export read of {} files ({:.1} MB) in 2 MB ranges in \
+         {export_ms:.0} ms ({export_mb_s:.0} MB/s); above a warm page cache, a 32 MB \
+         attachment written in {write_attachment_ms:.0} ms (heap peak +{:.2} MB) and read in \
+         2 MB ranges in {read_attachment_ms:.0} ms (heap peak +{:.2} MB); database \
+         {:.1} MB for {:.1} MB of files ({ratio:.3}x), {:.1} MB ({ratio_with_state:.2}x) once \
+         the vault stored every note's document",
         long.len() / 1024,
+        entries
+            .iter()
+            .filter(|e| e.stat.kind == EntryKind::File)
+            .count(),
+        mb(usize::try_from(exported).unwrap()),
         mb(write_peak),
-        mb(write_kept),
         mb(read_peak),
         mb(usize::try_from(db_bytes).unwrap()),
         mb(file_bytes),
@@ -372,14 +427,17 @@ async fn storage_and_document_budgets_on_opfs() {
         assert!(read_p95 < 20.0, "a read took {read_p95} ms");
         assert!(write_p95 < 100.0, "a write took {write_p95} ms");
         assert!(rename_ms < 100.0, "a folder rename took {rename_ms} ms");
-        // Both miss the 4 MB budget today (performance.md): 21.5 MB for the write, 16.5 MB of
-        // it SQLite's page cache filling, and 4.7 MB for the read.
-        assert!(
-            write_peak < 64 << 20 && read_peak < 16 << 20,
-            "streaming held too much"
-        );
-        assert!(ratio < 2.0, "the database is {ratio} times the files");
     }
+    // storage.md's budgets, asserted in every build: neither depends on the machine's speed.
+    assert!(
+        write_peak <= STREAM_BYTES && read_peak <= STREAM_BYTES,
+        "streaming an attachment held {write_peak} bytes writing and {read_peak} reading, \
+         above a warm page cache"
+    );
+    assert!(
+        ratio <= SIZE_RATIO,
+        "the database is {ratio} times the files"
+    );
 }
 
 /// `create_note` in a vault that already holds 5,000 notes, as the app's `createNote`

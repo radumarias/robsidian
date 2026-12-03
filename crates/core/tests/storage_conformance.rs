@@ -1,5 +1,6 @@
 //! The storage conformance suite, natively: `MemoryStorage` in three flavours and
-//! `SqliteStorage` on an in-memory and on a file database. Plus the seeded differential
+//! `SqliteStorage` on an in-memory and on a file database, the file also in the layout
+//! vaults had before P1-15c. Plus the seeded differential
 //! test of each backend against `MemoryStorage` with its flags.
 //!
 //! The browser run of the same suite is `tests/storage_browser.rs`.
@@ -113,6 +114,11 @@ storage_conformance!(memory_like_linux, async {
 });
 storage_conformance!(sqlite_memory, async { SqliteMemoryFixture::new(env()) });
 storage_conformance!(sqlite_file, SqliteFileFixture::new(env()));
+// A vault made before P1-15c keeps its layout (4 KB pages, `fs_chunk` without rowid).
+storage_conformance!(
+    sqlite_file_before_p1_15c,
+    SqliteFileFixture::with_layout_before_p1_15c(env())
+);
 
 /// Seeds per backend natively; the browser runs fewer.
 const SEEDS: u64 = 500;
@@ -137,6 +143,18 @@ fn differential_sqlite_memory() {
 #[test]
 fn differential_memory_like_macos() {
     run_differential(|| MemoryFixture::new(env(), macos()));
+}
+
+#[test]
+fn differential_sqlite_file_before_p1_15c() {
+    for seed in 0..20 {
+        let fixture = block_on(SqliteFileFixture::with_layout_before_p1_15c(env()));
+        let result = block_on(differential(&fixture, env(), seed, STEPS));
+        block_on(fixture.cleanup());
+        if let Err(why) = result {
+            panic!("{why}");
+        }
+    }
 }
 
 #[test]
