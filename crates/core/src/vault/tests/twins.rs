@@ -1,6 +1,6 @@
 //! Twin groups (P1-02e, the note's "Twin groups"): the advisor's points 5, 6 and 14, a
 //! member's restore and delete, the format, and random runs of three devices around a
-//! merge.
+//! merge. P1-02r: a suspended member's bytes are kept as a copy.
 
 use super::*;
 use crate::api::{DeleteMode, ErrorKind, FileId};
@@ -210,6 +210,132 @@ fn a_keepers_delete_stands_and_a_members_restore_brings_it_back() {
     exchange(&a, &b);
     assert_converged(&a, &b);
     assert_eq!(a.view().get(&k).map(String::as_str), Some("t.md"));
+}
+
+/// `#` and `é` in Latin-1: bytes that are not UTF-8.
+const LATIN: &[u8] = b"#\xe9\n";
+
+/// The copy of a suspended member beside the keeper `t.md`.
+const COPY: &str = "t (conflict 2026-12-02).md";
+
+/// P1-02r, once Known limit 27: C's twin `member` is renamed to `u.md` and its file
+/// becomes bytes that are not UTF-8 (a suspended record), while C also holds the keeper
+/// with its own file at `t.md`. When A's mark reaches C, `member` leaves C's view and its
+/// text is in the keeper, but those bytes are in no document. They become a copy beside the keeper, a
+/// note held as bytes, with one `conflictCopy` warning; before P1-02r C removed the file.
+#[test]
+fn a_suspended_members_bytes_are_kept_when_its_keeper_has_a_file_here() {
+    let env = super::join::env_at(0x02F1);
+    let a = Device::new(&env, Backend::Memory);
+    let b = Device::new(&env, Backend::Memory);
+    let c = Device::new(&env, Backend::Memory);
+    for d in [&a, &b, &c] {
+        d.run(d.vault.attach_as_creator()).unwrap();
+    }
+    // A's twin comes first: it is the keeper. B carries it to C without the mark.
+    let keeper = a.create("t.md", "#\n");
+    a.settle();
+    send(&a, &b, false);
+    c.create("y.md", "y\n");
+    let member = c.create("t.md", "#\n");
+    c.settle();
+    // A merges C's untouched twin into its own and writes the mark.
+    send(&c, &a, false);
+    assert!(a.snapshot().0.files[&member].marks.contains_key(&keeper));
+    // C, which has not seen the merge, renames its twin and changes it outside the app.
+    c.run(
+        c.vault
+            .rename(member, Device::path("u.md"), RenameOptions::default()),
+    )
+    .unwrap();
+    c.settle();
+    c.write_outside("u.md", LATIN);
+    c.run(c.vault.check_path(Device::path("u.md"))).unwrap();
+    c.settle();
+    assert!(c.run(async { c.vault.inner().model.lock().await.files[&member].suspended }));
+    // C gets the keeper from B, without the mark, and writes its file.
+    send(&b, &c, false);
+    c.settle();
+    assert_eq!(c.disk_id("t.md"), Some(keeper));
+    assert_eq!(c.disk_id("u.md"), Some(member));
+    // The mark arrives: `member` is a member of `keeper`'s group.
+    let ec = c.events(|c| {
+        send(&a, c, false);
+        c.settle();
+    });
+    assert_eq!(c.snapshot().1.resolve(member), keeper);
+    assert_eq!(c.bytes("u.md"), None);
+    assert_eq!(c.bytes(COPY).as_deref(), Some(LATIN));
+    assert_eq!(c.file("t.md").as_deref(), Some("#\n"));
+    assert_eq!(
+        super::join::warnings(&ec, crate::api::ErrorCode::ConflictCopy),
+        1,
+        "{ec:?}"
+    );
+    let copy = c.id(COPY);
+    let rec = c.snapshot().0.files[&copy].clone();
+    assert_eq!(rec.genesis, None);
+    assert_eq!(
+        rec.blob.map(|b| b.hash),
+        Some(crate::model::Hash::of(LATIN))
+    );
+    // A note held as bytes now, not a suspended note: its record says so.
+    let record = c.run(async { c.vault.inner().model.lock().await.files[&copy].clone() });
+    assert!(!record.suspended && record.envelope.is_none());
+    for _ in 0..2 {
+        for (p, q) in [(&a, &b), (&b, &c), (&a, &c)] {
+            exchange(p, q);
+        }
+    }
+    assert_converged(&a, &b);
+    assert_converged(&a, &c);
+    for d in [&a, &b, &c] {
+        let view = d.view();
+        assert_eq!(view.get(&keeper).map(String::as_str), Some("t.md"));
+        assert_eq!(view.get(&copy).map(String::as_str), Some(COPY));
+        assert_eq!(view.len(), 3, "{view:?}");
+    }
+    assert_eq!(c.bytes(COPY).as_deref(), Some(LATIN));
+}
+
+/// P1-02r with Known limit 13: the keeper is trashed on A before B sees the merge, so it
+/// has no file on B and B's member cannot stand for it. B's member file is not UTF-8: it
+/// becomes a copy beside the keeper, not removed.
+#[test]
+fn a_suspended_members_bytes_are_kept_when_its_keeper_is_trashed() {
+    let (a, b, k, l) = merged_on_a(0x02F2);
+    a.run(a.vault.delete(k, DeleteMode::Trash)).unwrap();
+    a.settle();
+    b.write_outside("t.md", LATIN);
+    b.run(b.vault.check_path(Device::path("t.md"))).unwrap();
+    b.settle();
+    assert!(b.run(async { b.vault.inner().model.lock().await.files[&l].suspended }));
+    let eb = b.events(|b| {
+        send(&a, b, false);
+        b.settle();
+    });
+    assert_eq!(b.snapshot().1.resolve(l), k);
+    assert_eq!(b.bytes("t.md"), None);
+    let copies: Vec<String> = b
+        .view()
+        .into_values()
+        .filter(|p| p.starts_with("t (conflict "))
+        .collect();
+    assert_eq!(copies.len(), 1, "{:?}", b.view());
+    assert_eq!(b.bytes(&copies[0]).as_deref(), Some(LATIN));
+    assert_eq!(
+        super::join::warnings(&eb, crate::api::ErrorCode::ConflictCopy),
+        1,
+        "{eb:?}"
+    );
+    for _ in 0..2 {
+        exchange(&a, &b);
+    }
+    assert_converged(&a, &b);
+    assert!(matches!(
+        a.snapshot().0.files[&k].state(),
+        FileState::Trashed(_)
+    ));
 }
 
 /// A vault this core writes is format 4 (P1-02s: a note's first path under `first`).

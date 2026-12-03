@@ -325,6 +325,11 @@ async fn leave(cx: &Arc<VaultInner>, m: &mut Model, id: FileId) -> Result<bool> 
             m.commit(rows).await?;
             return Ok(false);
         }
+        // A suspended member's bytes are in no document: its text is in the keeper, but
+        // not those bytes. They become a copy beside the keeper, as E22a's (P1-02r).
+        if let Some(kept) = keep_suspended(cx, m, id, keeper).await? {
+            return Ok(kept);
+        }
         return remove(cx, m, id).await.map(|()| false);
     }
     // Brought back by the view, or live, but not visible: its folder has not arrived.
@@ -364,7 +369,7 @@ async fn leave(cx: &Arc<VaultInner>, m: &mut Model, id: FileId) -> Result<bool> 
             if let Some(kept) = keep_lost(cx, m, id, id).await? {
                 return Ok(kept);
             }
-            if let Some(kept) = keep_suspended(cx, m, id).await? {
+            if let Some(kept) = keep_suspended(cx, m, id, id).await? {
                 return Ok(kept);
             }
             remove(cx, m, id).await?;
@@ -426,12 +431,18 @@ async fn give_back(m: &mut Model, id: FileId) -> Result<bool> {
 
 /// A note whose file is not UTF-8 any more has a suspended record: those bytes are in no
 /// document, and a delete for good made on another device named only the note's text. So
-/// they are not removed: they become a copy held as bytes next to the entry, as E34's
-/// bytes do, and stay where they are when the copy cannot be written now (E22a).
-/// `Some(again)` when the file was kept, `None` when it may go. A delete made on this
-/// device removes the file itself ([`remove_suspended`]), and comes here only when that
-/// removal did not happen.
-async fn keep_suspended(cx: &Arc<VaultInner>, m: &mut Model, id: FileId) -> Result<Option<bool>> {
+/// they are not removed: they become a copy held as bytes next to the entry `beside`
+/// (`id` itself, or its group's keeper), as E34's bytes do, and stay where they are when
+/// the copy cannot be written now (E22a). A twin member's text is in its keeper, but
+/// those bytes are not, so its file is kept the same way (P1-02r). `Some(again)` when the
+/// file was kept, `None` when it may go. A delete made on this device removes the file
+/// itself ([`remove_suspended`]), and comes here only when that removal did not happen.
+async fn keep_suspended(
+    cx: &Arc<VaultInner>,
+    m: &mut Model,
+    id: FileId,
+    beside: FileId,
+) -> Result<Option<bool>> {
     if !m
         .files
         .get(&id)
@@ -439,7 +450,7 @@ async fn keep_suspended(cx: &Arc<VaultInner>, m: &mut Model, id: FileId) -> Resu
     {
         return Ok(None);
     }
-    if cx.check_writable(m).is_ok() && super::attachments::copy(m, id, id).await? {
+    if cx.check_writable(m).is_ok() && super::attachments::copy(m, id, beside).await? {
         return Ok(Some(true));
     }
     Ok(Some(false))
