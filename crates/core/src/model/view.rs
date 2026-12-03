@@ -4,8 +4,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::FolderId;
 use super::vaultdoc::{FileRec, FileState, FolderState, Mark, Parent, Reg, Repair, Snapshot};
+use super::{FolderId, Hash};
 use crate::api::{FileId, FileKind, StorageCaps, VaultPath};
 
 /// How names clash on this device's storage.
@@ -48,6 +48,10 @@ pub(crate) struct View {
     pub(crate) written_into: BTreeMap<FileId, FileId>,
     /// Each merged folder to its keeper.
     pub(crate) folder_into: BTreeMap<FolderId, FolderId>,
+    /// Trashed or deleted entries the view counts as live (resurrections), written back or
+    /// not: they keep their files even while they show nowhere (their folder has not
+    /// arrived).
+    pub(crate) revived: BTreeSet<FileId>,
 }
 
 impl View {
@@ -480,6 +484,54 @@ pub(crate) fn apply(s: &mut Snapshot, repair: &Repair) {
     }
 }
 
+/// Whether an entry held as bytes was changed by a write its delete did not see: its
+/// `blob` hash is not the hash its `gone` names (the note's Attachments, rule 6). A `gone`
+/// that is not a hash names none.
+pub(crate) fn brought_back(rec: &FileRec) -> bool {
+    let (FileState::Trashed(gone) | FileState::Deleted(gone)) = &rec.state else {
+        return false;
+    };
+    rec.blob
+        .as_ref()
+        .is_some_and(|b| Hash::from_slice(gone) != Some(b.hash))
+}
+
+/// Whether a resurrection of an entry held as bytes is final, and so written back: its
+/// change descends from the version the delete named (`gone` is in the `blob`'s `seen`),
+/// so no later write can make the hash `gone` again. Otherwise the change the delete saw
+/// may not be here yet (E34d).
+fn final_return(rec: &FileRec) -> bool {
+    let (FileState::Trashed(gone) | FileState::Deleted(gone)) = &rec.state else {
+        return false;
+    };
+    let gone = Hash::from_slice(gone);
+    rec.blob
+        .as_ref()
+        .is_some_and(|b| gone.is_some_and(|g| b.seen.contains(&g)))
+}
+
+/// The path an entry's `name` and `parent` give, through its folders whatever their
+/// state (a tombstone's path). `None` when a folder is not known yet or the chain does
+/// not end.
+pub(crate) fn path_in(s: &Snapshot, parent: Parent, name: &str) -> Option<VaultPath> {
+    let mut segments = vec![name.to_owned()];
+    let mut cur = parent;
+    for _ in 0..=s.folders.len() {
+        match cur {
+            Parent::Root => {
+                segments.reverse();
+                return VaultPath::new(segments.join("/")).ok();
+            }
+            Parent::Folder(f) => {
+                let rec = s.folders.get(&f)?;
+                segments.push(rec.name.value.clone());
+                cur = rec.parent.value;
+            }
+        }
+    }
+    None
+}
+
 fn path_of(s: &Snapshot, name: &str, up: &[FolderId]) -> Option<VaultPath> {
     let mut parts: Vec<&str> = up
         .iter()
@@ -497,17 +549,25 @@ pub(crate) fn compute(snapshot: &Snapshot, facts: &LocalFacts) -> (View, Vec<Rep
     let rev = snapshot.max_rev() + 1;
     let mut repairs = Vec::new();
     let written = groups(snapshot);
-    for id in &facts.past_gone {
+    let mut revived = BTreeSet::new();
+    for (id, rec) in &mut s.files {
         // A member's `state` is not read, so none is written for it: its edits go to its
         // keeper, whose own `gone` decides.
-        if written.contains_key(id) {
+        if written.contains_key(id)
+            || !matches!(rec.state, FileState::Trashed(_) | FileState::Deleted(_))
+        {
             continue;
         }
-        if let Some(rec) = s.files.get_mut(id)
-            && matches!(rec.state, FileState::Trashed(_) | FileState::Deleted(_))
-        {
+        // A note edited past its delete on this device, and an entry held as bytes
+        // changed by a write its delete did not see; the second is written back only
+        // once final.
+        let note = facts.past_gone.contains(id);
+        if note || brought_back(rec) {
+            if note || final_return(rec) {
+                repairs.push(Repair::Resurrect(*id));
+            }
             rec.state = FileState::Live;
-            repairs.push(Repair::Resurrect(*id));
+            revived.insert(*id);
         }
     }
     for _ in 0..256 {
@@ -542,6 +602,7 @@ pub(crate) fn compute(snapshot: &Snapshot, facts: &LocalFacts) -> (View, Vec<Rep
     }
     view.merged_into = groups(&s);
     view.written_into = written;
+    view.revived = revived;
     (view, repairs)
 }
 
@@ -757,6 +818,127 @@ mod tests {
             ]
         );
         assert_eq!(paths(&view), vec!["Draft.md", "img.png"]);
+    }
+
+    /// The note's Attachments, rule 6 (P1-02h): an entry held as bytes whose `blob` hash is
+    /// not its `gone` is live in the view, from the vault document alone. The resurrection
+    /// is written back only when `gone` is in the `blob`'s `seen` (E34a); otherwise the
+    /// view shows the entry and nothing is written (E34d). Trash and permanent deletes
+    /// alike; a member of a written group is not looked at; a note with no `blob` needs
+    /// this device's facts; a `gone` that is not a hash names none.
+    #[test]
+    fn a_byte_entry_changed_since_its_delete_comes_back() {
+        let (h0, h1) = (Hash::of(b"h0"), Hash::of(b"h1"));
+        let plot = |state: FileState, blob: Blob| {
+            let mut rec = file("plot.png", Parent::Root, 1, 0);
+            rec.state = state;
+            rec.blob = Some(blob);
+            rec
+        };
+        let changed = Blob::after(Some(&Blob::after(None, h0, 1)), h1, 2);
+        let cases = [
+            // E34a: the change descends from the version the delete named.
+            (
+                FileState::Deleted(h0.0.to_vec()),
+                changed.clone(),
+                true,
+                true,
+            ),
+            (
+                FileState::Trashed(h0.0.to_vec()),
+                changed.clone(),
+                true,
+                true,
+            ),
+            // E34d: the delete saw a change that is not here yet.
+            (
+                FileState::Deleted(h1.0.to_vec()),
+                Blob::after(None, h0, 1),
+                true,
+                false,
+            ),
+            // The delete saw the bytes the register holds: it stands.
+            (
+                FileState::Deleted(h1.0.to_vec()),
+                changed.clone(),
+                false,
+                false,
+            ),
+            (
+                FileState::Trashed(h1.0.to_vec()),
+                changed.clone(),
+                false,
+                false,
+            ),
+            // A `gone` of another length names no hash.
+            (FileState::Deleted(vec![1]), changed.clone(), true, false),
+            (FileState::Live, changed, true, false),
+        ];
+        for (state, blob, shown, written) in cases {
+            let mut s = Snapshot::default();
+            s.files.insert(fid(1), plot(state.clone(), blob));
+            let (view, repairs) = compute(&s, &facts(CaseMode::Exact));
+            let what = format!("{state:?}");
+            assert_eq!(
+                paths(&view),
+                if shown { vec!["plot.png"] } else { vec![] },
+                "{what}"
+            );
+            let back = shown && state != FileState::Live;
+            assert_eq!(view.revived.contains(&fid(1)), back, "{what}");
+            let want = if written {
+                vec![Repair::Resurrect(fid(1))]
+            } else {
+                vec![]
+            };
+            assert_eq!(repairs, want, "{what}");
+        }
+        // A member of a written group: its `state` is not read.
+        let mut s = Snapshot::default();
+        let mut keeper = file("img.png", Parent::Root, 1, 0);
+        keeper.blob = Some(Blob::after(None, h0, 1));
+        let mut member = keeper.clone();
+        member.name = Reg::user("img.png".into(), 2, 0);
+        member.parent = Reg::user(Parent::Root, 2, 0);
+        member.state = FileState::Deleted(h0.0.to_vec());
+        member.blob = Some(Blob::after(None, h1, 2));
+        s.files.insert(fid(1), keeper);
+        s.files.insert(fid(2), member);
+        mark(&mut s, fid(2), fid(1));
+        let (view, repairs) = compute(&s, &facts(CaseMode::Exact));
+        assert_eq!((paths(&view), repairs), (vec!["img.png"], vec![]));
+        assert!(view.revived.is_empty());
+        // A note's resurrection is this device's fact, never its `blob`'s.
+        let mut s = Snapshot::default();
+        let mut note = file("Draft.md", Parent::Root, 1, 0);
+        note.state = FileState::Deleted(vec![1]);
+        s.files.insert(fid(3), note);
+        let (view, repairs) = compute(&s, &facts(CaseMode::Exact));
+        assert_eq!((paths(&view), repairs), (vec![], vec![]));
+        let mut f = facts(CaseMode::Exact);
+        f.past_gone.insert(fid(3));
+        let (view, repairs) = compute(&s, &f);
+        assert_eq!(repairs, vec![Repair::Resurrect(fid(3))]);
+        assert_eq!(view.revived, BTreeSet::from([fid(3)]));
+    }
+
+    /// An entry brought back whose folder is not known yet shows nowhere, but is in
+    /// `revived`, so this device keeps its file (the advisor's B1).
+    #[test]
+    fn a_byte_entry_brought_back_in_a_folder_not_arrived() {
+        let (h0, h1) = (Hash::of(b"h0"), Hash::of(b"h1"));
+        let mut s = Snapshot::default();
+        let mut rec = file("plot.png", Parent::Folder(did(9)), 1, 0);
+        rec.state = FileState::Deleted(h0.0.to_vec());
+        rec.blob = Some(Blob::after(Some(&Blob::after(None, h0, 1)), h1, 2));
+        s.files.insert(fid(1), rec);
+        let (view, repairs) = compute(&s, &facts(CaseMode::Exact));
+        assert!(view.files.is_empty());
+        assert_eq!(view.revived, BTreeSet::from([fid(1)]));
+        assert_eq!(repairs, vec![Repair::Resurrect(fid(1))]);
+        s.folders.insert(did(9), folder("Pics", Parent::Root, 1));
+        let (view, _) = compute(&s, &facts(CaseMode::Exact));
+        assert_eq!(paths(&view), vec!["Pics", "Pics/plot.png"]);
     }
 
     fn twin(name: &str, born: u64) -> FileRec {

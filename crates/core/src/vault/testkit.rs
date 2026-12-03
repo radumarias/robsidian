@@ -43,6 +43,21 @@ pub(crate) struct Device {
     options: VaultOptions,
 }
 
+thread_local! {
+    static PROBES: core::cell::RefCell<BTreeMap<&'static str, u64>> =
+        const { core::cell::RefCell::new(BTreeMap::new()) };
+}
+
+/// Counts a rare path the random runs must reach (their statistics); tests only.
+pub(crate) fn probe(what: &'static str) {
+    PROBES.with(|p| *p.borrow_mut().entry(what).or_default() += 1);
+}
+
+/// The counts since the last call, on this thread.
+pub(crate) fn probes() -> BTreeMap<&'static str, u64> {
+    PROBES.with(|p| core::mem::take(&mut *p.borrow_mut()))
+}
+
 /// Rounds a future may take before a test calls it stuck.
 const ROUNDS: usize = 100_000;
 

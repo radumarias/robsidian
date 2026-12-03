@@ -12,7 +12,7 @@ use yrs::updates::decoder::Decode;
 use yrs::updates::encoder::Encode;
 
 use super::model::{DiskRecord, Model};
-use super::outside::{has_doc, not_editable};
+use super::outside::{Outcome, has_doc, not_editable};
 use super::persist::{Commit, DocKey, FileOp, Row, Source};
 use super::{VaultInner, after, flush};
 use crate::api::{
@@ -580,7 +580,17 @@ async fn overwrite_entry(
             return rows;
         }
         let blob = Blob::after(rec.blob.as_ref(), hash, size);
-        let commit = m.change_vault(Source::Local, |vd, txn| vd.set_blob(txn, id, &blob));
+        let commit = m.change_vault(Source::Local, |vd, txn| {
+            vd.set_blob(txn, id, &blob);
+            // An entry the view brought back and nobody wrote back yet: a change of its
+            // bytes is past its delete whatever bytes it writes (the note's Attachments,
+            // rule 6).
+            if rec.state != FileState::Live {
+                #[cfg(test)]
+                super::testkit::probe("change of a brought-back entry writes live");
+                vd.set_file_state(txn, id, &FileState::Live);
+            }
+        });
         let mut rows: Vec<Row> = commit.into_iter().map(Row::Commit).collect();
         rows.push(Row::PutFile(id, record));
         rows
@@ -762,6 +772,25 @@ async fn gone_of(m: &mut Model, id: FileId, rec: &FileRec) -> Result<Vec<u8>> {
     Err(Error::Busy)
 }
 
+/// An entry held as bytes whose file changed outside the app has the change merged before
+/// it is deleted, so that `gone` names the bytes the user has, not the ones before (else
+/// the merge after the delete would bring the entry back). Returns whether it merged one;
+/// the caller then reads the entry again.
+async fn merge_before_delete(cx: &Arc<VaultInner>, m: &mut Model, id: FileId) -> Result<bool> {
+    if has_doc(m, id) {
+        return Ok(false);
+    }
+    match super::outside::merge_file(cx, m, id, Source::Disk, false).await? {
+        Outcome::Bytes | Outcome::ConflictCopy => {
+            #[cfg(test)]
+            super::testkit::probe("outside change merged before a delete");
+            after::after_change(cx, m, Origin::Disk).await?;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
 pub(crate) async fn delete(
     cx: &Arc<VaultInner>,
     m: &mut Model,
@@ -769,7 +798,10 @@ pub(crate) async fn delete(
     mode: DeleteMode,
 ) -> Result<()> {
     cx.check_writable(m)?;
-    let (id, rec) = visible_file(m, id)?;
+    let (mut id, mut rec) = visible_file(m, id)?;
+    if merge_before_delete(cx, m, id).await? {
+        (id, rec) = visible_file(m, id)?;
+    }
     if mode == DeleteMode::Trash && m.dirty.contains(&id) {
         flush::flush_note(cx, m, id).await?;
     }
@@ -899,13 +931,28 @@ pub(crate) async fn delete_folder(
     mode: DeleteMode,
 ) -> Result<()> {
     cx.check_writable(m)?;
-    let id = m
-        .vault
+    m.vault
         .view
         .folder_at(&path)
         .ok_or_else(|| folder_not_found(&path))?;
     let prefix = format!("{}/", path.as_str());
     let under = |p: &VaultPath| p.as_str().starts_with(&prefix);
+    let bytes: Vec<FileId> = m
+        .vault
+        .view
+        .files
+        .iter()
+        .filter(|(f, p)| under(p) && !has_doc(m, **f))
+        .map(|(f, _)| *f)
+        .collect();
+    for file in bytes {
+        merge_before_delete(cx, m, file).await?;
+    }
+    let id = m
+        .vault
+        .view
+        .folder_at(&path)
+        .ok_or_else(|| folder_not_found(&path))?;
     let folders: Vec<FolderId> = m
         .vault
         .view

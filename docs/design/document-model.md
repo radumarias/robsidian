@@ -262,12 +262,16 @@ Before step 1, a trashed or deleted file that a change brought back counts as li
 `blob` hash is not the hash its `gone` names. The first is a fact of this device; the
 second is read from the vault document alone, so every device decides it the same way,
 whether or not it holds any of the bytes. A twin group's member is not looked at: its
-`state` is not read.
+`state` is not read. An entry brought back is live for the files too, even while it shows
+nowhere because its folder has not arrived: its file is kept, as for any live entry.
 
 Steps 1, 2 and 5 are written back as repairs: `state` for a folder merge, a mark for a
 file merge, `parent` set to `""` for a cycle, `name` for a rename, each register write
 with `by: "repair"`, a new `rev`, and `base` set to the register's previous `rev`. A
-resurrection is written back as `state ["live"]`. Step 3 is not written back.
+note's resurrection is written back as `state ["live"]`. So is the resurrection of an
+entry held as bytes when its `gone` is in the `blob`'s `seen`, that is when the change
+descends from the version the delete saw; otherwise the view shows the entry and nothing
+is written ([Attachments](#attachments), rule 6). Step 3 is not written back.
 
 How repairs are written:
 
@@ -1032,7 +1036,8 @@ when neither finds a live or trashed entry (E17).
 | Other automatic edits and a delete at once | L3 fixes, the application of a twin merge and a join's edit do bring the note back: the last two carry user text, and L3 fixes are rare | |
 | A twin merged while it is deleted, trashed or restored, or edited past its delete | The merge stands: the mark is not in `state`, and a member's `state` is not read. Its edits go to the keeper; a delete of the keeper itself stands unless they are past it ([Twin groups](#twin-groups)) | E5b |
 | An edit that only deletes text, at the same time as the delete | Deleting text adds no item and does not move the state vector (checked), so the note stays deleted | |
-| Attachment changed and deleted at once | The change wins. An entry held as bytes whose `blob` hash is not the hash its `gone` names is live in the view on every device, written back as `state ["live"]` with a `Warning` (`resurrected`); the device that wrote the new bytes keeps its file. Trash and permanent deletes alike ([Attachments](#attachments), rule 6) | E34a |
+| Attachment changed and deleted at once | The change wins. An entry held as bytes whose `blob` hash is not the hash its `gone` names is live in the view on every device, with a `Warning` (`resurrected`), and written back as `state ["live"]` when the change descends from the version the delete saw; the device that wrote the new bytes keeps its file. Trash and permanent deletes alike ([Attachments](#attachments), rule 6) | E34a |
+| A delete that saw a change reaches a device before that change | The device's `blob` is not the one the delete saw (it changed the bytes itself, or still has the version that change replaced), so its hash is not `gone` and the view shows the entry for now; `gone` is not in that `blob`'s `seen`, so nothing is written. When the change arrives and wins the register, its hash is `gone` and the delete stands; bytes of the device's own that lost become its copy | E34d |
 | Attachment changed on one device, and changed and then deleted on another | The delete names the other change's hash, and that change won the `blob` register: the entry stays deleted. The first change lost the register to a write that had not seen it, so its device keeps its bytes as a conflict copy, as in E34, instead of trashing or removing them ([Attachments](#attachments), rule 3) | E34b |
 | A device receives a delete while its file has an outside change not yet merged | It merges the change first. That change is past `gone`, so the note comes back; for an entry held as bytes the merge writes its `blob`, whose hash is then not `gone`, and it comes back too | E34a |
 | Restore from trash | `state ["live"]`; the file moves back; clash rules apply | |
@@ -1047,10 +1052,13 @@ device had not loaded look concurrent and bring the note back.
 
 Before removing or trashing a file because of a remote delete, a device checks that the
 file's SHA-256 still matches its disk record; a changed file is merged first, which for
-an entry held as bytes writes its `blob` and so brings it back. A file held as bytes is
-then removed or trashed only when its disk record's hash is the `blob` register's or in
-its `seen`: bytes the delete saw, or bytes a change the delete saw had replaced. Any other
-file is bytes nobody else has seen, and becomes a conflict copy (P1-02h).
+an entry held as bytes writes its `blob` (and `state ["live"]`, rule 6 of
+[Attachments](#attachments)) and so brings it back. A file held as bytes is then removed
+or trashed only when its disk record's hash is the `blob` register's or in its `seen`:
+bytes the delete's replica named, or bytes a change it named had replaced. Any other file
+is bytes no other device has seen, and becomes a conflict copy; when the copy cannot be
+written, the file stays where it is (P1-02h). A local delete of an entry held as bytes
+merges an outside change of its file first, so its `gone` names the bytes the user has.
 
 In v1 tombstones are never removed from the vault document, and a device keeps the note
 document of a trashed note so that it can be restored. A device may drop the document of
@@ -1098,15 +1106,25 @@ Every file whose extension is not `md` (compared without case) is an attachment.
 6. Changed and deleted at once, the change wins (P1-02h). A delete of an entry held as
    bytes writes as its `gone` the hash its `blob` register holds on the deleting device:
    the version that device's replica names, whether or not its bytes have arrived there.
-   An entry whose `blob` hash is not that hash was changed by a write the delete had not
-   seen. The view counts it as live on every device, and it is written back as `state
-   ["live"]` with a `resurrected` warning, like a note edited past its delete (E34a). The
-   device that wrote the new bytes keeps its file where it is. A device that removed or
-   trashed its file has none until P4-09 fetches the bytes, as for any change made
-   elsewhere. Where the change lost the `blob` register to a write the delete saw, the
-   entry stays deleted, and rule 3 keeps the losing bytes as a conflict copy on the
-   device that wrote them (E34b). So a delete removes only bytes it saw, or bytes a
-   change it saw had replaced, and no device removes bytes that exist nowhere else.
+   An entry whose `blob` hash is not that hash was changed by a write the delete's
+   replica did not hold. The view counts it as live on every device, with a `resurrected`
+   warning, like a note edited past its delete (E34a). It is written back as `state
+   ["live"]` only when `gone` is in the `blob`'s `seen`: the change descends from the
+   version the delete named, and no later write can make the hash `gone` again. Otherwise
+   the device may not hold yet the change the delete saw (E34d), and a written `live`
+   would undo a delete that saw it. The view then shows the entry with nothing written,
+   and its `state` register keeps `deleted` until the entry is changed, deleted or
+   restored: an entry the view shows is live, whatever its `state` says. A change of
+   bytes made on an
+   entry whose `state` is not `live` writes `state ["live"]` in the same transaction as
+   the `blob`, so that changing it back to the bytes the delete named cannot delete it
+   again. The device that wrote the new bytes keeps its file where it is. A device that
+   removed or trashed its file has none until P4-09 fetches the bytes, as for any change
+   made elsewhere. Where the change lost the `blob` register to a write the delete's
+   replica named, the entry stays deleted, and rule 3 keeps the losing bytes as a
+   conflict copy on the device that wrote them (E34b). So a delete removes only bytes its
+   replica named, or bytes a change it named had replaced. On a device whose bytes are
+   stale, those can be bytes its user never saw (P4-09's row).
 
 ## Links and renames (P1-08a)
 
@@ -1737,10 +1755,14 @@ on A and B.
 Operations: A saves a new version (`blob [h1, 1200, [h0]]`). B deletes `plot.png` for good
 (`state ["deleted", h0]`) and removes its file.
 After: `f:p` keeps both writes, `blob [h1, 1200, [h0]]` and `state ["deleted", h0]`. `h1`
-is not `h0`, so the view shows `plot.png` on both devices, and the repair task writes
-`state ["live"]` (any device may; the value is the same), with a `resurrected` warning on
-each. A keeps its file with `h1`. B has no file until P4-09 fetches `h1`. Before P1-02h, A
-found its disk record unchanged, confirmed the delete and removed `h1`, the only copy.
+is not `h0`, so the view shows `plot.png` on both devices, with a `resurrected` warning on
+each device whose view brings it back, and since `h0` is in the `blob`'s `seen`, the
+repair task writes `state ["live"]` (any device may; the value is the same). A device that
+gets that `live` with the change sees the entry return without a warning. A keeps its file with `h1`. B has no file until
+P4-09 fetches `h1`. Before P1-02h, A found its disk record unchanged, confirmed the delete
+and removed `h1`, the only copy. Had A saved `h0` again before the `live` write (an undo),
+its write would carry `state ["live"]` with `blob [h0, ..., [h1, h0]]`; without it the
+hash would equal `gone` again and the entry, with its only file, would go.
 The same holds when B's delete reaches A before A's change was merged (an outside change
 A had not scanned yet): A merges it before it would remove the file, which writes the
 `blob`, and the entry comes back. With a delete to the trash, B's file comes back from
@@ -1756,8 +1778,9 @@ After: if B's `blob` wins the register, its hash is `h2`, the hash `gone` names,
 entry stays deleted. A's record holds `h1`, which is neither `h2` nor in its `seen`
 (`[h0]`): A's write lost to one that had not seen it. A makes `plot (conflict
 2026-12-02).png` with `h1`, as in E34, instead of removing its file. If A's `blob` wins,
-`h1` is not `h2`, and the entry comes back as in E34a with A's bytes. Either way B's `h2`
-is gone, since B deleted it, and A's `h1` is kept.
+`h1` is not `h2`, and the entry comes back as in E34a with A's bytes; `h2` is not in its
+`seen`, so nothing is written, and `state` keeps `["deleted", h2]` while the view shows
+the entry. Either way B's `h2` is gone, since B deleted it, and A's `h1` is kept.
 
 **E34c. A twin attachment changed while its keeper is deleted.** [P1-02h]
 Before: E35's merge, written by A: `f:a` and `f:b` hold `img.png` with `h1`, and `f:b`
@@ -1771,6 +1794,24 @@ the keeper's hash nor in the keeper's `seen`, so B makes `img (conflict 2026-12-
 with `h2` (rule 3 and P1-02d's point 12), in the folder the keeper's `parent` register
 names, here the root. Before P1-02h the copy needed the keeper's path in the view, and B
 removed `h2`.
+
+**E34d. A delete reaches a device before the change it saw.** [P1-02h]
+Before: as in E34a, on A, B and C.
+Operations: A saves `h1` (`blob [h1, 1200, [h0]]`) and sends it to B only. B deletes
+`plot.png` for good (`state ["deleted", h1]`). C, which saved `h2` meanwhile (`blob [h2,
+900, [h0]]`), receives B's delete before A's `h1`.
+After, on C: `blob [h2, 900, [h0]]` and `state ["deleted", h1]`. `h2` is not `gone`, so C's
+view shows `plot.png`, with a `resurrected` warning, but `h1` is not in `seen`, so C writes
+nothing. When A's write reaches C and wins the register, the hash is `h1`, the delete
+stands, and C's `h2`, which lost the register to a write that had not seen it, becomes C's
+conflict copy (E34b). Had C written `state ["live"]`, B's delete, which saw `h1`, would be
+undone everywhere. If C's `h2` wins instead, the entry stays shown with nothing written,
+and A keeps `h1` as its copy (E34). A Yjs update carries its sender's whole delete set, so
+a device still at `h0` that gets B's delete this way loses A's `h0` item with it and has no
+`blob` at all: the delete stands, and its `h0` file, in the `seen` of the version B
+deleted, is removed. A sync that relays each transaction on its own can bring B's delete
+without that deletion; such a device shows the entry with nothing written, like C, until
+`h1` arrives.
 
 **E35. The same attachment added on two devices.** [P1-02d]
 Before: no `img.png`.
@@ -1903,6 +1944,32 @@ rule 6, and [Changes made by P1-02h](#changes-made-by-p1-02h)); the number is no
     rename. Two unrelated notes made from the same template text under different names
     then become one note: no text is lost, but a note is. A later row decides whether
     step 3 needs a rename on one side.
+18. A note whose file became bytes that are not UTF-8 has its record suspended with those
+    bytes' hash. A remote permanent delete of the note then finds the record unchanged and
+    removes the file: those bytes were never in the vault document, and are lost. Found by
+    P1-02h's review; it predates that row.
+19. Known limit 13 holds for attachments too: on a device where a twin group's keeper is
+    trashed and has no file, a member's file is removed, not moved into `.trash/`. Its
+    bytes are the keeper's or in the keeper's `seen` (other bytes become a copy), and the
+    keeper's own device keeps them in its trash. Found by P1-02h's review; it predates
+    that row.
+20. Two attachments added with the same bytes at one path are twins in the view as soon as
+    a device sees both, before the mark is written, and a member's file stands for its
+    keeper there (E5). When the keeper is trashed before the mark is written, the group
+    dissolves: the member shows again, and its file has gone to `.trash/` with the keeper
+    on that device, which has no file at the member's path until P4-09's fetch. No bytes
+    are lost: they are the trashed keeper's, in that device's trash. Found by P1-02h's
+    random runs; it predates that row.
+21. Two permanent deletes of one attachment made at once, one after a change and one
+    before it, can bring the entry back: the `state` register keeps one of them, and when
+    it keeps the one whose `gone` names the older bytes, rule 6 of
+    [Attachments](#attachments) finds the change newer. A device that applied the other
+    delete first has removed the changed bytes, which that delete named, so the entry
+    comes back without a file there until P4-09's fetch. No bytes are lost while P4-02
+    keeps a `blob` the rule shows live (its requirement row), and the device that deleted
+    them had them if P4-09 makes a stale device fetch before it deletes; but a delete made
+    after the change is undone. A fix keeps every delete's `gone`, not only the register's
+    winner, for the rule to read. Found by P1-02h's random runs.
 
 ## Changes this note asks of core-api.md
 
@@ -1958,10 +2025,10 @@ rule 6, and [Changes made by P1-02h](#changes-made-by-p1-02h)); the number is no
 | P1-08c | The journal and L3 (E37, E38). L3 also covers two cases of twin groups (E5a, after P1-02e): a renamed entry that became a member of a group whose keeper is another entry, whose rename is dropped, so that its own spans take the keeper's segment, as after a repair (Known limit 10); and a link rewritten in two twins before the mark that joins them arrived, which reads both new names run together once the group forms (Known limit 12) |
 | P1-02d | Built: the join as a function and its application in one transaction, local aliases, attachment conflict copies and merges (E17's alias half, E27 to E35), as in [Changes made by P1-02d](#changes-made-by-p1-02d). E35's merge is a mark. A local alias resolves first to its entry, then through that entry's twin group. An attachment twin whose bytes a device changed after the merge, before it saw the merge, is hidden with its member, and that device writes its bytes as a conflict copy, as in E34 |
 | P1-02f | Twin groups are part of the view. Written groups only grow, but the view's groups also hold merges decided and not written, which dissolve when a twin is renamed before its mark: an incremental view handles both, a mark that names an entry not arrived yet (it joins nothing until the entry comes), and a keeper switch, which gives a whole group a new path and id at once. It leaves members out of the trashed notes it looks at, and counts every member's `rw` ranges for the keeper |
-| P1-02c | Random edits, renames, moves, folder operations, deletes, outside changes, imports and (once P1-02d is merged) joins across several replicas, checking I1 to I7. Outside changes are events of one device; a folder-sync tool between devices is not modelled, since E26a (d) is a known limit. Each random insert carries a unique marker token, and I2 is checked as "every marker appears at most once". With P1-02h, attachments are created and changed in the app and outside it, and deleted to the trash and for good; each version's bytes are unique, and every version a device wrote is in one of that device's files at the end, unless a change that saw it replaced it (it is in a `seen`) or a delete saw it (it was a `gone`), or it was removed or overwritten outside on that device |
-| P4-02 | Ids, names, genesis ids, client ids and state vectors stay inside the AEAD envelope; the creator uploads its state as it is and joiners never upload a provisional vault document; every attached device holds the document of every live note and of every member of a twin group whose keeper is live, whatever the member's own state; a fetch of one note's pending updates with a bounded wait (step 4); tombstoned notes' histories kept until purged, a member's history only once it has been applied everywhere, and an entry that carries a mark or that a mark names never purged; compaction merges updates and never restarts a history; a way to know that every device has seen an update (tombstone purge, journal expiry); blob addresses that do not reveal a plain content hash; a twin merge's mark and the keeper's update made with it are one commit, the outbox uploads a commit's vault update no later than its note updates, and the inbox applies vault updates before note updates. A device that gets the note update first shows the copied text in two notes until the mark arrives: that is transient, and P4-12 does not count it as a failure. A delayed mark strands nothing |
+| P1-02c | Random edits, renames, moves, folder operations, deletes, outside changes, imports and (once P1-02d is merged) joins across several replicas, checking I1 to I7. Outside changes are events of one device; a folder-sync tool between devices is not modelled, since E26a (d) is a known limit. Each random insert carries a unique marker token, and I2 is checked as "every marker appears at most once". With P1-02h, attachments are created and changed in the app and outside it, twins included, and deleted to the trash and for good. Every version a device wrote is in one of that device's files at the end (its entry's, or a conflict copy's), unless the same device replaced it later, a change that saw it replaced it (its device's register of its entry, its keeper or its copy named it in the `seen` of another hash after the write), a permanent delete named it as `gone`, or a delete to the trash named it and its bytes are in that device's `.trash/` (for twins, Known limits 19 and 20). A delete counts only when the writing device saw it after the write: bytes written on an entry the device already held as deleted must stay. A write that failed but whose bytes the register names was committed, and counts. No version written once is the `blob` of two visible entries, and every conflict copy holds bytes its device wrote. A run of 10,000 must reach the resurrection, written and not, and the copies of a deleted entry and of a twin member |
+| P4-02 | An entry held as bytes whose `blob` hash is not its `gone` is live, whatever its `state` register says (P1-02h): no purge of tombstones or of blobs may take it for deleted. Ids, names, genesis ids, client ids and state vectors stay inside the AEAD envelope; the creator uploads its state as it is and joiners never upload a provisional vault document; every attached device holds the document of every live note and of every member of a twin group whose keeper is live, whatever the member's own state; a fetch of one note's pending updates with a bounded wait (step 4); tombstoned notes' histories kept until purged, a member's history only once it has been applied everywhere, and an entry that carries a mark or that a mark names never purged; compaction merges updates and never restarts a history; a way to know that every device has seen an update (tombstone purge, journal expiry); blob addresses that do not reveal a plain content hash; a twin merge's mark and the keeper's update made with it are one commit, the outbox uploads a commit's vault update no later than its note updates, and the inbox applies vault updates before note updates. A device that gets the note update first shows the copied text in two notes until the mark arrives: that is transient, and P4-12 does not count it as a failure. A delayed mark strands nothing |
 | P4-08 | A join through `attach_as_joiner` once the first download has brought the shared vault document and every note document. Open editors are held read-only while it runs: an update sent between its flush and the `Reset` is refused with `lineageChanged`. A join refused as `busy` is retried. The join's copies, from its result or `join_copies`, are shown and then acknowledged (`acknowledge_join`); until then each open sends their warning again |
-| P4-09 | A disk record for bytes fetched from another device is marked as fetched, and E34's check skips it, so that only the device that wrote bytes copies them (rule 3 of [Attachments](#attachments)). The check runs wherever a file held as bytes has a record, a trashed or deleted entry's included (P1-02h), so the mark is read in `lost` itself. An entry brought back by a change (E34a) has no file on a device that removed its own until the fetch, as after any change made elsewhere. A rule for a file that appears at an attachment's path while its entry has no record there: after E34's copy or a join's, the path is empty until the fetch, and embeds of it do not show meanwhile |
+| P4-09 | A disk record for bytes fetched from another device is marked as fetched, and E34's check skips it, so that only the device that wrote bytes copies them (rule 3 of [Attachments](#attachments)). The check runs wherever a file held as bytes has a record, a trashed or deleted entry's included (P1-02h), so the mark is read in `lost` itself. An entry brought back by a change (E34a) has no file on a device that removed its own until the fetch, as after any change made elsewhere. A device whose bytes are stale deletes the version its register names, which its user never saw (rule 6 of [Attachments](#attachments)): P4-09 decides whether such a device may delete for good or overwrite before it fetches, or must fetch first. A rule for a file that appears at an attachment's path while its entry has no record there: after E34's copy or a join's, the path is empty until the fetch, and embeds of it do not show meanwhile |
 | P4-12 | E6a and E26a with sync; joins under dropped and repeated messages. A twin merge's copied text shown in two notes while its mark is on its way (P4-02's row) is transient, not a failure |
 | S-01 | A person a note is shared with learns its genesis id, and with it can confirm a guess of the note's first text, even if that text was later deleted. The sharing spec decides whether a shared note starts a new history from its current text |
 
@@ -2115,15 +2182,20 @@ mode; both fail with the old oracle.
 
 P1-02h ([#225](https://github.com/radumarias/robsidian/issues/225)) builds "Attachment
 changed and deleted at once: the change wins", which was Known limit 15, as rule 6 of
-[Attachments](#attachments) with E34a to E34c. Proposed before the code, for the advisor's
-review; the [implementation plan](document-model-impl-plan.md#attachments-change-wins-over-delete-p1-02h)
+[Attachments](#attachments) with E34a to E34d. Proposed before the code and revised after
+the [advisor's review](#advisor-review-p1-02h); the
+[implementation plan](document-model-impl-plan.md#attachments-change-wins-over-delete-p1-02h)
 says where each point goes.
 
 | # | Was | Now | Why |
 |---|---|---|---|
-| 1 | Only a note came back from a delete, when this device found its document edited past `gone` | An entry held as bytes whose `blob` hash is not its `gone` comes back too: the view counts it as live on every device, from the vault document alone, and the repair task writes `state ["live"]` with a `resurrected` warning. A twin group's member is not looked at. Trash and permanent deletes alike | A permanent delete that raced a change removed the changed bytes on the device that wrote them, the only copy (E34a) |
+| 1 | Only a note came back from a delete, when this device found its document edited past `gone` | An entry held as bytes whose `blob` hash is not its `gone` comes back too: the view counts it as live on every device, from the vault document alone, with a `resurrected` warning, and the repair task writes `state ["live"]` when `gone` is in the `blob`'s `seen`. A twin group's member is not looked at. Trash and permanent deletes alike | A permanent delete that raced a change removed the changed bytes on the device that wrote them, the only copy (E34a). The write waits for `seen` because a delete can arrive before the change it saw (E34d) |
 | 2 | `gone` for an attachment: "its hash"; the scan's outside delete and E22 (b) by an outside change wrote the disk record's hash | Always the hash the `blob` register holds on the deleting device, as `delete` already wrote; the record's hash only for an entry with no `blob` | With rule 1 a stale record's hash in `gone` (the device had not fetched the newer bytes) would bring the entry back at once, undoing a delete the user just made; the delete is of the version the device's replica names, as a note's `gone` is its document's state vector |
-| 3 | E34's check looked at visible files, and at a twin member against a keeper that is visible | Every file held as bytes that has a record here, whatever its entry's state; a copy of a trashed or deleted entry, or beside a keeper that is, goes in the folder the entry's `parent` register names, under its `name` | A change that lost the register to a write the delete saw was trashed or removed with nobody else holding it (E34b); so were a member's changed bytes when its keeper was deleted (E34c) |
+| 3 | E34's check looked at visible files, and at a twin member against a keeper that is visible | Every file held as bytes that has a record here, whatever its entry's state; a copy of a trashed or deleted entry, or beside a keeper that is, goes in the folder the entry's `parent` register names, under its `name`. The check is made where the file would be trashed or removed, not only in an earlier pass: a file whose copy cannot be written stays | A change that lost the register to a write the delete saw was trashed or removed with nobody else holding it (E34b); so were a member's changed bytes when its keeper was deleted (E34c) |
+| 4 | Files followed the `state` register for an entry that shows nowhere | An entry the view brought back keeps its file while it shows nowhere (its folder has not arrived), as a live one does; a member keeps its file while its keeper is neither trashed nor deleted and shows nowhere | Its file was removed as for a delete, and with it the only copy of the change (the advisor's B1) |
+| 5 | A change of bytes wrote only the `blob` | On an entry whose `state` is not `live` (brought back, not written yet), it writes `state ["live"]` with the `blob` | Changing the bytes back to the version the delete named made the hash equal `gone` again, and the entry and its only file went (the advisor's B3) |
+| 6 | `delete` took `gone` from the register while the file had an outside change not merged | An entry held as bytes merges its file first, in `delete` and `delete_folder` | The merge after the delete then brought the entry back with a `resurrected` warning, as if another device had changed it |
+| 7 | A file a device took back from `.trash/` for an entry brought back was not checked | The step runs again, so E34's check sees it | The device's own bytes there may have lost the register; they become a copy |
 
 What does not change: a note's resurrection, the delete-wins-over-rename rule, E34 and
 E35 for visible entries, and a twin member's own `state`, which is still not read. A member
@@ -2138,12 +2210,12 @@ Considered and not used:
   deleted on that device until its bytes arrive; the scan's outside delete of a stale file
   would come back too. A note's `gone` is likewise its replica's state, not what the
   editor last drew.
-- **Not writing the resurrection back.** The view decides it from the vault document
-  alone, so the write is not needed for agreement, and without it a later delete could
-  never meet a concurrent `live` repair. But the `state` register would then say
-  `deleted` for an entry every device shows, `restore` and the join read that register,
-  and every other repair the view decides is written. As with a note, a later delete
-  writes a `gone` equal to the `blob` hash, after which the rule no longer applies.
+- **Never writing the resurrection back**, or always writing it. The view decides it
+  from the vault document alone, so the write is not needed for agreement; but every
+  other repair the view decides is written, and `restore` reads the register. Always
+  writing it would freeze a verdict that E34d shows can be transient. It is written when
+  it is final (`gone` in `seen`), which covers E34a, the common case, and an entry the
+  view shows without the write is live for every flow that reads the view.
 - **Reading `seen` as well as the hash.** The only case the hash alone keeps deleted
   after a concurrent change is a change that ends on the bytes the delete saw (`h0` to
   `h1` and back to `h0`): nothing is left that the delete did not see. Every other
@@ -2253,5 +2325,32 @@ withdrew "always the same text". Two points were recorded:
 |---|---|---|
 | S1 | R3's envelope for the shared note's file is kept in memory only: a crash between the commit and the file's first write leaves it with `\n` and no BOM, while the copy keeps the user's envelope. Nothing is lost | Known limit 16 |
 | S2 | Step 3 pairs any two unmatched notes with one unique non-null genesis, even when neither side recorded a rename: two unrelated notes from one template text under different names become one note | Known limit 17; a later row decides |
+
+Nothing was rejected.
+
+## Advisor review (P1-02h)
+
+The advisor reviewed P1-02h's plan before the code: the design is sound, and E34b and E34c
+belong in the row. It found three ways to lose bytes that the plan left open. Each point,
+and what was done.
+
+| # | Point | What was done |
+|---|---|---|
+| B1 | `leave` read the `state` register, not the view: an entry brought back while its folder has not arrived shows nowhere, and its file was removed as for a delete. The same for a member whose keeper is live and hidden | The view lists the entries it brings back (`View.revived`), and `leave` keeps their files, as for a live entry; a member keeps its file while its keeper is live or brought back and shows nowhere ([Changes made by P1-02h](#changes-made-by-p1-02h), point 4). A test where A gets B's move and delete without C's folder |
+| B2 | The disk rule held only by pass order: `copies` returns early when the vault cannot write, and `leave` then removed or trashed the file | E34's check is made in `leave`, after `confirm`, where the file would be trashed or removed; a file whose copy cannot be written stays (rule 3, point 3). Tests of E34b in both modes and on both winners, and a crash sweep |
+| B3 | A resurrection decided and not written yet was undone by a change back to the bytes the delete named | A change of bytes on an entry whose `state` is not `live` writes `live` with its `blob` (rule 6, point 5). A test: A saves `h0` again before the repair task runs |
+| N1 | The verdict is not monotone: a delete can reach a device before the change it saw, and a `live` written then freezes a transient verdict | The gate: a byte entry's resurrection is written only when `gone` is in the `blob`'s `seen`; otherwise the view shows it with nothing written (rule 6, E34d). P4-02's row: no purge may take such an entry for deleted. A three-device test on both winners. The random runs found a second way the verdict changes, two permanent deletes of which only one saw the change: Known limit 21, not fixed here |
+| N2 | An in-app delete over an outside change not scanned yet bounced back | `delete` and `delete_folder` merge such a file first (point 6), and a test |
+| N3 | Bytes taken back from `.trash/` for an entry brought back were not checked in the same step | The step runs again (point 7), and a test |
+| N4 | Rule 6 over-claimed: a stale device's delete removes bytes its user never saw | Reworded to "bytes its replica named"; P4-09's row decides whether a stale device may delete for good or overwrite before it fetches |
+| N5 | The row must name the disk half, E34b and E34c; the P4-09 change goes to its issue | `docs/plan/tasks-v1.md`, P1-02h's and P4-09's rows; the issue texts are prepared for the owner |
+| N6 | Outside the row: a suspended note's bytes go on a remote permanent delete; a member's file is removed when its keeper is trashed | Known limits 18 and 19; not fixed here |
+| Q1 | `gone` is the register's hash | Kept, with N4's wording |
+| Q2 | Keep the write, but it is not enough alone | B3 and the gate (N1) |
+| Q3 | A copy goes in the folder the `parent` register names, the root when the chain does not resolve | Done (rule 3), with a test where the folder shows again |
+| Q4 | E34b and E34c are in the row | Done |
+| Q5 | A member's changed bytes become a copy, not a group resurrection | Kept |
+| Q6 | E22 (b) racing a change renames the new note | Kept; the test asserts the `collisionRenamed` warning |
+| Q7 | The oracle was not strong enough | Every part was done: a version replaced on its own device is excused; a permanent delete's `gone` excuses its version, a trash's only when the bytes are in that device's `.trash/`; `seen` counts only for the version's entry, its keeper and its copy; no version written once may be the `blob` of two visible entries, and a copy must hold bytes its device wrote; two devices sometimes create the same bytes at one path, so twins form; a run of 10,000 asserts that the resurrection (written and not), the copy of a deleted entry and a member's copy happened; the oracle failed 80 of 3,000 runs on the code before the fix, and shrunk cases of E34a in both modes, through a folder delete and an outside delete, of E34b and of N2 are replayed. A delete excuses a version only when its device saw the delete after the write, and a change back to a version does not count as replacing it. B1 and B3 have unit tests and hand-made replays, each failing "lost" with its fix taken out |
 
 Nothing was rejected.

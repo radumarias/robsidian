@@ -443,15 +443,23 @@ fn new_entry(
     (rec, record, base)
 }
 
-/// `gone` for an entry this device trashes: the note document's state vector, or the
-/// recorded hash.
+/// `gone` for an entry this device trashes: the note document's state vector, or the hash
+/// its `blob` register holds (the version this replica names, whether or not its bytes
+/// are here: the note's Attachments, rule 6), or the recorded hash.
 async fn gone_here(m: &mut Model, id: FileId) -> Result<Vec<u8>> {
     if outside::has_doc(m, id) {
         return Ok(m.note_sv(id).await?.encode_v1());
     }
-    Ok(m.files
+    let blob = m
+        .vault
+        .snapshot
+        .files
         .get(&id)
-        .map_or_else(Vec::new, |r| r.hash.0.to_vec()))
+        .and_then(|r| r.blob.as_ref())
+        .map(|b| b.hash);
+    Ok(blob
+        .or_else(|| m.files.get(&id).map(|r| r.hash))
+        .map_or_else(Vec::new, |h| h.0.to_vec()))
 }
 
 /// Tracked files and folders the listing did not show, each confirmed gone with a fresh

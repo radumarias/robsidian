@@ -296,21 +296,24 @@ async fn leave(cx: &Arc<VaultInner>, m: &mut Model, id: FileId) -> Result<bool> 
         }
         // An attachment member whose bytes this device changed before it saw the merge,
         // and its keeper never saw: they are kept as a copy (E34), not removed and not
-        // standing for the keeper.
-        if rec.kind == FileKind::Attachment {
-            let blob = m
-                .vault
+        // standing for the keeper, whatever the keeper's state (E34c).
+        if rec.kind == FileKind::Attachment
+            && let Some(kept) = keep_lost(cx, m, id, keeper).await?
+        {
+            return Ok(kept);
+        }
+        // A keeper that is live but shows nowhere yet (its folder has not arrived), or
+        // that a change brought back, still has this file to stand for it.
+        let keeper_live = m.vault.view.revived.contains(&keeper)
+            || m.vault
                 .snapshot
                 .files
                 .get(&keeper)
-                .and_then(|r| r.blob.clone());
-            if m.files
-                .get(&id)
-                .is_some_and(|r| super::attachments::lost(r, blob.as_ref()))
-                && super::attachments::copy(m, id, keeper).await?
-            {
-                return Ok(true);
-            }
+                .is_some_and(|r| r.state == FileState::Live);
+        if keeper_live && !m.vault.view.files.contains_key(&keeper) {
+            #[cfg(test)]
+            super::testkit::probe("member keeps its file while its keeper is hidden");
+            return Ok(false);
         }
         // Where the keeper has no file here, this one stands for it: it moves to the
         // keeper's path and its record becomes the keeper's, so the file keeps its bytes
@@ -325,6 +328,16 @@ async fn leave(cx: &Arc<VaultInner>, m: &mut Model, id: FileId) -> Result<bool> 
         }
         return remove(cx, m, id).await.map(|()| false);
     }
+    // Brought back by the view, or live, but not visible: its folder has not arrived.
+    if m.vault.view.revived.contains(&id) {
+        #[cfg(test)]
+        super::testkit::probe(if has_doc(m, id) {
+            "brought-back note keeps its file while hidden"
+        } else {
+            "brought-back attachment keeps its file while hidden"
+        });
+        return Ok(false);
+    }
     match rec.state {
         FileState::Trashed(_) => {
             if has_doc(m, id) && m.dirty.contains(&id) {
@@ -333,6 +346,8 @@ async fn leave(cx: &Arc<VaultInner>, m: &mut Model, id: FileId) -> Result<bool> 
                 }
             } else if !confirm(cx, m, id).await? {
                 return Ok(true);
+            } else if let Some(kept) = keep_lost(cx, m, id, id).await? {
+                return Ok(kept);
             }
             to_trash(cx, m, id).await?;
             Ok(false)
@@ -341,12 +356,58 @@ async fn leave(cx: &Arc<VaultInner>, m: &mut Model, id: FileId) -> Result<bool> 
             if !confirm(cx, m, id).await? {
                 return Ok(true);
             }
+            if let Some(kept) = keep_lost(cx, m, id, id).await? {
+                return Ok(kept);
+            }
             remove(cx, m, id).await?;
             Ok(false)
         }
-        // Live but not visible: its folder has not arrived.
         FileState::Live => Ok(false),
     }
+}
+
+/// E34's check where a file held as bytes would leave: bytes that lost the `blob`
+/// register of `beside` (`id` itself, or its group's keeper) to a write that had not seen
+/// them exist only here, so they become a copy, and stay where they are when the copy
+/// cannot be written now (the note's Attachments, rule 3). `Some(again)` when the file
+/// was kept, `None` when it may go. A delete removes only bytes its replica named, or
+/// bytes a change it named had replaced.
+async fn keep_lost(
+    cx: &Arc<VaultInner>,
+    m: &mut Model,
+    id: FileId,
+    beside: FileId,
+) -> Result<Option<bool>> {
+    if has_doc(m, id) {
+        return Ok(None);
+    }
+    let blob = m
+        .vault
+        .snapshot
+        .files
+        .get(&beside)
+        .and_then(|r| r.blob.clone());
+    if !m
+        .files
+        .get(&id)
+        .is_some_and(|r| super::attachments::lost(r, blob.as_ref()))
+    {
+        return Ok(None);
+    }
+    #[cfg(test)]
+    let hidden = !m.vault.view.files.contains_key(&beside);
+    if cx.check_writable(m).is_ok() && super::attachments::copy(m, id, beside).await? {
+        #[cfg(test)]
+        super::testkit::probe(match (id == beside, hidden) {
+            (true, _) => "copy of a trashed or deleted entry",
+            (false, true) => "copy of a member of a hidden keeper",
+            (false, false) => "copy of a member",
+        });
+        return Ok(Some(true));
+    }
+    #[cfg(test)]
+    super::testkit::probe("lost file kept, its copy not written");
+    Ok(Some(false))
 }
 
 /// A twin group's member keeps its file while the keeper has none here: the file stands
@@ -536,6 +597,14 @@ async fn restores(cx: &Arc<VaultInner>, m: &mut Model) -> Result<bool> {
             Ok(a) => again |= a,
             Err(error) => cx.warn(&error),
         }
+        // Bytes taken back for an entry a change brought back may have lost its `blob`
+        // register: the step runs again, so E34's check sees them at their path.
+        let bytes = !has_doc(m, id) && m.files.get(&id).is_some_and(|r| r.path.is_some());
+        #[cfg(test)]
+        if bytes {
+            super::testkit::probe("bytes taken back from the trash");
+        }
+        again |= bytes;
     }
     Ok(again)
 }

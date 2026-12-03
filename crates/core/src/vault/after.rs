@@ -158,20 +158,17 @@ pub(crate) async fn after_change(
 
 /// The warnings a view change brings: an entry renamed by a clash repair
 /// (`collisionRenamed`), whether this device computed the repair or received it written;
-/// a note brought back by an edit past its delete (`resurrected`). A repair still to be
-/// written is reported once.
+/// an entry brought back from its delete (`resurrected`): a note edited past it, or an
+/// entry held as bytes changed by a write it did not see. A repair still to be written is
+/// reported once; a resurrection when it enters the view's `revived`, whether or not it
+/// is written back.
 fn report(cx: &VaultInner, m: &mut Model, old: &View, repairs: &[Repair]) {
     let mut pending = BTreeSet::new();
-    let mut revived = BTreeSet::new();
     for repair in repairs {
-        match repair {
-            Repair::FileName(id, reg) if reg.by == By::Repair => {
-                pending.insert(*id);
-            }
-            Repair::Resurrect(id) => {
-                revived.insert(*id);
-            }
-            _ => {}
+        if let Repair::FileName(id, reg) = repair
+            && reg.by == By::Repair
+        {
+            pending.insert(*id);
         }
     }
     let mut renamed: BTreeSet<FileId> = pending
@@ -200,15 +197,26 @@ fn report(cx: &VaultInner, m: &mut Model, old: &View, repairs: &[Repair]) {
             });
         }
     }
-    for id in revived.difference(&m.revived) {
+    for id in m.vault.view.revived.difference(&old.revived) {
+        #[cfg(test)]
+        if m.vault
+            .snapshot
+            .files
+            .get(id)
+            .is_some_and(|r| r.blob.is_some())
+        {
+            super::testkit::probe("attachment resurrected");
+            if !repairs.contains(&Repair::Resurrect(*id)) {
+                super::testkit::probe("attachment shown, not written back");
+            }
+        }
         cx.warn(&Error::Conflict {
             code: ErrorCode::Resurrected,
             target: Target::File(*id),
         });
     }
-    // Once written (by anyone), a later clash or delete reports again.
+    // Once written (by anyone), a later clash reports again.
     m.reported = pending;
-    m.revived = revived;
 }
 
 /// Whether `id` is a note whose document is here.

@@ -234,27 +234,6 @@ fn past_gone(
     Ok(out)
 }
 
-/// The path an entry's `name` and `parent` give, through its folders whatever their
-/// state (a tombstone's path).
-fn path_in(s: &Snapshot, parent: Parent, name: &str) -> Option<VaultPath> {
-    let mut segments = vec![name.to_owned()];
-    let mut cur = parent;
-    for _ in 0..=s.folders.len() {
-        match cur {
-            Parent::Root => {
-                segments.reverse();
-                return VaultPath::new(segments.join("/")).ok();
-            }
-            Parent::Folder(f) => {
-                let rec = s.folders.get(&f)?;
-                segments.push(rec.name.value.clone());
-                cur = rec.parent.value;
-            }
-        }
-    }
-    None
-}
-
 fn depth(path: &VaultPath) -> usize {
     path.as_str().matches('/').count()
 }
@@ -649,7 +628,8 @@ impl Planner<'_> {
             }
             let mut found = None;
             if self.local_form(l) == Form::Text
-                && let Some(path) = path_in(&self.local.snapshot, rec.parent.value, &rec.name.value)
+                && let Some(path) =
+                    super::view::path_in(&self.local.snapshot, rec.parent.value, &rec.name.value)
             {
                 let candidates: Vec<(FileId, VaultPath)> = right
                     .iter()
