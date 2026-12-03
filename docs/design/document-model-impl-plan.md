@@ -1167,7 +1167,7 @@ of E32, E32a and both renamed; a document against bytes both ways.
 
 | File | Change |
 |---|---|
-| `docs/design/document-model.md` | Creator and joiners, Join as a function, Matching, When a `FileId` is replaced, the deletion table, Attachments, E31, Known limits 14 and 15, the requirements rows of P1-02d, P4-08 and P4-09, [Changes made by P1-02d](document-model.md#changes-made-by-p1-02d) and its advisor review |
+| `docs/design/document-model.md` | Creator and joiners, Join as a function, Matching, When a `FileId` is replaced, the deletion table, Attachments, E31, Known limits 14 to 17, the requirements rows of P1-02d, P4-08 and P4-09, [Changes made by P1-02d](document-model.md#changes-made-by-p1-02d) and its advisor review |
 | `docs/design/core-api.md` | `conflictCopy` from a join and from E34; R0's sessions keep their lineage |
 | `docs/plan/tasks-v1.md` | P4-08 and P4-09 gain the requirements of the review's points 5, 7 and 13 and of Q9 |
 | This plan | The module table, `dm_join`'s comment and the after-change step's point 6 point here |
@@ -1218,3 +1218,10 @@ call. Each point, and what was done; the note's
 | Q9 | Agreed, except blocking point 2; P4-08 retries `busy` | P4-08's row |
 | Q10 | Send `FileIdReplaced` before any message keyed by the new id | The after-change step emits it before it signals `Retarget` |
 | - | "Change wins over delete" for attachments is not built here: a byte-loss path once devices sync | Known limit 15; its row is opened separately |
+
+The advisor's second review, of the diff, found nothing that blocks; it agreed on Q6.
+
+| # | Point | What was done |
+|---|---|---|
+| S1 | R3's envelope hint is in memory only: a crash between the commit and the shared note's first write leaves that file with `\n` and no BOM, the copy keeping the user's envelope | Known limit 16 of the note; nothing is lost |
+| S2 | Step 3 pairs two unmatched notes with one unique non-null genesis even when neither side recorded a rename: two notes from one template text become one | Known limit 17 of the note; a later row decides |

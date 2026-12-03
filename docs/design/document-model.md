@@ -926,7 +926,8 @@ matched shared note's document has not arrived.
    Only visible entries are matched, so a twin group meets the join through its keeper.
 3. Among the files still unmatched on both sides, match a local note to a shared note
    with the same non-null genesis when each is the only one with it on its side. This
-   finds a note renamed on one side before attaching (E32). For its `name` and `parent`
+   finds a note renamed on one side before attaching (E32), and also pairs two notes made
+   from one text that no one renamed (Known limit 17). For its `name` and `parent`
    registers, one at a time:
    - local `base` 0 (the joiner never changed it): adopt the shared value; the joiner's
      file moves (E32a);
@@ -1813,6 +1814,15 @@ not reused.
     remove the only copy of the changed bytes: the device that wrote them finds its own
     record unchanged, confirms it, and removes the file. It is left to a row of its own,
     which P4-08 and P4-09 need.
+16. After R3, the envelope the shared note's file takes from the joiner's file (its line
+    endings and BOM) is kept in memory only. A crash between the join's commit and the
+    first write of that file leaves it with `\n` line endings and no BOM, while the copy
+    keeps the user's envelope. Nothing is lost.
+17. Step 3 of [Matching](#matching) pairs two unmatched notes with the same non-null
+    genesis, each the only one with it on its side, even when neither side recorded a
+    rename. Two unrelated notes made from the same template text under different names
+    then become one note: no text is lost, but a note is. A later row decides whether
+    step 3 needs a rename on one side.
 
 ## Changes this note asks of core-api.md
 
@@ -2087,5 +2097,13 @@ Each point, and what was done.
 | Q9 | Refusals agreed, except point 2; P4-08 retries `busy` | P4-08's row |
 | Q10 | `FileIdReplaced` before any message keyed by the new id | [When a `FileId` is replaced](#when-a-fileid-is-replaced) |
 | - | "Attachment changed and deleted at once: the change wins" is not built, a byte-loss path once devices sync | Known limit 15; its row is opened apart from this one |
+
+The advisor's second review, of the diff, found nothing that blocks. It agreed on Q6 and
+withdrew "always the same text". Two points were recorded:
+
+| # | Point | What was done |
+|---|---|---|
+| S1 | R3's envelope for the shared note's file is kept in memory only: a crash between the commit and the file's first write leaves it with `\n` and no BOM, while the copy keeps the user's envelope. Nothing is lost | Known limit 16 |
+| S2 | Step 3 pairs any two unmatched notes with one unique non-null genesis, even when neither side recorded a rename: two unrelated notes from one template text under different names become one note | Known limit 17; a later row decides |
 
 Nothing was rejected.
