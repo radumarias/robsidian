@@ -193,7 +193,7 @@ observer is used, so the `yrs/sync` feature does not matter.
 | `model/vaultdoc.rs` | `VaultDoc` over a `yrs::Doc` with roots `files`, `folders`, `meta { format: 1 }`. Reads: `snapshot() -> Snapshot`. Writes, each inside a caller's `TransactionMut`: `insert_file`, `insert_folder` (`MapRef::insert` of a `MapPrelim`, never `get_or_init`), `set_name`, `set_parent`, `set_state`, `set_blob`, `repair(Repair)` (`Map::try_update`). `max_rev()`. A `meta.format` above 1 marks the vault read-only |
 | `model/snapshot.rs` | `Snapshot { files: BTreeMap<FileId, FileRec>, folders: BTreeMap<FolderId, FolderRec> }`, plain Rust. `FileRec { kind, name, parent, state, genesis, blob }`, `FolderRec { name, parent, state }`. An entry whose registers do not decode is left out and reported once as a `Warning` (`corrupt`/`pathMap`) |
 | `model/view.rs` | `CaseMode { Exact, Key }` (from `StorageCaps`: `Key` unless both `case_sensitive` and `normalization_sensitive`), `LocalFacts { case, held: BTreeSet<FileId>, past_gone: BTreeSet<FileId> }`, `View { files: BTreeMap<FileId, VaultPath>, folders: BTreeMap<FolderId, VaultPath>, by_path, merged_into }`, `compute(&Snapshot, &LocalFacts) -> (View, Vec<Repair>)`, `Repair { Rename, Reparent, Merge, MergeNotes { loser, keeper }, Resurrect }`, `free_name(stem, ext, siblings) -> String` |
-| `model/join.rs` | P1-02d: `plan_join(&Provisional, &Shared, &dyn Env) -> JoinPlan`. P1-02b keeps only `conflict_name(path, date)` in `model/view.rs` |
+| `model/join.rs` | P1-02d: `plan_join(&Provisional, &Shared, CaseMode, &dyn Env) -> Result<JoinPlan>` ([Attaching (P1-02d)](#attaching-p1-02d)). P1-02b keeps only `conflict_name(path, date)` in `model/view.rs` |
 | `model/date.rs` | `utc_date(Timestamp) -> (i32, u8, u8)` (days-from-civil, no new crate) for `(conflict YYYY-MM-DD)` |
 
 ### `crate::vault`
@@ -212,7 +212,7 @@ observer is used, so the `yrs/sync` feature does not matter.
 | `vault/after.rs` | What follows every vault-document change, local or remote: snapshot, view, events, files following the view, scheduling repairs, twin merges, resurrection |
 | `vault/files.rs` | Files following the view: moves in target order with a hidden temporary name for cycles, folder creation and removal, `.trash/` moves |
 | `vault/replica.rs` | The provisional seam P4-08 builds on: `replica_state()`, `export_since(&ReplicaState) -> Vec<SyncItem>`, `apply_remote(Vec<SyncItem>)`, `attach_as_creator()`; `SyncItem { Vault(Vec<u8>), Note(FileId, Vec<u8>) }`. Hook `RemoteFetch` (step 4). `BlobSource` is P4-09's |
-| `vault/attach.rs` | P1-02d: `provisional()`, `apply_join(JoinPlan)`. P1-02b has `attach_as_creator` in `vault/replica.rs`, which the harness needs |
+| `vault/join.rs`, `vault/attachments.rs` | P1-02d ([Attaching (P1-02d)](#attaching-p1-02d)): `provisional()`, `join_rows`, `attach_as_joiner`; E34's `copies`. P1-02b has `attach_as_creator` in `vault/replica.rs`, which the harness needs |
 | `vault/events.rs` | The view diff to `Entry*`, `Folder*`, `FileIdReplaced` events; `FileChanged`; `Warning`s; emitted after the commit and before the method returns |
 | `vault/testkit.rs` | `cfg(any(test, feature = "test-util"))`: `Device`, `Backend { Memory, Colocated }`, `exchange`, `exchange_vault_only`, `settle`, `assert_converged`, the editor-side scratch docs |
 | `vault/tests/*.rs` | The example tests below |
@@ -327,8 +327,9 @@ CREATE TABLE op_log (
   files    BLOB                  -- RemoveDir: (FileId, path, hash) triples
 );
 
--- A join being applied (P1-02d): the stored plan, one row per step, marked done in the
--- step's own transaction. Created here so that version 2 is complete.
+-- A join being applied: the stored plan, one row per step, marked done in the step's own
+-- transaction. Created here so that version 2 is complete. P1-02d proposes applying a join
+-- in one transaction instead, which leaves it empty (Attaching (P1-02d), question 1).
 CREATE TABLE dm_join (
   seq   INTEGER PRIMARY KEY,
   kind  INTEGER NOT NULL,
@@ -494,8 +495,10 @@ Local or remote, in this order, under the model lock:
    keeper that is trashed or deleted, so that an edit past its `gone` brings it back in
    this step. (P1-02e; before it, the mark was `state ["merged", keeper]` and
    `Tracking::merged` carried once more a mark a delete overwrote.)
-6. Attachments: conflict copies are P1-02d's. In this row a register whose hash differs
-   from the disk record keeps the local file as it is.
+6. Attachments: conflict copies are P1-02d's ([E34](#attachment-conflict-copies-e34-vaultattachmentsrs)):
+   before files follow the view, an attachment whose disk record's hash is neither the
+   register's nor in its `seen` becomes a copy. Before P1-02d, a register whose hash
+   differs from the disk record kept the local file as it was.
 7. If repairs remain to be written, arm the repair task: sleep a random 0 to 2,000 ms from
    `Env`, take the lock, compute again, write what is still needed with `try_update` in
    one transaction (origin `"sync"`): folder and attachment merges, `["live"]` for
@@ -535,8 +538,8 @@ Desired paths come from the view, current paths from `dm_file` and `dm_folder`.
 
 P1-02b has only `attach_as_creator` (sets `attached`, clears every `first_text`), which the
 two-device harness uses: A attaches as creator, and B starts empty, attaches, and receives
-A's state through `apply_remote`. The joiner's plan and its application are P1-02d's.
-`VaultId` is never replaced (Q8).
+A's state through `apply_remote`. The joiner's plan and its application are P1-02d's
+([Attaching (P1-02d)](#attaching-p1-02d)). `VaultId` is never replaced (Q8).
 
 ## The op log
 
@@ -842,3 +845,358 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo build -p robsidian-core -p robsidian-core-wasm --target wasm32-unknown-unknown
 ```
+
+## Attaching (P1-02d)
+
+Row P1-02d ([#161](https://github.com/radumarias/robsidian/issues/161)). It needs P1-02b
+and P1-02e, both merged.
+
+> **Done when** (docs/plan/tasks-v1.md): A unit test passes for each example the note
+> assigns to P1-02d: E17 (alias half, with an alias of a twin group's member resolving to
+> its keeper), E27 to E33, E34, E35.
+
+The design is the note's [Join as a function](document-model.md#join-as-a-function),
+[Matching](document-model.md#matching),
+[When a `FileId` is replaced](document-model.md#when-a-fileid-is-replaced) and
+[Attachments](document-model.md#attachments), with the points in
+[Changes made by P1-02d](document-model.md#changes-made-by-p1-02d), which this plan
+proposes for the advisor's review before the code.
+
+### The flow
+
+`Vault::attach_as_joiner(items: Vec<SyncItem>) -> Result<JoinReport>` is a crate seam next
+to `attach_as_creator`. P4-08 calls it once the first download has brought the shared
+vault document and every note document; the harness passes the creator's
+`export_since(ReplicaState::default())`.
+
+1. Refuse when the vault is attached already (`invalid`/`vaultMismatch`) or cannot write
+   (`denied`/`readOnlyVault`).
+2. Scan, as `rescan` does (Matching step 1).
+3. Take the model lock (heal recovers any op-log row left). Run the after-change step,
+   so that local twin merges are written, then `flush_all`. A note still dirty whose
+   record is not suspended refuses the join with `busy`/`vaultInUse`, retryable: R1's
+   stored base must be the text the file holds.
+4. `provisional(m) -> Provisional`, from memory and private state.
+5. `plan_join(&provisional, &shared, m.case, env) -> Result<JoinPlan>`, pure.
+6. `join_rows(m, &plan, &shared) -> Vec<Row>`, committed in one private-state transaction
+   that ends with `SetAttached(true)`.
+7. `Model::reload_all()`: memory is loaded again from private state as at open (the vault
+   document, stored and dirty notes, disk records, folders, aliases). The cached note
+   documents are dropped, every listener is sent `Retarget`, the hints of local ids go,
+   and the notes the plan touched are marked for the index. `track.emitted` keeps the
+   view from before the join.
+8. The after-change step with origin `Sync`: events against the view before the join,
+   twin merges the shared vault decided and nobody wrote, and files following the view
+   (copies moved to their names, shared notes' files written). Then `flush_all` at once,
+   so that the files hold the shared texts when the call returns.
+9. One `conflictCopy` warning when the plan made copies, with the first copy's path in
+   path order. `JoinReport` lists every copy.
+
+A crash before step 6's commit leaves the provisional vault as it was, and the join runs
+again from the start. After the commit, the files are behind the view as after any remote
+change, and the op log and the after-change step at open finish the moves and writes. No
+step changes a file that private state does not already describe, so the join needs no
+progress marks, and `dm_join` stays empty (question 1).
+
+### Types (`model/join.rs`, pure)
+
+```rust
+pub(crate) struct Provisional {
+    pub(crate) vault: Vec<u8>,                     // the provisional vault document, full state
+    pub(crate) notes: BTreeMap<FileId, LocalNote>, // every note with a document, live or not
+    pub(crate) hashes: BTreeMap<FileId, (Hash, u64)>, // each disk record's hash and size
+}
+pub(crate) struct LocalNote {
+    pub(crate) state: Vec<u8>,                     // full state
+    pub(crate) first: Option<String>,              // the stored first text; None at genesis
+}
+pub(crate) struct Shared {
+    pub(crate) vault: Vec<u8>,
+    pub(crate) notes: BTreeMap<FileId, Vec<u8>>,   // from the creator's stored updates
+}
+pub(crate) enum Rule { R0, R1, R2, R3 }
+pub(crate) struct JoinPlan {
+    pub(crate) vault: Vec<u8>,                     // one update on the shared vault document
+    pub(crate) notes: BTreeMap<FileId, NotePlan>,  // by shared id: each matched note
+    pub(crate) local: BTreeMap<FileId, LocalPlan>, // by local id: each local file entry
+    pub(crate) folders: BTreeMap<FolderId, FolderId>, // local folder -> shared folder
+    pub(crate) copies: Vec<Copy>,                  // R3 and file copies, in path order
+    pub(crate) trashed: Vec<FileId>,               // step 6
+}
+pub(crate) enum NotePlan {
+    KeepLocal { local: FileId, apply: Option<Vec<u8>> },               // R0
+    Take { local: FileId, rule: Rule, base: Vec<u8>, tail: Vec<Vec<u8>>, applied: Vec<Applied> },
+    TakeWithCopy { local: FileId, copy: FileId },                      // R3
+}
+pub(crate) enum LocalPlan {
+    Matched(FileId),                          // record (R0: document too) re-keyed; alias
+    Copied { alias: FileId, copy: FileId },   // the record goes to the copy
+    Kept,                                     // a new shared entry with its own id
+    Dropped(Option<FileId>),                  // a tombstone or a member; alias if any
+}
+pub(crate) struct Copy {
+    pub(crate) id: FileId,
+    pub(crate) from: FileId,
+    pub(crate) path: VaultPath,
+    pub(crate) text: Option<String>,          // a note copy's text, its genesis
+}
+```
+
+`JoinReport` is the plan without its bytes: the rule and `applied` per shared id, the
+aliases, the copies and the trashed entries. The tests read it, as the note's "the
+examples call `plan_join` and check the plan, then apply it".
+
+### `plan_join`, step by step
+
+The matching steps are the note's; their numbers are given.
+
+1. Load both vault documents, their snapshots and their views (`view::compute` with
+   `LocalFacts { case, past_gone: {} }`). `R` is the shared `max_rev() + 1`. A scratch
+   vault `Doc` holds the shared state with a client from
+   `fresh_client(env, shared state vector)`. Every register written below is written in
+   one transaction on it, with `ensure_format`, and the plan's `vault` is that
+   transaction's update.
+2. **Effective shared documents.** A visible shared note's document is merged
+   (`client::merge`) with the document of each member of its view group
+   (`View.merged_into`): this is what the twin merges of step 8 of the flow make of it on
+   the joiner. Every text, `at_genesis` check and stored state the rules below use is the
+   effective one; shared notes no rule touches, members included, are stored as received.
+3. **Folders** (step 4). Each visible local folder, shallowest first, is matched to the
+   visible shared folder at its path: exact, then by key when that key is unique on both
+   sides. The others are inserted with their own ids, `name` and `parent`
+   `[value, R, 0, user]`, the parent mapped through the matches.
+4. **Files by path** (step 2). Each visible local file is matched to the visible shared
+   file at its path, exact and then by unique key. Only keepers are visible, so no member
+   is matched on either side. A path-matched entry's registers are not written.
+5. **Notes by genesis** (step 3). Among the visible notes still unmatched, a local and a
+   shared note with the same non-null genesis, each the only one with it on its side.
+   For `name` and then `parent` (the value mapped): local `base` 0, nothing; local `base`
+   above 0 and shared `base` 0, write `[local value, R, shared rev, user]` (E32); both
+   above 0, nothing (E32a). A register not written leaves the joiner's file to move.
+6. **Notes deleted while provisional** (step 6). Each local note entry trashed or
+   deleted, not a member, has the path its name and its parent chain give in the local
+   snapshot (folders whatever their state) and its genesis. It is matched to an unmatched
+   visible shared note with that path (exact, then key) and that genesis. When the
+   effective shared document is at its genesis, the plan writes its `state`
+   `["trashed", gone, R, shared rev, user]`, `gone` being its state vector as `delete`
+   writes it (E33). Otherwise nothing, and the shared note is written on the joiner.
+   Every local tombstone is `Dropped`, aliased to its shared note when matched.
+7. **Rules** (step 7), for each matched pair `(l, s)`: `L` the local text, `S` the
+   effective shared text, `g_l` and `g_s` the genesis ids, a null one standing for the
+   empty text.
+   - **R0**: `g_l == g_s`, not null, and the local document at its genesis.
+     `KeepLocal`, with `apply` the effective shared state's diff against the local state
+     vector when it holds anything.
+   - **R1**: `L == S`. `Take { base: the effective state, tail: [] }`.
+   - **R2**: the bases the note names, in its order: the first text (`first`, or `L` at
+     genesis; base state `genesis_update(first)`, the empty update for `""`) when
+     `g_l == g_s`; `S` (base state: the effective state) when `genesis_id(S) == g_l`; `L`
+     (base state `genesis_update(L)`) when `genesis_id(L) == g_s`. The first whose
+     `merge_text(base, S, L)` does not conflict is used: its hunks are applied with
+     `apply_hunks` to a scratch note `Doc` holding the effective state, with a client
+     from `fresh_client(env, its state vector)`; `applied` is what `apply_hunks` returns;
+     the plan is `Take { base: that base's state, tail: [effective state, the scratch's
+     diff], applied }`, without the diff when there is no hunk. Each base state is one
+     the shared document holds (genesis states are content-addressed, and E30's base is
+     the shared state itself), so it is an ancestor of the file and of the document, as
+     [What the core keeps](document-model.md#what-the-core-keeps-for-each-note) asks
+     after a merge by hunks whose write is pending. The note is dirty, and step 8 of the
+     flow writes it.
+   - **R3**: otherwise, `TakeWithCopy`. The copy is a new note entry next to the shared
+     note as planned: its parent, the name
+     `conflict_name(name, conflict_suffix(env.now()))`, `free_name` against the planned
+     names in that folder, `genesis_id(L)`, `[value, R, 0, user]`, and a new id from
+     `env`. Its document is `genesis_update(L)` under a new lineage.
+8. **Files without a document** (attachments, and notes held as bytes) matched by path:
+   an equal hash (the disk record's and the shared `blob`'s) is `Matched`. Otherwise the
+   local file becomes a copy entry, named as in R3, of its own kind: an attachment with
+   `blob [local hash, size, []]`, or a note held as bytes with no genesis.
+9. **Local files unmatched** and visible are inserted with their own ids: kind, `name`
+   and `parent` (mapped) `[value, R, 0, user]`, `state ["live"]`, the local genesis or
+   `blob`, no marks: `Kept`. A local member (a provisional vault has none in practice:
+   one device never makes two entries at one path) is `Dropped`, aliased to where its
+   keeper goes, since the after-change step of flow step 3 put its text in the keeper.
+10. **Shared files unmatched** need nothing in the plan: `join_rows` stores their
+    documents and the after-change step writes their files.
+
+Errors: an update that does not decode is `corrupt`/`yjsUpdate`; a matched shared note
+with no document in `Shared` is `busy`/`vaultInUse`, retryable (P4-12's first download
+brings every document before the join is planned).
+
+### Rows (`vault/join.rs`)
+
+| What | Rows |
+|---|---|
+| The vault document | `ReplaceDoc { Vault, base: the shared vault as received, tail: [plan.vault] }` |
+| R0 | `RekeyDoc { from: l, to: s }`, then `apply` as a tail row; `DeleteFile(l)`, `PutFile(s, record)`; `PutAlias(l, s)` |
+| R1, R2 | `DropDoc(l)`; `ReplaceDoc { s, new lineage, base, tail }`; the record re-keyed; `PutAlias(l, s)` |
+| R3 | `DropDoc(l)`; `ReplaceDoc { s, new lineage, base: the effective state }`; `ReplaceDoc { copy, new lineage, base: genesis_update(L) }`; `DeleteFile(l)`, `PutFile(copy, record)`; `PutAlias(l, s)` |
+| A file matched or copied | The record re-keyed or given to the copy; `PutAlias(l, s)` |
+| Every other shared note with a document | `ReplaceDoc { s, new lineage, base: as received }`: unmatched notes, members, tombstones |
+| Local tombstones and members | `DropDoc`, `DeleteFile`; `PutAlias` when the plan has one |
+| Kept local entries | Nothing |
+| Matched folders | `DeleteFolder(l)`, `PutFolder(s, path)` |
+| Last | `SetAttached(true)`, which clears every `first_text` |
+
+New `Row` variants in `persist.rs`: `ReplaceDoc { doc, lineage, base, tail }` (the
+document's row and tail replaced, no candidate, no first text), `RekeyDoc { from, to }`
+(`dm_doc` and `dm_tail` rows moved to the new key), `DropDoc(id)`, `PutAlias(old, new)`.
+`Loaded` gains `aliases`. A file record's path stays where it was: files following the
+view move it.
+
+### Aliases and resolution
+
+`Model.aliases: BTreeMap<FileId, FileId>`, loaded from `dm_alias`. `Model::unalias(id)`
+is one lookup: a vault is joined once, and an alias's target is a shared id, never
+aliased itself. `Model::resolve(id)` is `view.resolve(unalias(id))`: the alias to its
+entry first, then that entry's twin group to its keeper (E17). Every place that resolves
+an id a caller gave uses it: `Vault::entry`, `ops::visible_file` and `restore`,
+`ops::resolve_for_doc` (which starts with `unalias`), `doc.rs` (`open`, `rebind`,
+`apply_one`) and `events::entry_events`, which sends `FileIdReplaced { old, new }` for an
+id that left the view when its resolution is in it. A call fails with `NotFound` only
+when neither finds a live or trashed entry. Aliases are never removed.
+
+### Sessions
+
+R0 keeps the document and its lineage under a new key: `rebind` moves the binding and
+the listener to `s` and sends no `Reset`, since only a re-key keeps the lineage while the
+document's key changes (E27). R1 to R3 give a new lineage and a `Reset`. An update sent
+during the join against a replaced document is refused with `lineageChanged`, as for any
+reset; holding the editor read-only while attaching is the UI's (P4-08).
+
+### Attachment conflict copies (E34, `vault/attachments.rs`)
+
+`copies(cx, m) -> Result<bool>` runs in each after-change pass after the twin merges and
+before files follow the view (it sets the pass's `again`), and only when the vault can
+write. For each visible attachment with a disk record at a path, whose record hash is
+neither the `blob` register's hash nor in its `seen`, one commit: a new attachment entry
+(a new id, `conflict_name(name, conflict_suffix(now))` with `free_name` in its folder,
+the original's `parent` value, `[value, max_rev + 1, 0, user]`,
+`blob [record hash, record size, []]`), `DeleteFile(original)` and
+`PutFile(copy, record)`. Files following the view then move the file, bytes untouched.
+One `conflictCopy` warning per copy, with its path. The original has no record here
+afterwards, so the check cannot fire twice; its bytes come with P4-09.
+
+A twin attachment member (the question in the note's P1-02d row): `files::leave` copies
+an attachment member whose record hash is neither its keeper's `blob` hash nor in its
+`seen` the same way, instead of `stand_in`, `carry` or removal.
+
+E35 needs no code beyond P1-02e's: equal hashes with bases 0 merge with a mark
+(`AttachmentMerge`), and different hashes rename one to `img 1.png`. Its test pins both.
+
+### How the join meets twin groups
+
+| Case | What happens |
+|---|---|
+| A group in the shared vault | Only its keeper is visible, so only the keeper is matched. Decisions read its effective document, the keeper with every member of its view group; the members' documents are stored as received, as P4-02's row asks of every device |
+| A merge the shared vault decided and nobody wrote | Matching uses its view keeper; flow step 8's twin merges write the mark with the member's diff, which the effective document already holds, so nothing is applied twice |
+| A local note matched to a keeper | Its alias points to the keeper. If the keeper later becomes a member (a twin made elsewhere comes first), the alias still resolves through the group (E17) |
+| Entries the join adds | Copies and kept local entries are written with `rev` R and `base` 0, so their `born` is R in any later mark, and a twin made at the same path elsewhere merges with them as with any new entry |
+| A local member | Dropped and aliased (step 9); none in practice |
+| E33 against a keeper | The trash is written on the keeper; `gone` is the effective document's state vector, so the members' items are not past it |
+
+### Tests
+
+`vault/tests/join.rs`. Each test uses `Backend::Memory` and two or three devices. "Imported
+while offline" is `write_outside` and a scan on a device that is not attached. A attaches
+as the creator; `Device::join(&a)` calls `attach_as_joiner(a.export_since(default))` and
+returns the `JoinReport`; then `exchange` and `settle`. Where a copy is named, the clock
+is first moved to 2 December 2026 (`advance` by 1,796,169,600 s). An editor is the
+`sessions.rs` helper, moved to `testkit.rs`.
+
+| Test | Checks |
+|---|---|
+| `e17_an_alias_resolves_to_its_entry_then_its_group` | B joins A: `Daily.md` matches by path, alias `b1 -> a1`. C, attached and offline, made the same `Daily.md`, and its id sorts before A's (asserted; A and C are swapped otherwise), so once C's entry reaches B, `a1` is a member and C's entry the keeper. `read_text(b1)` and `entry(b1)` answer for C's entry, with the text once; `FileIdReplaced` `b1 -> a1` at the join and `a1 -> c1` at the merge |
+| `e27_the_same_vault_no_edits_keeps_the_local_history` | R0; genesis 1921648015257371 on both; alias `b1 -> a1` and `FileIdReplaced`; B's lineage and an editor open on `b1` stay (no `Reset`, and its next update applies); B's export since A's replica state holds nothing for the note; `# Plan\n- one\n` once on both |
+| `e28_both_edited_merge_by_hunks` | R2 on the first text; `applied == [Insert(17, "!")]`; `Hello brave world!\n` on both |
+| `e28a_the_same_outside_change_takes_the_shared_document` | R1, a new lineage; `Hello world\nTuesday\n` once on both |
+| `e28b_the_same_outside_change_and_different_edits` | R2, `[Insert(17, "!")]`; `Hello brave world!\nTuesday\n` |
+| `e28c_two_additions_at_one_place` | R2, `[Insert(20, "Call Ana\n")]`, `Hello world\nTuesday\nCall Ana\n`; with `Wednesday`, R3: the copy holds B's text and `Plan.md` A's |
+| `e29_equal_texts_take_the_shared_document` | R1; a new lineage, and the open editor gets a `Reset`; B's file keeps its bytes and stat (no write) |
+| `e30_the_shared_note_holds_the_joiners_first_text` | R2 on the shared text, `[Insert(11, "- x\n")]`, `# Plan\n- a\n- x\n`; with A's text changed again first, R3 |
+| `e30a_the_joiner_holds_the_shared_first_text` | R2 on B's text, `applied` empty; B takes `# Plan\n- a\n- b\n`; no copy |
+| `e31_no_common_base_keeps_a_conflict_copy` | R3; `Plan (conflict 2026-12-02).md` holds `v1b` with its own id and genesis `g(v1b)`; `Plan.md` holds `v1a`; one `conflictCopy` warning; the report lists the copy; on A after `exchange`, both notes, each text once |
+| `e31_a_join_cut_by_a_crash_ends_once` | E31 with a crash after each storage operation from the join's start (`crash_after(n)` for each n until a join completes), then `restart` and the join again while B is not attached: one copy, `v1b` once, `v1a` at `Plan.md`, no op-log row left |
+| `e32_a_note_renamed_by_the_joiner` | Genesis match, R0; `f:a name ["Ideas 2025.md", 2, 1, user]`; one note on both |
+| `e32a_a_note_renamed_by_the_creator` | B's file moves to `Ideas 2025.md`; the shared register is unchanged; with both renamed, the shared name stays and B's file moves |
+| `e33_a_note_deleted_by_the_joiner` | `f:o` trashed by B's plan; A moves `Old.md` into `.trash/` after `exchange`; with A's edit first, the delete is dropped and `Old.md` is written on B |
+| `join_folders_and_unmatched_entries` | Matched folders take the shared ids (no folder event); a local-only folder, note and attachment keep their ids and appear on A; a shared-only note is written on B |
+| `join_attachments_by_hash` | Equal hash: alias, no copy. Other hash: `img (conflict 2026-12-02).png` with B's bytes and `blob [h, size, []]`; nothing at `img.png` on B until P4-09 |
+| `join_with_twin_groups_in_the_shared_vault` | A and C made the same note and merged before B joins with an edit of it: B matches the keeper; the rule reads the members' text; the members' documents are stored on B; every text once on the three devices |
+| `join_is_refused_when_attached_or_read_only` | `invalid`/`vaultMismatch`; `denied`/`readOnlyVault`; nothing changed |
+| `join_random_runs` (question 5) | Two devices import the same random notes (each line a unique marker), make random edits, outside changes, renames, deletes, new notes and attachments while provisional; A attaches, B joins, `exchange`: converged, no marker twice except a common marker in an R3 copy, no marker lost. `ROBSIDIAN_JOIN_RUNS` runs, 64 by default |
+
+`vault/tests/attachments.rs`:
+
+| Test | Checks |
+|---|---|
+| `e34_an_attachment_changed_on_two_devices` | From `plot.png` at `h0` on both (each with a record of it), A writes `h1` and B `h2`, then `exchange`: the register holds one; only the other device makes `plot (conflict 2026-12-02).png` with its bytes and `blob [h, size, []]`, with one warning; after a second `exchange` both hold both entries and nothing more is copied. With B's later writes made after seeing `h1` (`[h3, [h2, h1, h0]]`), no copy |
+| `e34_a_twin_members_own_bytes_are_copied` | E35's merge, with B's member written with other bytes before the mark reached B: B copies its bytes, and its member's file is not removed |
+| `e35_the_same_attachment_added_on_two_devices` | Same bytes: one visible entry, the mark `merged:<keeper>` on the other, one file; other bytes: `img 1.png` |
+
+Pure tests in `model/join.rs`: the rule each text and genesis shape of E27 to E31 gives;
+`applied` for E28, E28b, E28c and E30; the register rules of E32, E32a and both renamed;
+step 6 at genesis and after an edit; a copy name taken; the effective document of a
+keeper with members; and the same `ManualEnv` seed gives the same plan.
+
+### Changes to other files
+
+| File | Change |
+|---|---|
+| `docs/design/document-model.md` | Join as a function, Matching, E31, Attachments and the requirements rows of P1-02d and P4-09 as in [Changes made by P1-02d](document-model.md#changes-made-by-p1-02d), once the advisor has reviewed them |
+| `docs/design/core-api.md` | `conflictCopy` from a join: one warning, the first copy's path; `FileIdReplaced` at a join; E34's copy |
+| This plan | Done with this section: the module table (`vault/attach.rs` becomes `vault/join.rs` and `vault/attachments.rs`), `dm_join`'s comment and the after-change step's point 6 point here |
+
+### Checks
+
+```sh
+cargo test -p robsidian-core --lib -- model::join vault::tests::join vault::tests::attachments
+cargo test --workspace
+ROBSIDIAN_JOIN_RUNS=2000 cargo test --release -p robsidian-core --lib join_random_runs
+ROBSIDIAN_PROP_RUNS=10000 cargo test --release -p robsidian-core --lib random_runs_converge
+ROBSIDIAN_PROP_RUNS=10000 ROBSIDIAN_PROP_START=10000 cargo test --release -p robsidian-core --lib random_runs_converge
+ROBSIDIAN_PROP_STRICT=1 ROBSIDIAN_PROP_RUNS=10000 cargo test --release -p robsidian-core --lib random_runs_converge
+ROBSIDIAN_TWIN_RUNS=500 cargo test --release -p robsidian-core --lib twin_groups_random_three_devices
+cargo fmt --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo build -p robsidian-core -p robsidian-core-wasm --target wasm32-unknown-unknown
+```
+
+Strict runs 11631 and 16981 (of 10,000 to 19,999) fail on `main` and are P1-02g's; the
+strict run here covers 0 to 9,999.
+
+### Questions for the advisor
+
+1. **One transaction, no progress marks.** The note applies a join in steps with progress
+   marks (`dm_join`). The plan commits it once and lets files follow the view through the
+   op log. Is that enough for decision 16, and should `dm_join` stay reserved? At 5,000
+   notes the transaction holds every note's state once; P4-14 may want batches.
+2. **Copies move the local file.** An R3 or attachment copy takes the local file and its
+   record and moves it to the copy's name; nothing is written twice and no hash check is
+   needed (a change made meanwhile is merged into the copy, whose record it now has). For
+   an attachment the path stays empty until P4-09 brings the shared bytes. The other way
+   is to write the copy and keep the local file at the path, marked as stale bytes.
+3. **The join's `conflictCopy`.** A `CoreError` holds one path. The plan sends one warning
+   with the first copy's path and lists every copy in `JoinReport` for P4-08 to show.
+   Should `CoreError` gain a list instead?
+4. **Local tombstones.** They are not uploaded: their documents and records are dropped,
+   and their files stay in `.trash/` as plain files. A tombstone matched in step 6 is
+   aliased. Should unmatched tombstones go into the shared vault as trashed entries, so
+   that other devices could restore them?
+5. **A random join test in this row** (`join_random_runs`), or only the examples, with
+   joins in P1-02c's runs later?
+6. **R2's bases.** When more than one base is known, the first in the note's order that
+   does not conflict is used, and the stored base is that base's state, with the
+   effective shared state and the hunks in the tail. Agreed?
+7. **The effective shared document** is the keeper merged with each member of its view
+   group, so that decisions match what the twin merges after the join make of it.
+   Agreed, or the written groups only?
+8. **A twin attachment member with other bytes** is copied (the note's open P1-02d
+   question). Agreed?
+9. **Refusals.** The join is refused, retryably, while a note stays dirty after the flush
+   (its record not suspended) or while a matched shared note's document is missing.
+10. **R0's editor** gets no `Reset`: the session moves to the new key silently, and
+    `FileIdReplaced` tells the UI. Agreed?
+
+Found while planning, outside this row: "attachment changed and deleted at once, the
+change wins" (the note's deletion table) is not built; `past_gone` covers notes only.
