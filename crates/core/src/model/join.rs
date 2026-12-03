@@ -2304,9 +2304,10 @@ mod tests {
         // `left_out` came with P1-02p and `through` with P1-02o: the pinned text is the
         // snapshot's and the plan's without them, as `main` printed both before.
         let without = |text: String, field: &str| {
-            text.strip_suffix(&format!(", {field}: {{}} }}"))
-                .map(|t| format!("{t} }}"))
-                .unwrap_or_else(|| panic!("{field} last"))
+            let kept = text
+                .strip_suffix(&format!(", {field}: {{}} }}"))
+                .unwrap_or_else(|| panic!("{field} last"));
+            format!("{kept} }}")
         };
         let text = format!(
             "{} {}",
