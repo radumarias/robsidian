@@ -815,6 +815,9 @@ pub(crate) async fn delete(
     let commit = m.change_vault(Source::Local, |vd, txn| vd.set_file_state(txn, id, &state));
     m.commit(commit.into_iter().map(Row::Commit).collect())
         .await?;
+    if mode == DeleteMode::Permanent {
+        super::files::remove_suspended(cx, m, id).await;
+    }
     after::after_change(cx, m, Origin::Local).await
 }
 
@@ -1003,6 +1006,11 @@ pub(crate) async fn delete_folder(
     });
     m.commit(commit.into_iter().map(Row::Commit).collect())
         .await?;
+    if mode == DeleteMode::Permanent {
+        for (file, _) in &states {
+            super::files::remove_suspended(cx, m, *file).await;
+        }
+    }
     after::after_change(cx, m, Origin::Local).await
 }
 
