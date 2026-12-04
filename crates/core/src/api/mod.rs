@@ -13,6 +13,7 @@ mod doc;
 mod error;
 mod event;
 mod ids;
+mod kanban;
 mod path;
 pub mod protocol;
 mod query;
@@ -25,6 +26,7 @@ pub use ids::{
     ClientId, Epoch, FileId, LineageId, RequestId, SessionId, SubscriptionId, Timestamp, UploadId,
     VaultId,
 };
+pub use kanban::{KanbanBoard, KanbanCard, KanbanLane, KanbanOp};
 pub(crate) use path::fold;
 pub use path::{PathKey, PathWarning, VaultPath};
 pub use protocol::{

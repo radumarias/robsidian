@@ -12,13 +12,13 @@
 use crate::api::{
     AliasRef, ClientId, ClientMessage, ControlMessage, CoreError, DeleteMode, DirListing, DocEvent,
     DocSnapshot, EntryKind, Epoch, ErrorCode, ErrorKind, Event, FileEntry, FileId, FileKind,
-    FileList, FileRef, Fragment, GraphEdge, GraphNode, GraphNodeKind, GraphOptions, LineageId,
-    LinkKind, LinkOrigin, LinkRef, LinkSuggestion, LinkTarget, ListedFile, Mention, Origin,
-    Outcome, PROTOCOL_VERSION, RenameOptions, Reply, Request, RequestId, Resolution,
-    ResolvedTarget, Role, SearchHit, ServerMessage, SessionId, Snippet, SnippetMark, Span,
-    StorageCaps, StorageSpec, SubscriptionId, SuggestionKind, TabMessage, TagCount, TaskRef,
-    Timestamp, UploadId, VaultGraph, VaultId, VaultInfo, VaultOptions, VaultPath, VaultState,
-    VaultSummary,
+    FileList, FileRef, Fragment, GraphEdge, GraphNode, GraphNodeKind, GraphOptions, KanbanBoard,
+    KanbanCard, KanbanLane, KanbanOp, LineageId, LinkKind, LinkOrigin, LinkRef, LinkSuggestion,
+    LinkTarget, ListedFile, Mention, Origin, Outcome, PROTOCOL_VERSION, RenameOptions, Reply,
+    Request, RequestId, Resolution, ResolvedTarget, Role, SearchHit, ServerMessage, SessionId,
+    Snippet, SnippetMark, Span, StorageCaps, StorageSpec, SubscriptionId, SuggestionKind,
+    TabMessage, TagCount, TaskRef, Timestamp, UploadId, VaultGraph, VaultId, VaultInfo,
+    VaultOptions, VaultPath, VaultState, VaultSummary,
 };
 use crate::markdown::{NoteMetadata, parse_note};
 
@@ -338,6 +338,17 @@ pub fn requests() -> Vec<Request> {
                 ..GraphOptions::default()
             },
         },
+        Request::KanbanBoard { id: file_id() },
+        Request::KanbanEdit {
+            id: file_id(),
+            rev: "0a1b2c3d4e5f".to_owned(),
+            op: KanbanOp::MoveCard {
+                from_lane: 0,
+                from_card: 1,
+                to_lane: 2,
+                to_card: 0,
+            },
+        },
         Request::ResolveLinks {
             from: file_id(),
             targets: vec![LinkTarget {
@@ -500,6 +511,26 @@ pub fn replies() -> Vec<Reply> {
                 }],
             },
         },
+        Reply::KanbanBoard {
+            value: Some(KanbanBoard {
+                rev: "0a1b2c3d4e5f".to_owned(),
+                lanes: vec![KanbanLane {
+                    title: "Todo".to_owned(),
+                    max_items: Some(3),
+                    complete: false,
+                    cards: vec![KanbanCard {
+                        text: "Write 会議 #plan".to_owned(),
+                        has_checkbox: true,
+                        checked: false,
+                        date: Some("2026-12-10".to_owned()),
+                        time: None,
+                        tags: vec!["plan".to_owned()],
+                    }],
+                }],
+                archived: 2,
+            }),
+        },
+        Reply::KanbanBoard { value: None },
         Reply::ResolvedTargets {
             value: vec![
                 ResolvedTarget {
