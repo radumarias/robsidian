@@ -12,12 +12,13 @@
 use crate::api::{
     AliasRef, ClientId, ClientMessage, ControlMessage, CoreError, DeleteMode, DirListing, DocEvent,
     DocSnapshot, EntryKind, Epoch, ErrorCode, ErrorKind, Event, FileEntry, FileId, FileKind,
-    FileList, FileRef, Fragment, LineageId, LinkKind, LinkOrigin, LinkRef, LinkSuggestion,
-    LinkTarget, ListedFile, Mention, Origin, Outcome, PROTOCOL_VERSION, RenameOptions, Reply,
-    Request, RequestId, Resolution, ResolvedTarget, Role, SearchHit, ServerMessage, SessionId,
-    Snippet, SnippetMark, Span, StorageCaps, StorageSpec, SubscriptionId, SuggestionKind,
-    TabMessage, TagCount, TaskRef, Timestamp, UploadId, VaultId, VaultInfo, VaultOptions,
-    VaultPath, VaultState, VaultSummary,
+    FileList, FileRef, Fragment, GraphEdge, GraphNode, GraphNodeKind, GraphOptions, LineageId,
+    LinkKind, LinkOrigin, LinkRef, LinkSuggestion, LinkTarget, ListedFile, Mention, Origin,
+    Outcome, PROTOCOL_VERSION, RenameOptions, Reply, Request, RequestId, Resolution,
+    ResolvedTarget, Role, SearchHit, ServerMessage, SessionId, Snippet, SnippetMark, Span,
+    StorageCaps, StorageSpec, SubscriptionId, SuggestionKind, TabMessage, TagCount, TaskRef,
+    Timestamp, UploadId, VaultGraph, VaultId, VaultInfo, VaultOptions, VaultPath, VaultState,
+    VaultSummary,
 };
 use crate::markdown::{NoteMetadata, parse_note};
 
@@ -331,6 +332,12 @@ pub fn requests() -> Vec<Request> {
             query: "\"to do\" 会議".to_owned(),
             limit: 50,
         },
+        Request::Graph {
+            options: GraphOptions {
+                tag: Some("#project".to_owned()),
+                ..GraphOptions::default()
+            },
+        },
         Request::ResolveLinks {
             from: file_id(),
             targets: vec![LinkTarget {
@@ -468,6 +475,30 @@ pub fn replies() -> Vec<Reply> {
                 title: "Café 日本".to_owned(),
                 snippet: snippet(),
             }],
+        },
+        Reply::Graph {
+            value: VaultGraph {
+                nodes: vec![
+                    GraphNode {
+                        kind: GraphNodeKind::Note,
+                        id: Some(file_id()),
+                        path: Some(path("Notes/a.md")),
+                        label: "a".to_owned(),
+                    },
+                    GraphNode {
+                        kind: GraphNodeKind::Unresolved,
+                        id: None,
+                        path: None,
+                        label: "Nowhere".to_owned(),
+                    },
+                ],
+                edges: vec![GraphEdge {
+                    source: 0,
+                    target: 1,
+                    links: 2,
+                    embeds: 1,
+                }],
+            },
         },
         Reply::ResolvedTargets {
             value: vec![

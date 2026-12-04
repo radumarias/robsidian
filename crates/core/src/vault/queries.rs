@@ -7,10 +7,11 @@
 
 use super::Vault;
 use crate::api::{
-    AliasRef, FileId, FileRef, Heading, LinkRef, Mention, SearchHit, TagCount, TaskRef,
+    AliasRef, FileId, FileRef, GraphOptions, Heading, LinkRef, Mention, SearchHit, TagCount,
+    TaskRef, VaultGraph,
 };
 use crate::error::Result;
-use crate::index::query;
+use crate::index::{graph, query};
 
 impl Vault {
     /// The links, embeds and property links in other notes that resolve to this file, in
@@ -127,6 +128,17 @@ impl Vault {
     pub async fn search(&self, query: String, limit: u32) -> Result<Vec<SearchHit>> {
         self.query_index(move |c| query::search(c, &query, limit))
             .await
+    }
+
+    /// The vault as a graph: its files and the links between them, shaped by `options`
+    /// (row P5-06). Deterministic: nodes in path order, then unresolved targets by name,
+    /// edges by `(source, target)`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Closed`](crate::Error::Closed).
+    pub async fn graph(&self, options: GraphOptions) -> Result<VaultGraph> {
+        self.query_index(move |c| graph::graph(c, &options)).await
     }
 
     /// The id a query asks about, as its keeper.

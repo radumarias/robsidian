@@ -961,6 +961,15 @@ fn index_queries_are_served_through_the_dispatcher() {
         panic!("hits")
     };
     assert_eq!(value[0].title, "Target");
+    let Reply::Graph { value } = f.ok(Request::Graph {
+        options: crate::api::GraphOptions::default(),
+    }) else {
+        panic!("graph")
+    };
+    let nodes: Vec<_> = value.nodes.iter().map(|n| n.label.as_str()).collect();
+    assert_eq!(nodes, ["Source", "Target", "Nowhere"]);
+    let edges: Vec<_> = value.edges.iter().map(|e| (e.source, e.target)).collect();
+    assert_eq!(edges, [(0, 1), (0, 2)]);
 
     // An id the vault does not know is not found; with no vault open, so is the vault.
     let missing = crate::protocol::samples::other_file_id();
