@@ -67,15 +67,8 @@ pub(crate) enum Decoded {
 
 const BOM: &[u8] = b"\xEF\xBB\xBF";
 
-/// Bytes to canonical text: BOM removed, every `\r\n`, `\r` and `\n` made `\n`.
-pub(crate) fn decode(bytes: &[u8]) -> Decoded {
-    let (bom, rest) = match bytes.strip_prefix(BOM) {
-        Some(rest) => (true, rest),
-        None => (false, bytes),
-    };
-    let Ok(s) = core::str::from_utf8(rest) else {
-        return Decoded::NotUtf8;
-    };
+/// Every `\r\n`, lone `\r` and `\n` made `\n`, with the ending each break had.
+fn breaks(s: &str) -> (String, Vec<Eol>) {
     let mut text = String::with_capacity(s.len());
     let mut endings = Vec::new();
     let mut chars = s.chars().peekable();
@@ -97,6 +90,25 @@ pub(crate) fn decode(bytes: &[u8]) -> Decoded {
             c => text.push(c),
         }
     }
+    (text, endings)
+}
+
+/// A text with its line breaks made `\n`, as [`decode`] makes them: what text from
+/// elsewhere (an agent tool's arguments) is matched against a note's canonical text with.
+pub(crate) fn canonical_breaks(s: &str) -> String {
+    breaks(s).0
+}
+
+/// Bytes to canonical text: BOM removed, every `\r\n`, `\r` and `\n` made `\n`.
+pub(crate) fn decode(bytes: &[u8]) -> Decoded {
+    let (bom, rest) = match bytes.strip_prefix(BOM) {
+        Some(rest) => (true, rest),
+        None => (false, bytes),
+    };
+    let Ok(s) = core::str::from_utf8(rest) else {
+        return Decoded::NotUtf8;
+    };
+    let (text, endings) = breaks(s);
     let count = |e: Eol| endings.iter().filter(|x| **x == e).count();
     let (lf, crlf, cr) = (count(Eol::Lf), count(Eol::CrLf), count(Eol::Cr));
     let eol = if lf >= crlf && lf >= cr {

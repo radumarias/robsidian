@@ -246,6 +246,12 @@ pub(crate) async fn after_change(
     {
         cx.warn(&error);
     }
+    // The proposals of notes deleted for good go with them (agent-tools.md).
+    if cx.check_writable(m).is_ok()
+        && let Err(error) = super::propose::purge_deleted(m).await
+    {
+        cx.warn(&error);
+    }
     let delta = core::mem::take(&mut m.track.unemitted);
     let events = super::events::diff(m, &m.track.emitted, &delta, &origin);
     if incview::checks() {

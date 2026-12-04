@@ -12,10 +12,13 @@ workspace = true
 
 [features]
 # Features add code and never change behaviour (docs/design/core-api.md, "Feature flags").
-# `rt-tokio`, `fs`, `uniffi`, `agent` and `sync` are added by the rows that add their code.
+# `rt-tokio`, `fs`, `uniffi` and `sync` are added by the rows that add their code.
 ts = ["dep:ts-rs", "ts-rs/indexmap-impl"]
 # Test tools: `MemoryStorage`'s fault tools, `ManualEnv`, the storage conformance suite.
 test-util = ["dep:futures-executor"]
+# The agent's tools (docs/design/agent-tools.md). No dependencies yet: P3-07 adds Rig and
+# rig-durable. The proposal store and the `Vault` methods are not behind it.
+agent = []
 
 [dependencies]
 async-channel = "=2.5.0"
@@ -64,7 +67,7 @@ web-sys = { version = "=0.3.107", features = [
 
 [dev-dependencies]
 # The integration tests use the `test-util` tools.
-robsidian-core = { path = ".", features = ["test-util"] }
+robsidian-core = { path = ".", features = ["test-util", "agent"] }
 insta = "=1.49.0"
 serde_json = { version = "=1.0.154", features = ["preserve_order"] }
 

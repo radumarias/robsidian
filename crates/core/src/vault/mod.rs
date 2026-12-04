@@ -27,6 +27,8 @@ mod oplog;
 mod ops;
 mod outside;
 pub(crate) mod persist;
+pub(crate) mod proposals;
+mod propose;
 mod queries;
 mod relink;
 pub(crate) mod replica;
@@ -52,6 +54,10 @@ use crate::error::{Error, Result};
 use crate::storage::{SqliteStorage, SqliteVault, StateStore, Storage};
 
 pub use doc::{DocEventStream, DocSession};
+pub use propose::{
+    EditRequest, MAX_EDITS, MAX_HUNKS, MAX_KEY_BYTES, MAX_NEW_BYTES, MAX_NOTE_BYTES,
+    MAX_OPEN_PER_NOTE, MAX_OPEN_PER_VAULT, MAX_SUMMARY_CHARS, TextEdit,
+};
 pub use subscription::Subscription;
 
 /// How many events a subscription queues before it lags.
@@ -713,6 +719,92 @@ impl Vault {
         doc::open(self, id).await
     }
 
+    /// Proposes an edit of a note for the user to review (docs/design/agent-tools.md): the
+    /// change is made on a copy of the note's Yjs document and stored as a proposal. The
+    /// note is not changed until [`Vault::accept_edit`]; the one change this call may make
+    /// to it is the merge of an outside change to its file, as any read makes. Agent tools
+    /// call it, with the tool call's idempotency key: a key that comes again with the same
+    /// arguments returns the proposal it made.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Closed`]; [`Error::NotFound`], `notANote` and `notEditable` as for
+    /// [`Vault::read_text`]; [`Error::Denied`] with `outOfReach` for a note under a hidden
+    /// path, `tooManyProposals` past the caps, `readOnlyVault`; [`Error::Invalid`] with
+    /// `editNotFound`, `editAmbiguous`, `editOverlap` (the edits' indexes in the target),
+    /// `editNoChange`, `editTooLarge`, `keyReused`.
+    pub async fn propose_edit(
+        &self,
+        id: FileId,
+        request: EditRequest,
+        key: Option<String>,
+    ) -> Result<crate::api::ProposedEdit> {
+        self.inner.check_open()?;
+        self.inner
+            .run(move |cx| async move { propose::propose(&cx, id, request, key).await })
+            .await
+    }
+
+    /// One proposed edit, with its stale hunks worked out against the note as it is.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Closed`]; [`Error::NotFound`] (`proposal`).
+    pub async fn proposal(&self, id: crate::api::ProposalId) -> Result<crate::api::ProposedEdit> {
+        self.inner.check_open()?;
+        self.inner
+            .run(move |cx| async move { propose::get(&cx, id).await })
+            .await
+    }
+
+    /// Every proposed edit kept, or one note's, oldest first.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Closed`].
+    pub async fn proposals(&self, file: Option<FileId>) -> Result<Vec<crate::api::ProposedEdit>> {
+        self.inner.check_open()?;
+        self.inner
+            .run(move |cx| async move { propose::list(&cx, file).await })
+            .await
+    }
+
+    /// Accepts every open hunk of a proposal: merges them into the note as it is now, with
+    /// origin [`Origin::Agent`](crate::api::Origin::Agent). All or nothing: when the note changed where a hunk
+    /// applies, nothing is written. Accepting a closed proposal returns it as it is.
+    /// (Accepting part of a proposal is P3-09's, on the same flow.)
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Closed`]; [`Error::NotFound`] (`proposal`, or `file` when the note is
+    /// gone); [`Error::Conflict`] (`proposalStale`, the stale hunks' indexes in the
+    /// target); [`Error::Denied`] (`readOnlyVault`, `notEditable`, `outOfReach`).
+    pub async fn accept_edit(
+        &self,
+        id: crate::api::ProposalId,
+    ) -> Result<crate::api::ProposedEdit> {
+        self.inner.check_open()?;
+        self.inner
+            .run(move |cx| async move { propose::accept(&cx, id, None).await })
+            .await
+    }
+
+    /// Rejects every open hunk of a proposal and closes it. The note is not touched.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Closed`]; [`Error::NotFound`] (`proposal`); [`Error::Denied`]
+    /// (`readOnlyVault`).
+    pub async fn reject_edit(
+        &self,
+        id: crate::api::ProposalId,
+    ) -> Result<crate::api::ProposedEdit> {
+        self.inner.check_open()?;
+        self.inner
+            .run(move |cx| async move { propose::reject(&cx, id).await })
+            .await
+    }
+
     /// A new stream of vault events. Ends (`None`) once the vault closes.
     #[must_use]
     pub fn subscribe(&self) -> Subscription {
@@ -878,6 +970,14 @@ mod send_tests {
             assert_send(&v.rename_folder(p.clone(), p.clone(), options));
             assert_send(&v.delete_folder(p.clone(), DeleteMode::Permanent));
             assert_send(&v.open_doc(id));
+            let proposal = crate::api::ProposalId::parse("0b9f6a2e-6f1c-4d0e-9a51-2c7f3e8b1d44");
+            if let Ok(proposal) = proposal {
+                assert_send(&v.propose_edit(id, EditRequest::default(), None));
+                assert_send(&v.proposal(proposal));
+                assert_send(&v.proposals(Some(id)));
+                assert_send(&v.accept_edit(proposal));
+                assert_send(&v.reject_edit(proposal));
+            }
             assert_send(&sub.next());
             assert_send(&s.events().next());
             assert_send(&s.apply_update(lineage, Vec::new()));

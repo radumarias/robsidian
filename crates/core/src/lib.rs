@@ -19,9 +19,12 @@
 //! in an in-memory SQLite database (row P1-04a).
 //! [`query`] parses the search language into an AST, or into errors with positions (row P5-01b).
 //! [`protocol`] decodes and answers the worker protocol's messages (row P0-05a).
+//! `agent` (feature `agent`) holds the agent's tools and the boundary they keep (row P3-06a).
 
 #![deny(clippy::await_holding_lock, clippy::await_holding_refcell_ref)]
 
+#[cfg(feature = "agent")]
+pub mod agent;
 pub mod api;
 pub mod env;
 pub mod error;

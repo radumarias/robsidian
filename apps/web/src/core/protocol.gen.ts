@@ -47,6 +47,15 @@ export type FileId = string;
 export type LineageId = string;
 
 /**
+ * One proposed edit of an agent tool (docs/design/agent-tools.md). Random, local to
+ * this device, never synced, never shown to the model.
+ *
+ * 128 bits in UUID version 4 layout (122 random bits), written as a lowercase
+ * hyphenated string of 36 characters. Only that canonical form parses.
+ */
+export type ProposalId = string;
+
+/**
  * Chosen by the client, unique per [`ClientId`]. The core keys requests by
  * `(ClientId, RequestId)`.
  */
@@ -1105,6 +1114,89 @@ range: Span | null, };
 export type SuggestionKind = "note" | "alias" | "heading" | "block";
 
 /**
+ * One part of a proposal: a range of the base text and the text that takes its place.
+ * It never shares a line with another hunk.
+ */
+export type EditHunk = { 
+/**
+ * 0-based, stable for the proposal's life.
+ */
+index: number, 
+/**
+ * 1-based line of `start` in the base text.
+ */
+line: number, 
+/**
+ * Start of the UTF-16 range of the base text the hunk replaces.
+ */
+start: number, 
+/**
+ * End of that range, exclusive.
+ */
+end: number, 
+/**
+ * The base text in `[start, end)`.
+ */
+removed: string, 
+/**
+ * The text that takes its place.
+ */
+inserted: string, 
+/**
+ * The base text from the start of `line` to `start`.
+ */
+lead: string, 
+/**
+ * The base text from `end` to the end of its line, without the line break. When `end`
+ * is at a line's start, the whole of that line.
+ */
+trail: string, 
+/**
+ * Where it stands.
+ */
+state: HunkState, };
+
+/**
+ * Where a hunk stands. `Stale` is worked out when the proposal is read: the note changed
+ * where the hunk applies since it was proposed.
+ */
+export type HunkState = "open" | "stale" | "accepted" | "rejected";
+
+/**
+ * An edit an agent tool proposed for one note. The note is not changed until the user
+ * accepts it.
+ */
+export type ProposedEdit = { 
+/**
+ * The proposal.
+ */
+id: ProposalId, 
+/**
+ * The note it edits.
+ */
+fileId: FileId, 
+/**
+ * The note's path now, or the path it had when the edit was proposed.
+ */
+path: VaultPath, 
+/**
+ * When it was proposed.
+ */
+created: Timestamp, 
+/**
+ * The model's own words about the edit. Untrusted: shown as plain text.
+ */
+summary: string | null, 
+/**
+ * Its hunks, in text order.
+ */
+hunks: Array<EditHunk>, 
+/**
+ * Every hunk accepted or rejected.
+ */
+closed: boolean, };
+
+/**
  * A change to an open document from any origin other than the session's own editor.
  * Never dropped.
  */
@@ -1600,12 +1692,12 @@ detail: string | null, };
  *
  * | Kind | Codes |
  * |---|---|
- * | `notFound` | `file`, `folder`, `session`, `subscription`, `vault`, `upload` |
+ * | `notFound` | `file`, `folder`, `session`, `subscription`, `vault`, `upload`, `proposal` |
  * | `alreadyExists` | `file`, `folder`, `vault` |
- * | `invalid` | `pathEmpty`, `pathSegment`, `pathNotUtf8`, `idMalformed`, `notANote`, `updateMalformed`, `badMessage`, `vaultMismatch`, `notADirectory`, `isADirectory`, `notEmpty`, `pathRejected`, `nameTooLong`, `nameCollision`, `notABoard`, `badBoardEdit` |
- * | `conflict` | `changedInStorage`, `lineageChanged`, `boardChanged`, `conflictCopy`, `collisionRenamed`, `resurrected`, `massDeleteHeld` |
+ * | `invalid` | `pathEmpty`, `pathSegment`, `pathNotUtf8`, `idMalformed`, `notANote`, `updateMalformed`, `badMessage`, `vaultMismatch`, `notADirectory`, `isADirectory`, `notEmpty`, `pathRejected`, `nameTooLong`, `nameCollision`, `notABoard`, `badBoardEdit`, `editNotFound`, `editAmbiguous`, `editOverlap`, `editNoChange`, `editTooLarge`, `keyReused` |
+ * | `conflict` | `changedInStorage`, `lineageChanged`, `boardChanged`, `proposalStale`, `conflictCopy`, `collisionRenamed`, `resurrected`, `massDeleteHeld` |
  * | `unsupported` | `unknownRequest`, `capability`, `protocolVersion` |
- * | `denied` | `readOnlyVault`, `permissionLost`, `permissionDenied`, `notEditable` |
+ * | `denied` | `readOnlyVault`, `permissionLost`, `permissionDenied`, `notEditable`, `outOfReach`, `tooManyProposals` |
  * | `closed` | `vaultClosed` |
  * | `busy` | `vaultInUse` |
  * | `interrupted` | `leaderChanged` |
@@ -1617,7 +1709,7 @@ detail: string | null, };
  * `conflictCopy`, `collisionRenamed`, `resurrected` and `massDeleteHeld` only ride on a
  * `Warning` event: no request fails with them.
  */
-export type ErrorCode = "file" | "folder" | "session" | "subscription" | "vault" | "upload" | "pathEmpty" | "pathSegment" | "pathNotUtf8" | "idMalformed" | "notANote" | "updateMalformed" | "badMessage" | "vaultMismatch" | "notADirectory" | "isADirectory" | "notEmpty" | "pathRejected" | "nameTooLong" | "nameCollision" | "notABoard" | "badBoardEdit" | "changedInStorage" | "lineageChanged" | "boardChanged" | "conflictCopy" | "collisionRenamed" | "resurrected" | "massDeleteHeld" | "unknownRequest" | "capability" | "protocolVersion" | "readOnlyVault" | "permissionLost" | "permissionDenied" | "notEditable" | "vaultClosed" | "vaultInUse" | "leaderChanged" | "cancelled" | "io" | "quotaExceeded" | "noSpace" | "locked" | "yjsUpdate" | "pathMap" | "stateStore" | "bug" | "panic" | "other";
+export type ErrorCode = "file" | "folder" | "session" | "subscription" | "vault" | "upload" | "proposal" | "pathEmpty" | "pathSegment" | "pathNotUtf8" | "idMalformed" | "notANote" | "updateMalformed" | "badMessage" | "vaultMismatch" | "notADirectory" | "isADirectory" | "notEmpty" | "pathRejected" | "nameTooLong" | "nameCollision" | "notABoard" | "badBoardEdit" | "editNotFound" | "editAmbiguous" | "editOverlap" | "editNoChange" | "editTooLarge" | "keyReused" | "changedInStorage" | "lineageChanged" | "boardChanged" | "proposalStale" | "conflictCopy" | "collisionRenamed" | "resurrected" | "massDeleteHeld" | "unknownRequest" | "capability" | "protocolVersion" | "readOnlyVault" | "permissionLost" | "permissionDenied" | "notEditable" | "outOfReach" | "tooManyProposals" | "vaultClosed" | "vaultInUse" | "leaderChanged" | "cancelled" | "io" | "quotaExceeded" | "noSpace" | "locked" | "yjsUpdate" | "pathMap" | "stateStore" | "bug" | "panic" | "other";
 
 /**
  * The kind of an error. A client treats a kind it does not know as `internal`.

@@ -13,6 +13,7 @@ ClientId
 Epoch
 FileId
 LineageId
+ProposalId
 RequestId
 SessionId
 SubscriptionId
@@ -82,6 +83,11 @@ LinkSuggestion
 Resolution
 ResolvedTarget
 SuggestionKind
+
+# Proposed edits (P3-06a)
+EditHunk
+HunkState
+ProposedEdit
 
 # Documents
 DocEvent

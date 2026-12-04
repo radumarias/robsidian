@@ -127,6 +127,12 @@ uuid_id! {
     LineageId
 }
 
+uuid_id! {
+    /// One proposed edit of an agent tool (docs/design/agent-tools.md). Random, local to
+    /// this device, never synced, never shown to the model.
+    ProposalId
+}
+
 macro_rules! hex_id {
     ($(#[$doc:meta])* $name:ident, $len:literal) => {
         $(#[$doc])*

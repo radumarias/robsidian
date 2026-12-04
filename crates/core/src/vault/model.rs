@@ -183,6 +183,9 @@ pub(crate) struct Tracking {
     pub(crate) index_built: bool,
     /// Stored remembered registers that did not decode were warned about.
     pub(crate) remembered_warned: bool,
+    /// The agent's proposed edits: which are open, and which notes have any
+    /// (docs/design/agent-tools.md).
+    pub(crate) proposals: super::proposals::Track,
 }
 
 /// The probe a test-only check fires when an entry left out of the snapshot has a file or
@@ -590,6 +593,10 @@ impl Model {
             })
             .collect();
         let mirror: Vec<Mirror> = rows.iter().map(Mirror::of).collect();
+        let proposals: Vec<_> = rows
+            .iter()
+            .filter_map(super::proposals::Change::of)
+            .collect();
         self.mark_for_index(&touched);
         let signals = note_signals(&rows);
         let result = self.state.write(move |tx| persist::run(tx, rows)).await;
@@ -620,6 +627,9 @@ impl Model {
         }
         for (id, record) in &done.written {
             self.put_record(*id, record.clone());
+        }
+        for change in proposals {
+            self.track.proposals.mirror(change);
         }
         for (id, signal) in signals {
             self.signal(id, &signal);
@@ -955,6 +965,11 @@ impl Mirror {
             | Row::SetCandidate { .. }
             | Row::OpBegin(_)
             | Row::OpEnd(_)
+            | Row::PutProposal(_)
+            | Row::ProposalStates { .. }
+            | Row::PurgeProposals(_)
+            | Row::PruneProposals(_)
+            | Row::RekeyProposals(..)
             | Row::WriteFile { .. } => Self::None,
         }
     }
