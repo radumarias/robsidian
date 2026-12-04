@@ -1150,7 +1150,7 @@ P1-16b's measurements, the misses and their owners are in
 | Peak Wasm memory above a warm SQLite page cache while reading or writing an attachment of any size | 4 MB | | Bounded by the chunk, flush and range size, not the file size: a writer flushes every 2 MB (`FLUSH_BYTES`), export reads 2 MB ranges (P1-15c). The page cache fills once and is not counted (P1-17 gate); P1-15c caps it at 4 MB on the browser connection (`sqlite-wasm-rs` defaults to 16 MB) |
 | Database size against the bytes of all files | at most 1.3 times | | Page and chunk overhead; checked by `perf_browser` on the 5,000-note vault: 16 KB pages and a rowid chunk table (P1-15c) |
 | Export throughput, worker to zip | 30 MB/s | | `ReadFileRange` in 2 MB ranges (P1-15c) |
-| Leader takeover until requests flow again | 250 ms plus the open | | P0-S1: 60 to 94 ms for the lock |
+| Leader takeover until requests flow again | 250 ms plus the open | | P0-S1: 60 to 94 ms for the lock. Measured by P1-01d: 23 to 35 ms plus the open (`e2e/two-tabs.mjs`) |
 
 "Durable" in every row means the change survives a kill of the process. On the web an
 edit is durable once its group commit is done, not after `write_debounce_ms`: the
@@ -1349,7 +1349,8 @@ or was silent. Each change is applied above.
 Not done in P1-01b, and still open: Firefox and WebKit runs (open question 4), the list of
 browsers without sync access handles in private windows (open question 5), the web
 registry in IndexedDB, and the Web Lock and channels of the opening sequence (worker side).
-P1-01c built the registry and the Web Lock; the channels are still open.
+P1-01c built the registry and the Web Lock; P1-01d built the channels, the followers and
+leader takeover ([worker-protocol.md](worker-protocol.md#what-p1-01d-built)).
 
 ## Changes made by P1-02b
 
@@ -1375,7 +1376,7 @@ P1-01c wired the web registry and the opening sequence through the worker
 | # | Was | Now | Why |
 |---|---|---|---|
 | 1 | `CreateVault`: add the `creating` row, then take the vault lock; the creating tab is the leader | Take the lock, add the row, make the database, release, mark `ready`; the client then sends `OpenVault` | A listing between the row and the lock would take the row for a crash's leftover and delete it; one open path for every vault |
-| 2 | Step 1, ask for the Web Lock | `OpenVault` waits for it up to 2 s and then answers `busy`/`vaultInUse` | A reloaded tab's old worker may hold it for a moment; followers are not built yet |
+| 2 | Step 1, ask for the Web Lock | `OpenVault` waits for it up to 2 s and then answers `busy`/`vaultInUse` | A reloaded tab's old worker may hold it for a moment; followers are not built yet. P1-01d replaced it: a tab that cannot have the lock follows, and queues for it ([worker-protocol.md](worker-protocol.md#what-p1-01d-built)) |
 | 3 | The registry steps in the worker, unspecified between Rust and TypeScript | IndexedDB and the Web Locks in the worker glue (`apps/web/src/core/vaultHost.ts`); the steps in the core's dispatcher through `protocol::Host` | Browser APIs stay in the glue; the steps are tested natively |
 | 4 | "At start, a tab ... finishes the delete" | Done by every `ListVaults` | The picker lists vaults at start |
 

@@ -232,7 +232,13 @@ export class NoteSession {
     if (error instanceof CoreRequestError) {
       // A `Reset` follows a stale lineage or a failed commit; a new epoch reopens the session
       // and resyncs by state vector. Either way the update is sent again or replaced.
-      if (error.code === "lineageChanged" || error.kind === "interrupted" || error.kind === "storage") return;
+      if (error.code === "lineageChanged" || error.kind === "storage") return;
+      if (error.kind === "interrupted") {
+        // The leader tab went away: the session is gone with its core. Edits wait for the
+        // reopen, whose state-vector diff sends them again.
+        this.session = null;
+        return;
+      }
       // The session or the vault is gone (a closed tab, a closed vault).
       if (error.kind === "notFound" || error.kind === "closed") return;
     }

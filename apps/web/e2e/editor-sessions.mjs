@@ -2,8 +2,8 @@
 // text" end to end, through the real core in its worker: one note open in two editor panes
 // (split view), each its own document session in the core. Both type with real keystrokes,
 // they converge, and undo in one pane removes only that pane's own text, in both panes.
-// Multi-tab forwarding between browser tabs is not built yet, so the two "tabs" are two
-// editors in one page; to the core they are two sessions on one note, as two tabs would be.
+// Here the two "tabs" are two editors in one page; to the core they are two sessions on one
+// note, as two browser tabs are. Two real browser tabs are checked by e2e/two-tabs.mjs (P1-01d).
 //
 // The note is in a real vault in OPFS: the test creates the vault from the picker and
 // Welcome.md in it, as a user would.
