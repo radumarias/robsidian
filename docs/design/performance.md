@@ -21,6 +21,244 @@ Vault: `synthetic_vault(5_000, 42)` (index.md, [Budgets](index.md#budgets)). It 
 5,000 notes in 50 folders, 13 MB of text and 250 attachments. The app check adds
 `Hub.md`, which 200 of the notes link to, and `Long.md`, a 20 KB note.
 
+Row P5-09b (issue #105) measured every budget again, across the web and the native core,
+fixed three causes it found, and wrote one script that prints the whole table. Its
+results come first, in [Across web and desktop (P5-09b)](#across-web-and-desktop-p5-09b);
+the sections after it are P1-16b's and P1-15c's, kept as they wrote them.
+
+## Across web and desktop (P5-09b)
+
+Row P5-09b (issue #105). Done when: "Budgets are met, or each miss is listed."
+
+**Summary.** Of the 30 budgets the design notes set, 21 are met, 4 are missed and 5 cannot
+be measured yet, because what they measure is not built. The misses are export throughput
+and three of live preview's. P1-16b's other live preview miss, the p95 of a plugin rebuild,
+is met now, and the native index build, which failed its own timing test in two of three
+runs before this row, is met with room. Every miss below has a cause from a profile and a
+proposed follow-up; none is a regression since P1-15c.
+
+**Machine.** The same kind of build container as P1-16b: 4 cores of an Intel Xeon at
+2.3 GHz, 15 GB of memory, Linux, no GPU, shared with another session's builds (load 0.3 to 1.8
+while measuring). Chromium 158 (Playwright's build 1243) headless, with software rendering.
+Release builds of the core; `wasm-opt` is not installed, so the Wasm module is not
+size-optimized. This is not the reference laptop, which the owner has not named yet
+(gate-p1.md, O2).
+
+**What "desktop" is here.** The desktop shell is a placeholder (`crates/desktop` prints a
+greeting; the GPUI shell is P2-02a and the editor webview P2-03), and native storage is in
+memory until P2-04. So the desktop column is the native core on Linux, through its timing
+tests: the index, a reopen and `create_note`. The native storage budgets wait for P2-04.
+
+**How it was measured.** One command runs every harness and prints the table below:
+
+```
+pnpm --filter web build    # the app and a release core; the app harnesses need it
+node scripts/perf-budgets.mjs --run all --runs 3 --logs <dir>
+```
+
+`--run` takes any of `native`, `index`, `storage`, `app`, `live` and `takeover`, and a
+later call with the same `--logs` adds to the runs already there; without `--run` it only
+prints. Each cell is the range over the runs; a budget is a miss when any run is over it.
+The harnesses are the ones listed in [How to reproduce](#how-to-reproduce).
+
+### The budgets
+
+Three runs of each harness on the final branch.
+
+| Budget | Source | Measured | Result |
+|---|---|---|---|
+| **Index** | | | |
+| Build the index, 5,000 notes: web 3 s | [index.md](index.md#budgets) | 1,653 to 1,803 ms | met |
+| Build the index, 5,000 notes: native 1.5 s | [index.md](index.md#budgets) | 1,052 to 1,291 ms (before this row: 1,464 to 1,506 ms) | met |
+| Index phase of a reopen: web 5 s | [index.md](index.md#budgets) | 2,378 to 2,803 ms | met |
+| Whole reopen to `Ready`: native 3 s | [index.md](index.md#budgets) | 1,853 to 2,712 ms | met |
+| One edit of a 20 KB note: web 8 ms | [index.md](index.md#budgets) | 4.0 to 4.6 ms | met |
+| One edit of a 20 KB note: native 4 ms | [index.md](index.md#budgets) | 1.7 to 2.3 ms | met |
+| **Storage** | | | |
+| Open the stores: web 150 ms | [storage.md](storage.md#budgets) | first open 46 to 50 ms; reopen p95 18.2 to 18.6 ms | met |
+| Open the stores: native 50 ms | [storage.md](storage.md#budgets) | | not built (P2-04) |
+| Recursive `list`, p95: web 30 ms | [storage.md](storage.md#budgets) | 20.6 to 26.2 ms | met |
+| Recursive `list`: native 150 ms warm | [storage.md](storage.md#budgets) | | not built (P2-04) |
+| `read` of a 20 KB note, p95: 2 ms | [storage.md](storage.md#budgets) | 0.15 to 0.31 ms | met |
+| Durable write of a 20 KB note with its state, p95: web 50 ms | [storage.md](storage.md#budgets) | 12.2 to 13.4 ms | met |
+| Durable write: native 25 ms | [storage.md](storage.md#budgets) | | not built (P2-04) |
+| Import 1,000 notes: web 1.5 s | [storage.md](storage.md#budgets) | 199 to 208 ms | met |
+| Import 1,000 notes: native 3 s | [storage.md](storage.md#budgets) | | not built (P2-04) |
+| Rename a folder of 1,000 notes, storage part: 10 ms | [storage.md](storage.md#budgets) | 5.7 to 6.7 ms | met |
+| Outside edit to `StorageEvent`: native 500 ms | [storage.md](storage.md#budgets) | | not built (the watcher, P2-04) |
+| Wasm memory above a warm page cache, writing a 32 MB attachment: 4 MB | [storage.md](storage.md#budgets) | +2.62 MB | met |
+| The same, reading it in 2 MB ranges: 4 MB | [storage.md](storage.md#budgets) | +2.36 MB | met |
+| Database size: at most 1.3 times the files | [storage.md](storage.md#budgets) | 1.167 times | met |
+| Export throughput, worker to zip: 30 MB/s | [storage.md](storage.md#budgets) | the app's export, click to download: 5.9 to 7.4 MB/s (before this row: 2.3 to 2.4 MB/s). The worker's reads alone: 34 to 37 MB/s | **miss** |
+| Leader takeover: 250 ms plus the open | [storage.md](storage.md#budgets), [worker-protocol.md](worker-protocol.md) | 14 to 16 ms plus the open (106 to 108 ms) | met |
+| **Live preview, a 10,000-line note** | | | |
+| Frame work while scrolling, p95: under 16.7 ms | [live-preview.md](live-preview.md#performance-budget) | 3.1 to 4.1 ms | met |
+| Dropped frames while scrolling: none | [live-preview.md](live-preview.md#performance-budget) | 1 to 2 of about 2,070 | **miss** |
+| One view plugin rebuild, p95: 1 ms | [live-preview.md](live-preview.md#performance-budget) | 0.5 to 0.6 ms (P1-16b: 1.1 ms) | met |
+| One view plugin rebuild, max: 6 ms (5 ms parse plus 1 ms) | [live-preview.md](live-preview.md#performance-budget) | 5.4, 6.8 and 18.6 ms | **miss** |
+| One view plugin rebuild while typing, max: 2 ms | [live-preview.md](live-preview.md#performance-budget) | 0.3 to 1.2 ms | met |
+| Block walk over 10,000 lines, per edit: 2 ms | [live-preview.md](live-preview.md#performance-budget) | median 1.0 to 1.3 ms (the unit test, `LP_BENCH=1`; not in the script) | met |
+| Long tasks while scrolling: none | [live-preview.md](live-preview.md#performance-budget) | 1 in each run, 64 to 122 ms | **miss** |
+| **Document model** | | | |
+| `create_note` at 5,000 notes: native under 5 ms | [document-model-impl-plan.md](document-model-impl-plan.md#incremental-vault-view-p1-02f) | 1.1 to 1.5 ms a call | met |
+
+21 met, 4 missed, 5 not measured. The script prints the same rows, with the web's open of
+the stores split in two and without the block walk, which its unit test checks. The live preview misses come from the same cause (below); the frame work
+budget, which is P1-06a's check, is met with five times its margin.
+
+### Fixes made in this row
+
+1. **Export: deflate sized to the file** (`apps/web/src/export/zip.ts`).
+   - A CPU profile of the page during an export showed 3.5 of its 4.7 s in fflate's
+     deflate. A streamed `ZipDeflate` does not know the file's size, so it sizes its hash
+     table for its 96 KB input buffer: 2^18 entries, 512 KB zeroed for each of 5,252
+     files. Its one-shot `deflateSync` picks the table by the input's size (2^12 entries
+     for a 2.6 KB note).
+   - Each file now gets the memory level `deflateSync` would pick for its listed size.
+     The zip is the same size (5.6 MB); deflating the vault in Chromium went
+     from 2.1 to 2.2 s to 0.9 s.
+2. **Export: small files are read ahead** (the same file).
+   - Reads of the next small files (each under one 2 MB range, at most 64 files and 2 MB in
+     flight) are sent before their turn, so the worker reads while the page deflates. A
+     file of a range or more is read in its turn as before, so neither side holds more than
+     it did (storage.md's attachment budget).
+   - On its own it changed little (5.9 to 5.7 s), because deflate was the cost; with the
+     first fix, the worker's half no longer shows in the profile.
+   - The export went from 5.7 to 5.9 s (2.3 to 2.4 MB/s) to 1.6 to 2.3 s (5.9 to 8.3 MB/s),
+     and the page's main thread is busy for that long instead of 5.7 s.
+3. **The index: ASCII text skips Unicode normalization** (`crates/core/src/api/path.rs`).
+   - A Callgrind profile of the native index build put 26 percent of its instructions in
+     `path::fold`, the NFC and case folding of every path and link target, through two
+     normalization passes even for ASCII text.
+   - ASCII is its own NFC form and its lower case is ASCII, so `fold` of ASCII text is now
+     `to_ascii_lowercase`, the same result. A unit test compares the two over every ASCII
+     character, and a property test over any text.
+4. **The index: a statement cache that holds every statement**
+   (`crates/core/src/index/mod.rs`).
+   - The same profile put 11 percent in SQLite's statement parser. The index runs more
+     distinct statements on every apply (three for each of its six row tables, plus the
+     file and full-text ones) than rusqlite's default cache of 16 holds, so the cache
+     evicted them and prepared them again for each note.
+   - The index connection now caches 64.
+
+   Fixes 3 and 4 together, natively on this machine: the build went from 1,464 to 1,506 ms
+   to 995 to 1,416 ms (six runs, on the machine shared with another session), a reopen to
+   `Ready` from 2,430 to 2,573 ms to 1,853 to 2,712 ms, and `create_note` at 5,000 notes
+   from 1.2 to 1.3 ms to 1.0 to 1.5 ms. On the web, the build is 1,653 to 1,803 ms against
+   P1-16b's 1.9 to 2.5 s, and the app reaches `Ready` after a reopen in 2.05 to 2.56 s
+   against 2.58 to 3.08 s before this row on this machine.
+
+### Misses: cause and proposed follow-up
+
+#### Export throughput (30 MB/s)
+
+**Measured.** 1.8 to 2.3 s for the vault (5,252 files, 13.5 MB), 5.9 to 7.4 MB/s, from the
+click on "Export vault as zip" to the download.
+
+**Cause.** Deflate on the page's main thread. With every file stored instead of deflated
+(a trial build, not kept), the same export takes 0.42 to 0.52 s, 26 to 32 MB/s: the
+reads, the round trips and the zip framing are now within the budget, and deflate is the
+rest, about 1 to 1.5 s. fflate deflates this vault at 14 to 15 MB/s in Chromium on this
+machine, so a single thread cannot reach 30 MB/s on small notes whatever the reads cost.
+
+**Proposed follow-up.** Deflate in workers of the page's own, two or three of them, each
+taking whole small files, with the zip assembled in order on the page. That is a new
+worker in the export, so it is listed, not made here. Or restate the budget as "worker to
+zip, before compression" (met: 26 to 32 MB/s), or offer a stored zip, which is three
+times larger for notes. The owner decides; the export is a backup the user waits for once,
+and it no longer freezes the page for six seconds.
+
+#### Live preview: a long task, dropped frames, the plugin's worst rebuild
+
+**Measured.** In each run, one long task of 64 to 122 ms, at the same point of the scroll
+(frame 929 of about 2,070, around line 4,500), and 1 or 2 dropped frames, on an idle
+machine. The plugin's worst rebuild is 5.4 to 7.0 ms in five runs and 18.6 ms in one.
+
+**Cause** (a CPU profile of the scroll, `Profiler` over CDP).
+- The long task is CodeMirror's background parse (`@codemirror/language`, its
+  `ParseWorker`) reaching the part of the note it had not parsed. In Chromium, which has
+  `navigator.scheduling.isInputPending`, it parses for up to 100 ms a slice (`Work.Slice`)
+  unless input is pending; elsewhere it stops at the idle deadline. In the profile, 74 ms
+  of the 114 ms task were the parse.
+- The other 40 ms are the transaction that hands the new tree to the editor. 18 ms of it
+  are the block renderers' state field, which walks the whole tree again and rebuilds the
+  decorations of every block in the note on every tree change, not only on an edit; the
+  rest is CodeMirror's update of the view.
+- The same task appears when the scroll is driven by real wheel events (Playwright's
+  `mouse.wheel`, a trial harness, not kept): pending input does not cut it short often
+  enough.
+- The plugin's worst rebuilds are its own 5 ms parse budget (`PARSE_BUDGET_MS`),
+  overrun by up to 2 ms: CodeMirror checks the time with `Date.now()`, in whole
+  milliseconds, between parse steps. The 18.6 ms run is one rebuild out of 422; it was not
+  caught in a profile.
+
+**Proposed follow-up**, for a live preview row (P1-06a's owner):
+- Keep the block items across tree changes that do not change the document: map them
+  through the change and walk only the newly parsed range, as live-preview.md's
+  "Limits and open questions" already proposes for edits.
+- Drive the background parse in short slices from the app (`ensureSyntaxTree` with a few
+  milliseconds, in idle callbacks), so that CodeMirror's 100 ms slice finds the work done.
+- Lower `PARSE_BUDGET_MS` to 4 ms only if the reference laptop also overruns 6 ms (gate
+  O2).
+
+### Not measured here
+
+| What | Why | The command for the owner |
+|---|---|---|
+| Every budget on the reference laptop | Not named yet (gate-p1.md, O2); the budgets are stated for it | `pnpm --filter web build && node scripts/perf-budgets.mjs --run all --runs 3 --logs perf-logs` |
+| The native core on macOS and Windows | No macOS or Windows machine here | `node scripts/perf-budgets.mjs --run native --runs 3 --logs perf-logs` |
+| The desktop app: GPUI shell, editor webview, bridge | Not built (P2-02a, P2-03). P0-S6 measured the bridge on Linux: one GTK pump, about 16 ms, a round trip | none yet |
+| Native storage budgets and the outside-edit budget | The real-folder backend and the watcher are P2-04 | none yet |
+| Firefox and Safari | Only Chromium is installed here | `BROWSER=firefox scripts/test-wasm-browser.sh --release --test perf_browser -- --nocapture`, and `BROWSER=webkit` on macOS |
+| Phones | No phone and no mobile build here | none yet; see the stand-in below |
+| Anything a GPU changes | Headless Chromium renders in software here | the reference laptop's run above |
+
+**A stand-in for a slower device.** `PERF_CPU_SLOWDOWN=4 node e2e/live-preview-perf.mjs`
+(Chromium's CPU throttle, two runs): frame work p95 44 and 61 ms, 207 and 350 dropped
+frames, and source mode's p95 32 to 34 ms. P1-06a measured 10 ms throttled. Source mode
+being slow too points at CodeMirror's rendering of a long note on a slow main thread more
+than at the renderers, and at a throttle that is not a phone. No budget covers it; it is
+the first thing to measure when phones are.
+
+### Measurements with no budget
+
+From the same runs (`perf-5000.mjs`, three runs of three opens each).
+
+| Measure | Now | P1-16b / P1-15c |
+|---|---|---|
+| Fill the vault through `createNote` | 30 s | 310 s (before P1-02f) |
+| Reopen: first paint | 76 to 116 ms | 76 to 120 ms |
+| Reopen: the file tree's first rows | 399 to 501 ms | 383 to 890 ms |
+| Reopen: `Ready` | 2.05 to 2.56 s | 2.8 to 3.6 s; 4.2 to 4.4 s (P1-15c) |
+| Wasm memory after `Ready` | 72.4 to 73.6 MB | 60.5 MB (P1-15c, 4 MB cache) |
+| Open a note: first, then | 398 to 402 ms, then 69 to 83 ms | 387 to 454, then 73 to 113 ms |
+| Typing in the 20 KB note, p95: key to frame, key to synced | 21 ms, 21 to 23 ms | 22 to 24 ms, 25 ms |
+| A keystroke in the core (`apply_update`), p95, `perf_browser` | 14.3 to 16.1 ms | 22 to 37 ms |
+| `create_note` at 5,000 notes on the web, p50, `perf_browser` | 27 to 35 ms | 69 to 83 ms |
+| File tree scroll frame, p95, every folder expanded | 17.3 to 17.8 ms | 18 to 19 ms |
+| Quick switcher: a keystroke, p95 | 38 to 51 ms | 33 to 54 ms |
+| Search: Enter to results, slowest of five | 76 to 99 ms | 37 to 106 ms |
+| Backlinks of `Hub.md`, 200 links | 93 to 97 ms | 87 to 137 ms |
+| Outline: a typed heading shown | 121 to 154 ms | 120 to 252 ms |
+| Rename `Hub.md` with 200 links rewritten | 307 to 514 ms | 316 to 442 ms |
+| Wasm module, raw and brotli | 12.8 MB, 2.05 MB | 8.09 MB, 1.54 MB |
+
+Two of these have grown since P1-15c without a budget to say whether that matters:
+- **Wasm memory after `Ready`**, 60.5 to 73 MB. Not investigated here; Wasm memory never
+  shrinks, so the peak of the scan and the index build stays.
+- **The Wasm module**, 8.1 to 12.8 MB raw, without `wasm-opt`. `perf-5000.mjs` fails above
+  16 MB. The phases since P1-16b added the query language, Kanban, properties, tasks and
+  the agent's edit tools to the core.
+
+Both are for the owner to budget, or not, before the v1 gate (P5-10).
+
+### Decisions left to this row
+
+- **Persist the index on the web?** (P1-16b, above.) Still no: `Ready` comes 2.05 to
+  2.56 s after a reopen here. Phones are not measured, so look again then.
+- **Evicting opened documents** (P1-17 gate, above): each opened document keeps 7.3 KB,
+  about 37 MB if all 5,000 were opened. Still no budget; left for phones too.
+
 ## Summary
 
 After P1-15c:
@@ -186,6 +424,9 @@ deflate on this machine give about 7 MB/s for a vault of small notes.
 **Owner:** proposed P5-09b, the cross-platform performance pass, unless the owner opens a
 row for it sooner. P1-15c's row was to measure it.
 
+**After P5-09b:** 5.9 to 7.4 MB/s. The round trips and the hash tables are fixed; deflate
+on the page is what is left. See [Across web and desktop](#across-web-and-desktop-p5-09b).
+
 ### Durable write of a 20 KB note (web, provisional 10 ms)
 
 **Measured.**
@@ -302,6 +543,11 @@ P1-06a's, which points at the shared machine more than at the code.
 max rebuild stays above 6 ms there, lower the parse budget, which is 5 ms now.
 
 **Owner:** P5-09b, the cross-platform performance pass.
+
+**After P5-09b:** the plugin rebuild's p95 is met (0.5 to 0.6 ms). The long task, the
+dropped frames and the worst rebuild remain on an idle machine; the cause is CodeMirror's
+background parse slice and the block state field, see
+[Across web and desktop](#across-web-and-desktop-p5-09b).
 
 ## Browser storage layout (P1-15c)
 
@@ -456,6 +702,8 @@ ratio and the attachment memory in every build.
 | Database size by table layout | `perf_browser` reports it; the page-size table above came from a Python `sqlite3` script over the synthetic vault, inserting each file in 256 KB chunks |
 | Export throughput, the worker's reads | `perf_browser` ("export read of ... files") |
 | Export throughput, click to download | `pnpm --filter web perf` ("export as zip") |
+| Every budget in one table (P5-09b) | `pnpm --filter web build && node scripts/perf-budgets.mjs --run all --runs 3 --logs <dir>` |
+| Deflate's share of an export | the same export with every file stored: change `STORED.test(source.path)` to `true` in `apps/web/src/export/zip.ts` for one build |
 
 `perf-5000.mjs` fills the vault through the app's own `createNote`, which takes about five
 minutes at today's `create_note` cost. With `PERF_PROFILE` the fill happens once.

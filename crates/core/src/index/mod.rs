@@ -97,6 +97,9 @@ pub struct Counts {
     pub tasks: u64,
 }
 
+/// Prepared statements kept per connection: every statement the index runs, with room.
+const STATEMENT_CACHE: usize = 64;
+
 impl Index {
     /// An empty index in memory, resolving links with `resolver`.
     ///
@@ -105,6 +108,10 @@ impl Index {
     /// SQLite could not open a database or build the schema (FTS5 missing).
     pub fn memory(resolver: Arc<dyn LinkResolver>) -> Result<Index> {
         let conn = Connection::open_in_memory()?;
+        // More distinct statements than rusqlite's default cache of 16 run on every apply
+        // (three for each table of `NOTE_TABLES`, and the file and FTS ones), so the cache
+        // evicted and prepared them again for each note: 11 percent of a build (P5-09b).
+        conn.set_prepared_statement_cache_capacity(STATEMENT_CACHE);
         conn.execute_batch(schema::SCHEMA)?;
         conn.execute_batch(&format!("PRAGMA user_version = {};", schema::VERSION))?;
         #[allow(

@@ -1152,7 +1152,7 @@ P1-16b's measurements, the misses and their owners are in
 | Outside edit to `StorageEvent` | | 500 ms | The debouncer window |
 | Peak Wasm memory above a warm SQLite page cache while reading or writing an attachment of any size | 4 MB | | Bounded by the chunk, flush and range size, not the file size: a writer flushes every 2 MB (`FLUSH_BYTES`), export reads 2 MB ranges (P1-15c). The page cache fills once and is not counted (P1-17 gate); P1-15c caps it at 4 MB on the browser connection (`sqlite-wasm-rs` defaults to 16 MB) |
 | Database size against the bytes of all files | at most 1.3 times | | Page and chunk overhead; checked by `perf_browser` on the 5,000-note vault: 16 KB pages and a rowid chunk table (P1-15c) |
-| Export throughput, worker to zip | 30 MB/s | | `ReadFileRange` in 2 MB ranges (P1-15c) |
+| Export throughput, worker to zip | 30 MB/s | | `ReadFileRange` in 2 MB ranges (P1-15c); small files read ahead, deflate sized to each file (P5-09b). Missed: 5.9 to 7.4 MB/s, the cost is deflate on the page ([performance.md](performance.md#across-web-and-desktop-p5-09b)) |
 | Leader takeover until requests flow again | 250 ms plus the open | | P0-S1: 60 to 94 ms for the lock. Measured by P1-01d: 23 to 35 ms plus the open (`e2e/two-tabs.mjs`) |
 
 "Durable" in every row means the change survives a kill of the process. On the web an
