@@ -1,0 +1,4 @@
+web/dist/
+target/
+results*.json
+__pycache__/

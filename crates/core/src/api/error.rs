@@ -49,8 +49,8 @@ pub enum ErrorKind {
 /// |---|---|
 /// | `notFound` | `file`, `folder`, `session`, `subscription`, `vault`, `upload`, `proposal` |
 /// | `alreadyExists` | `file`, `folder`, `vault` |
-/// | `invalid` | `pathEmpty`, `pathSegment`, `pathNotUtf8`, `idMalformed`, `notANote`, `updateMalformed`, `badMessage`, `vaultMismatch`, `notADirectory`, `isADirectory`, `notEmpty`, `pathRejected`, `nameTooLong`, `nameCollision`, `editNotFound`, `editAmbiguous`, `editOverlap`, `editNoChange`, `editTooLarge`, `keyReused` |
-/// | `conflict` | `changedInStorage`, `lineageChanged`, `proposalStale`, `conflictCopy`, `collisionRenamed`, `resurrected`, `massDeleteHeld` |
+/// | `invalid` | `pathEmpty`, `pathSegment`, `pathNotUtf8`, `idMalformed`, `notANote`, `updateMalformed`, `badMessage`, `vaultMismatch`, `notADirectory`, `isADirectory`, `notEmpty`, `pathRejected`, `nameTooLong`, `nameCollision`, `notABoard`, `badBoardEdit`, `editNotFound`, `editAmbiguous`, `editOverlap`, `editNoChange`, `editTooLarge`, `keyReused` |
+/// | `conflict` | `changedInStorage`, `lineageChanged`, `boardChanged`, `proposalStale`, `conflictCopy`, `collisionRenamed`, `resurrected`, `massDeleteHeld` |
 /// | `unsupported` | `unknownRequest`, `capability`, `protocolVersion` |
 /// | `denied` | `readOnlyVault`, `permissionLost`, `permissionDenied`, `notEditable`, `outOfReach`, `tooManyProposals` |
 /// | `closed` | `vaultClosed` |
@@ -94,6 +94,10 @@ pub enum ErrorCode {
     PathRejected,
     NameTooLong,
     NameCollision,
+    /// The note has no `kanban-plugin` frontmatter (P5-04b).
+    NotABoard,
+    /// A board operation names a lane or card that is not there, or has empty text.
+    BadBoardEdit,
     /// An agent edit's old text is empty or not in the note. The edit's index is in
     /// `detail`.
     EditNotFound,
@@ -110,6 +114,8 @@ pub enum ErrorCode {
     // conflict
     ChangedInStorage,
     LineageChanged,
+    /// A board edit was made against a revision the note has moved on from.
+    BoardChanged,
     /// A proposed edit cannot be accepted: the note changed where it applies. The stale
     /// hunks' indexes are in `detail`.
     ProposalStale,
@@ -185,6 +191,8 @@ impl ErrorCode {
             Self::PathRejected => "pathRejected",
             Self::NameTooLong => "nameTooLong",
             Self::NameCollision => "nameCollision",
+            Self::NotABoard => "notABoard",
+            Self::BadBoardEdit => "badBoardEdit",
             Self::EditNotFound => "editNotFound",
             Self::EditAmbiguous => "editAmbiguous",
             Self::EditOverlap => "editOverlap",
@@ -193,6 +201,7 @@ impl ErrorCode {
             Self::KeyReused => "keyReused",
             Self::ChangedInStorage => "changedInStorage",
             Self::LineageChanged => "lineageChanged",
+            Self::BoardChanged => "boardChanged",
             Self::ProposalStale => "proposalStale",
             Self::ConflictCopy => "conflictCopy",
             Self::CollisionRenamed => "collisionRenamed",

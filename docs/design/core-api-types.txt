@@ -71,6 +71,12 @@ TagCount
 TaskRef
 VaultGraph
 
+# Kanban boards (P5-04b)
+KanbanBoard
+KanbanCard
+KanbanLane
+KanbanOp
+
 # Editor link queries (P1-06c)
 Fragment
 LinkSuggestion

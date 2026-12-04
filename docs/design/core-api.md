@@ -383,6 +383,7 @@ impl Vault {
     //   files_with_tag, aliases, outline, tasks, search (index.md, "Queries")
     // P1-06c: resolve_targets, suggest_links (link-resolution.md, "For the editor")
     // P5-06: graph (index.md, "The graph")
+    // P5-04b: kanban_board, kanban_edit (kanban-format.md, "The board view")
     // P1-07, P1-09:   get_vault_data, set_vault_data
 }
 
@@ -709,8 +710,8 @@ unknown code as `other` and an unknown kind as `internal`.
 |---|---|---|
 | `notFound` | `file`, `folder`, `session`, `subscription`, `vault`, `upload`, `proposal` | no |
 | `alreadyExists` | `file`, `folder`, `vault` | no |
-| `invalid` | `pathEmpty`, `pathSegment`, `pathNotUtf8`, `idMalformed`, `notANote`, `updateMalformed`, `badMessage`, `vaultMismatch`, the proposal codes `editNotFound`, `editAmbiguous`, `editOverlap`, `editNoChange`, `editTooLarge`, `keyReused` (their `detail` holds the 0-based edit indexes, P3-06a), and from storage `notADirectory`, `isADirectory`, `notEmpty`, `pathRejected`, `nameTooLong`, `nameCollision` | no |
-| `conflict` | `changedInStorage`, `lineageChanged`, `proposalStale` (its `detail` holds the stale hunk indexes, P3-06a); in `Warning`s only: `conflictCopy`, `collisionRenamed`, `resurrected`, `massDeleteHeld` | no: the caller must refetch first |
+| `invalid` | `pathEmpty`, `pathSegment`, `pathNotUtf8`, `idMalformed`, `notANote`, `updateMalformed`, `badMessage`, `vaultMismatch`, `notABoard`, `badBoardEdit`, the proposal codes `editNotFound`, `editAmbiguous`, `editOverlap`, `editNoChange`, `editTooLarge`, `keyReused` (their `detail` holds the 0-based edit indexes, P3-06a), and from storage `notADirectory`, `isADirectory`, `notEmpty`, `pathRejected`, `nameTooLong`, `nameCollision` | no |
+| `conflict` | `changedInStorage`, `lineageChanged`, `boardChanged`, `proposalStale` (its `detail` holds the stale hunk indexes, P3-06a); in `Warning`s only: `conflictCopy`, `collisionRenamed`, `resurrected`, `massDeleteHeld` | no: the caller must refetch first |
 | `unsupported` | `unknownRequest`, `capability`, `protocolVersion` | no |
 | `denied` | `readOnlyVault` (a write on a vault opened read-only), `permissionLost` (the OS or browser revoked access; the UI asks the user to grant it again, then reopens), `permissionDenied` (the OS refused one file), `notEditable` (a note held as bytes, its file not UTF-8; also sent in a `Warning` when a note turns into one), `outOfReach` (an agent tool named a hidden path), `tooManyProposals` (the bound on open proposals, P3-06a) | no |
 | `closed` | `vaultClosed` | no |
