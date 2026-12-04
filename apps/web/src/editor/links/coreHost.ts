@@ -62,6 +62,9 @@ export function coreLinkHost(deps: CoreHostDeps): LinkHost {
     async readBytes(id) {
       return (await client.request<"readBytes">({ type: "readBytes", id })).value;
     },
+    async query(request, signal) {
+      return (await client.request<"query">({ type: "query", request }, { signal })).value;
+    },
     open(path: string, options: OpenOptions = {}) {
       if (options.heading || options.block) requestReveal({ path, heading: options.heading ?? null, block: options.block ?? null });
       deps.openNote(path, titleOf(path));

@@ -5,6 +5,7 @@ import type { SyntaxNode } from "@lezer/common";
 import { tags } from "@lezer/highlight";
 import type { SyntaxRenderer } from "../registry.ts";
 import { LivePreviewWidget } from "../widget.ts";
+import { queryBlockSource } from "./query.ts";
 
 /** Fence languages another renderer turns into a diagram or a formula; this one leaves them alone. */
 const OTHER_RENDERERS = new Set(["mermaid", "math", "latex", "tex"]);
@@ -131,6 +132,8 @@ export const codeBlockRenderer: SyntaxRenderer = {
   render(ref, cx) {
     const info = fenceInfo(cx.state, ref.node);
     if (OTHER_RENDERERS.has(info.language)) return;
+    // A `query` block drawn as results (not while its source is shown) is the query renderer's.
+    if (info.language === "query" && !cx.revealed && queryBlockSource(cx.state, ref.node) !== null) return;
     const doc = cx.state.doc;
     const first = info.openLine;
     const last = doc.lineAt(ref.to).number;

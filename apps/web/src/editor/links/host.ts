@@ -2,7 +2,7 @@
 // knows files. A host (see `coreHost.ts`) turns one into the other and calls the core, so the
 // editor itself holds no index and no copy of the resolution rules.
 import { Facet, type Extension } from "@codemirror/state";
-import type { FileId, LinkSuggestion, LinkTarget, ResolvedTarget } from "../../core/protocol.gen.ts";
+import type { FileId, LinkSuggestion, LinkTarget, QueryReply, QueryRequest, ResolvedTarget } from "../../core/protocol.gen.ts";
 
 /** What changed in the vault, as far as links are concerned. */
 export interface VaultChange {
@@ -27,6 +27,8 @@ export interface LinkHost {
   suggest(from: string, query: string, limit: number, signal?: AbortSignal): Promise<LinkSuggestion[]>;
   readText(id: FileId): Promise<string>;
   readBytes(id: FileId): Promise<Uint8Array>;
+  /** Run a query of the vault search language: what a `query` block shows (row P5-02). */
+  query(request: QueryRequest, signal?: AbortSignal): Promise<QueryReply>;
   /** Show the note or file in the workspace. */
   open(path: string, options?: OpenOptions): void;
   /** Create an empty note at `path` and show it. Resolves with the path it got. */
