@@ -1,7 +1,8 @@
 # The query language: Obsidian's search operators on the index
 
-Row: P5-01a ([#92](https://github.com/radumarias/robsidian/issues/92)). Status: design.
-It writes no code.
+Row: P5-01a ([#92](https://github.com/radumarias/robsidian/issues/92)). Status: built.
+The parser is P5-01b's, the planner and executor P5-01c's; what P5-01c decided along the
+way is in [As built](#as-built-p5-01c).
 
 Done when: "Design merged with twenty example queries and their plans." The examples are
 in [Twenty examples](#twenty-examples).
@@ -887,11 +888,75 @@ Rust: the regex, case ignored, on `f.name`, then on the text. Only the notes tha
 1. **Word starts, not substrings.** Plain words keep P1-04b's word-start rule; Obsidian
    matches substrings. The owner may want this on the list of known differences, or
    another plan (a trigram table, measured at 2.5 times the size in P1-04a).
-2. **`file:` and the extension.** Here `file:` matches the name with its extension, so
-   `file:md` finds every note. Obsidian's help shows `file:.jpg` but does not say what it
-   does for notes. P5-01c checks it against Obsidian and changes the rule if it differs.
+2. **`file:` and the extension.** Settled by P5-01c: `file:` matches the name with its
+   extension, so `file:md` finds every note. See [As built](#as-built-p5-01c).
 3. **`block:` has no row.** It parses and answers `unsupported`. A later row would add
    block spans (from P0-04's parser, or the index) and one more unit kind. Should the plan
    get that row?
 4. **Property search is P5-05's.** The [sketch](#property-search-is-p5-05s) above is a
    proposal; P5-05 decides the table.
+
+## As built (P5-01c)
+
+Row P5-01c ([#94](https://github.com/radumarias/robsidian/issues/94)). The code is
+`crates/core/src/query/`: `plan.rs` (the leaves, merging into FTS5 expressions, `may` and
+`must`, the three shapes of SQL), `exec.rs` (the checks, the units in `temp.q_unit`, the
+budgets, the snippets) and `request.rs` (`QueryRequest`, `QueryOrder`, `QueryReply`). It
+is served as `Vault::query` and the worker request `query` (reply `queryResult`), and the
+web client's `CoreClient.query`. `Vault::search` and the `search` request run the same
+executor with case ignored and `order = best`; the search panel still sends `search`.
+
+**The check.** `fixtures/vaults/expected-query-language.json` holds the twenty examples'
+notes, read off the sample vault with `fixtures/vaults/query-extra` added (thirteen small
+notes and one image under `Query/`, so that every example has hits and near misses; the
+sample vault is left as it is, so P1-04b's expected files stay true). Each row says why its
+notes match. `links::tests::query_language` runs them on the three storage backends, in both
+orders, and P1-04b's 23 queries through `query`. `query::run_tests` checks the FTS5 text and
+SQL of each example against this note, the checks and snippets on a small index, the
+budgets, and a property test that no query makes FTS5 or SQLite fail.
+
+**`file:` and the extension.** Obsidian's help (help.obsidian.md, "Search", and its forum
+answers, read on 4 December 2026) describes `file:` as "Find text in filename", with
+`file:.jpg` as the example, and `file:.pdf` is the forum's way to list PDFs: the extension
+is part of what `file:` matches. Nothing there says notes are matched without `.md`, so the
+closest rule is the one planned: the name with its extension, and `file:md` finds every
+note. If the owner sees Obsidian do otherwise for notes, the change is one line in
+`Eval::Name`.
+
+**Decided while building**, where the plan above left room:
+
+| Point | Built | Why |
+|---|---|---|
+| An exact-case phrase | `\b` at both ends (a word keeps only the start) | A phrase matches whole words, as FTS5's phrase does: `match-case:"Release plan"` does not find `Release planning` |
+| A regex under `content:` | Runs on the text only | `content:` leaves the name out, as for words and exact case |
+| A top-level conjunct | Its candidates are required by the statement (MATCH or WHERE), so it gets no column: an exact one is true for every row, a unit or exact-case one checks only its text | Example 14's SQL; one column less per row |
+| An exact-case leaf elsewhere | Its full-text candidates are a column, checked before the regex | `may` is its candidates, so the check is that and the regex |
+| A checked leaf on a file with no text | False, except `file:` and `path:` | No text to check; "every text leaf is false" |
+| Full-text leaves of both scopes in one subtree | One FTS5 expression; each `content:` part keeps its own `body : (...)` | FTS5 accepts a column filter on a group |
+| `truncated` | Only when a budget runs out | Reaching `limit` is not a cut answer |
+| Order `best` with no full-text term to drive from | Path order | bm25 needs `fts MATCH` |
+| The snippet of a unit hit | `excerpt` around the first match inside the unit (its words, case ignored, and its regexes), all of them marked; the unit's start when nothing positive matched (`line:(-x)`) | A section holds many lines: the snippet is the line that matched |
+| `search` on a query that does not parse | No hits (P1-04b read `"to do` as a phrase to the end) | One parser; `query` gives the error |
+
+**`regex` in the Wasm module.** Measured as `build-core.mjs` builds it (`cargo build
+--release`, then `wasm-bindgen --target web`; `wasm-opt` was not installed), on
+`robsidian-core-wasm`:
+
+| `regex` features | `core_bg.wasm` | gzip -9 | A regex scan of 13 MiB of note text, native |
+|---|---|---|---|
+| none (a stub with the same API in its place) | 11,180,590 B | 2,813,295 B | |
+| `std`, `unicode` (P5-01b's) | 11,960,309 B (+761 KiB) | 3,062,552 B (+243 KiB) | 300 to 340 ms |
+| `std`, `unicode`, `perf-dfa` (**built**) | 12,057,534 B (+95 KiB more) | 3,093,796 B (+31 KiB more) | 22 ms |
+| `std`, `unicode`, `perf` | 12,412,014 B (+441 KiB more) | 3,196,284 B (+131 KiB more) | 2 to 9 ms |
+
+The scan times are from a native release build (`regex` alone, four patterns of the twenty
+examples' kind, case ignored, one note at a time as the executor runs them, 5 runs each);
+Wasm is slower still. Without a `perf` feature `regex` runs only its PikeVM.
+
+`perf-dfa` is turned on. The cheapest build would take about a third of a second per 13 MiB
+natively, so a regex query at the 64 MiB text budget would block the worker for seconds on
+Wasm, on every keystroke of the panel and every re-run of a `query` block. The lazy DFA
+makes it 13 times faster for 31 KiB of gzipped module. The rest of `perf` (literal
+prefilters with `aho-corasick`, the one-pass and backtracking engines) is a further 2 to 10
+times for 100 KiB more, and is left off; a later row can measure it in the browser.
+

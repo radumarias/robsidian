@@ -12,6 +12,7 @@ use crate::api::{
 };
 use crate::error::Result;
 use crate::index::{graph, query};
+use crate::query::{QueryReply, QueryRequest};
 
 impl Vault {
     /// The links, embeds and property links in other notes that resolve to this file, in
@@ -116,17 +117,31 @@ impl Vault {
     /// Full-text search over the notes' names and texts: at most `limit` hits (500 at
     /// most), best first.
     ///
-    /// The query language is small on purpose (P5-01 owns the full one): words are
-    /// separated by spaces and all must match, each as the start of a word; a
+    /// Words are separated by spaces and all must match, each as the start of a word; a
     /// `"quoted phrase"` matches as written. Case and diacritics do not matter, and text
     /// in scripts written without spaces matches as a substring. A query with no word in
-    /// it finds nothing.
+    /// it finds nothing. It is [`query`](Self::query) with case ignored and the best match
+    /// first, so the operators work too; a query that does not parse finds nothing.
     ///
     /// # Errors
     ///
     /// [`Error::Closed`](crate::Error::Closed).
     pub async fn search(&self, query: String, limit: u32) -> Result<Vec<SearchHit>> {
         self.query_index(move |c| query::search(c, &query, limit))
+            .await
+    }
+
+    /// Runs a query of the search language (Obsidian's operators, row P5-01c,
+    /// `docs/design/query-language.md`): the hits in the order asked for, or the errors of
+    /// a query that does not parse or uses what does not run yet. Deterministic: the same
+    /// query on the same index gives the same answer, cut at the same place when it reads
+    /// more text than a query may.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Closed`](crate::Error::Closed). A bad query is not an error.
+    pub async fn query(&self, request: QueryRequest) -> Result<QueryReply> {
+        self.query_index(move |c| crate::query::exec::run(c, &request))
             .await
     }
 

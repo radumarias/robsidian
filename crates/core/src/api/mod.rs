@@ -51,6 +51,7 @@ pub use crate::markdown::{
     BlockId, Callout, Fold, Frontmatter, Heading, Link, LinkKind, LinkTarget, NoteMetadata,
     PropertyLink, PropertyValue, Span, Tag, Task,
 };
+pub use crate::query::{QueryError, QueryErrorKind, QueryOrder, QueryReply, QueryRequest};
 pub use crate::storage::EntryKind;
 
 #[cfg(test)]

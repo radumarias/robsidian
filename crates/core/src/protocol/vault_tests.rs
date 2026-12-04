@@ -1065,6 +1065,7 @@ fn proposals_are_made_listed_accepted_in_part_and_rejected_through_the_dispatche
 }
 
 #[test]
+#[allow(clippy::too_many_lines, reason = "one request per index query")]
 fn index_queries_are_served_through_the_dispatcher() {
     let mut f = Fixture::new();
     let vault = f.create("V");
@@ -1146,6 +1147,31 @@ fn index_queries_are_served_through_the_dispatcher() {
         panic!("hits")
     };
     assert_eq!(value[0].title, "Target");
+    let Reply::QueryResult { value } = f.ok(Request::Query {
+        request: crate::api::QueryRequest {
+            query: "file:targ OR path:/^Nowhere/".into(),
+            match_case: false,
+            order: crate::api::QueryOrder::Path,
+            limit: 10,
+        },
+    }) else {
+        panic!("query")
+    };
+    let crate::api::QueryReply::Hits { hits, truncated } = value else {
+        panic!("hits")
+    };
+    assert_eq!((hits[0].title.as_str(), truncated), ("Target", false));
+    let Reply::QueryResult { value } = f.ok(Request::Query {
+        request: crate::api::QueryRequest {
+            query: "block:x".into(),
+            match_case: false,
+            order: crate::api::QueryOrder::Best,
+            limit: 10,
+        },
+    }) else {
+        panic!("query")
+    };
+    assert!(matches!(value, crate::api::QueryReply::Invalid { .. }));
     let Reply::Graph { value } = f.ok(Request::Graph {
         options: crate::api::GraphOptions::default(),
     }) else {

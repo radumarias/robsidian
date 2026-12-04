@@ -77,6 +77,13 @@ KanbanCard
 KanbanLane
 KanbanOp
 
+# The query language (P5-01c)
+QueryError
+QueryErrorKind
+QueryOrder
+QueryReply
+QueryRequest
+
 # Editor link queries (P1-06c)
 Fragment
 LinkSuggestion

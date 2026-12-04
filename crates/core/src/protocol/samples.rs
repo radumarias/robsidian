@@ -15,11 +15,11 @@ use crate::api::{
     FileId, FileKind, FileList, FileRef, Fragment, GraphEdge, GraphNode, GraphNodeKind,
     GraphOptions, HunkState, KanbanBoard, KanbanCard, KanbanLane, KanbanOp, LineageId, LinkKind,
     LinkOrigin, LinkRef, LinkSuggestion, LinkTarget, ListedFile, Mention, Origin, Outcome,
-    PROTOCOL_VERSION, ProposalId, ProposedEdit, RenameOptions, Reply, Request, RequestId,
-    Resolution, ResolvedTarget, Role, SearchHit, ServerMessage, SessionId, Snippet, SnippetMark,
-    Span, StorageCaps, StorageSpec, SubscriptionId, SuggestionKind, TabMessage, TagCount, TaskRef,
-    TextEdit, Timestamp, UploadId, VaultGraph, VaultId, VaultInfo, VaultOptions, VaultPath,
-    VaultState, VaultSummary,
+    PROTOCOL_VERSION, ProposalId, ProposedEdit, QueryError, QueryErrorKind, QueryOrder, QueryReply,
+    QueryRequest, RenameOptions, Reply, Request, RequestId, Resolution, ResolvedTarget, Role,
+    SearchHit, ServerMessage, SessionId, Snippet, SnippetMark, Span, StorageCaps, StorageSpec,
+    SubscriptionId, SuggestionKind, TabMessage, TagCount, TaskRef, TextEdit, Timestamp, UploadId,
+    VaultGraph, VaultId, VaultInfo, VaultOptions, VaultPath, VaultState, VaultSummary,
 };
 use crate::markdown::{NoteMetadata, parse_note};
 
@@ -376,6 +376,14 @@ pub fn requests() -> Vec<Request> {
             query: "\"to do\" 会議".to_owned(),
             limit: 50,
         },
+        Request::Query {
+            request: QueryRequest {
+                query: "tag:#meeting -line:(/v\\d+/ OR \"to do\")".to_owned(),
+                match_case: true,
+                order: QueryOrder::Path,
+                limit: 50,
+            },
+        },
         Request::Graph {
             options: GraphOptions {
                 tag: Some("#project".to_owned()),
@@ -550,6 +558,30 @@ pub fn replies() -> Vec<Reply> {
                 title: "Café 日本".to_owned(),
                 snippet: snippet(),
             }],
+        },
+        Reply::QueryResult {
+            value: QueryReply::Hits {
+                hits: vec![SearchHit {
+                    id: file_id(),
+                    path: path("Notes/Café 日本.md"),
+                    title: "Café 日本".to_owned(),
+                    snippet: snippet(),
+                }],
+                truncated: true,
+            },
+        },
+        Reply::QueryResult {
+            value: QueryReply::Invalid {
+                errors: vec![QueryError {
+                    kind: QueryErrorKind::UnclosedQuote,
+                    span: Span {
+                        start: 0,
+                        end: 10,
+                        line: 1,
+                    },
+                    message: "The phrase `\"star wars` has no closing \".".to_owned(),
+                }],
+            },
         },
         Reply::Graph {
             value: VaultGraph {

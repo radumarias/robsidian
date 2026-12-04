@@ -154,6 +154,7 @@ change fail with `interrupted`/`leaderChanged` (see [Leader change](#leader-chan
 | `outline` | `id` | `headings` | read | | `Vault::outline` |
 | `tasks` | `id` (or `null`) | `taskRefs` | read | | `Vault::tasks` |
 | `search` | `query`, `limit` | `searchHits` | read | | `Vault::search` |
+| `query` | `request` | `queryResult` | read | | `Vault::query` (P5-01c) |
 | `graph` | `options` | `graph` | read | | `Vault::graph` (P5-06) |
 | `kanbanBoard` | `id` | `kanbanBoard` | read | | `Vault::kanban_board` (P5-04b) |
 | `kanbanEdit` | `id`, `rev`, `op` | `kanbanBoard` | write | | `Vault::kanban_edit` (P5-04b) |
@@ -218,6 +219,7 @@ this note:
 | `headings` | `Heading[]` |
 | `taskRefs` | `TaskRef[]` |
 | `searchHits` | `SearchHit[]` |
+| `queryResult` | `QueryReply` |
 | `graph` | `VaultGraph` |
 | `kanbanBoard` | `KanbanBoard \| null` |
 | `proposedEdit` | `ProposedEdit` |
@@ -607,7 +609,7 @@ at once subscribes and refetches on `indexUpdated`).
 |---|---|
 | Requests and replies | `crates/core/src/api/protocol.rs`; arms in `crates/core/src/protocol/serve.rs` |
 | Records | `crates/core/src/api/query.rs`, exported with the other types (`core-api-types.txt`) |
-| Typed client methods | `CoreClient.backlinks`, `.outgoingLinks`, `.unresolvedLinks`, `.unlinkedMentions`, `.tags`, `.filesWithTag`, `.aliases`, `.outline`, `.tasks`, `.search`, `.graph` (P5-06), `.kanbanBoard`, `.kanbanEdit` (P5-04b), `.proposeEdit`, `.proposal`, `.proposals`, `.acceptEdit`, `.rejectEdit` (P3-09) in `apps/web/src/core/client.ts`; each returns the reply's `value` |
+| Typed client methods | `CoreClient.backlinks`, `.outgoingLinks`, `.unresolvedLinks`, `.unlinkedMentions`, `.tags`, `.filesWithTag`, `.aliases`, `.outline`, `.tasks`, `.search`, `.query` (P5-01c), `.graph` (P5-06), `.kanbanBoard`, `.kanbanEdit` (P5-04b), `.proposeEdit`, `.proposal`, `.proposals`, `.acceptEdit`, `.rejectEdit` (P3-09) in `apps/web/src/core/client.ts`; each returns the reply's `value` |
 | Tests | `index_queries_are_served_through_the_dispatcher` in `protocol/vault_tests.rs`; the samples cover every request and reply; `client.test.ts` |
 
 Errors: `notFound`/`file` for an id the vault does not hold, `closed` after `closeVault`;

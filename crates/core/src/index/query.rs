@@ -32,7 +32,7 @@ fn bad(i: usize, what: &str, s: &str) -> rusqlite::Error {
     rusqlite::Error::FromSqlConversionFailure(i, Type::Text, format!("bad {what}: {s}").into())
 }
 
-fn id_at(r: &Row<'_>, i: usize) -> Res<FileId> {
+pub(crate) fn id_at(r: &Row<'_>, i: usize) -> Res<FileId> {
     let s: String = r.get(i)?;
     FileId::parse(&s).map_err(|_| bad(i, "file id", &s))
 }
@@ -43,7 +43,7 @@ fn opt_id_at(r: &Row<'_>, i: usize) -> Res<Option<FileId>> {
         .transpose()
 }
 
-fn path_at(r: &Row<'_>, i: usize) -> Res<VaultPath> {
+pub(crate) fn path_at(r: &Row<'_>, i: usize) -> Res<VaultPath> {
     let s: String = r.get(i)?;
     VaultPath::new(s.as_str()).map_err(|_| bad(i, "path", &s))
 }
@@ -305,7 +305,7 @@ fn utf16_at(text: &str, at: usize) -> usize {
     text[..at].encode_utf16().count()
 }
 
-fn marks_of(text: &str, ranges: &[Range<usize>], shift: usize) -> Vec<SnippetMark> {
+pub(crate) fn marks_of(text: &str, ranges: &[Range<usize>], shift: usize) -> Vec<SnippetMark> {
     let unit = |n: usize| u32::try_from(n + shift).unwrap_or(u32::MAX);
     ranges
         .iter()
@@ -317,7 +317,7 @@ fn marks_of(text: &str, ranges: &[Range<usize>], shift: usize) -> Vec<SnippetMar
 }
 
 /// Where each needle occurs in `text` (exactly), sorted, overlaps merged.
-fn occurrences(text: &str, needles: &[String]) -> Vec<Range<usize>> {
+pub(crate) fn occurrences(text: &str, needles: &[String]) -> Vec<Range<usize>> {
     let mut found: Vec<Range<usize>> = needles
         .iter()
         .filter(|n| !n.is_empty())
@@ -336,7 +336,7 @@ fn occurrences(text: &str, needles: &[String]) -> Vec<Range<usize>> {
 
 /// The text FTS5's `snippet()` returns, with `\u{1}` and `\u{2}` around matches, as a
 /// snippet; line breaks become spaces.
-fn parse_fts_snippet(raw: &str) -> Snippet {
+pub(crate) fn parse_fts_snippet(raw: &str) -> Snippet {
     let mut text = String::with_capacity(raw.len());
     let mut marks = Vec::new();
     let mut at = 0u32;
@@ -363,7 +363,7 @@ const AFTER: usize = 96;
 /// The line around `focus`, cut to a window of at most 48 characters before it and 96
 /// after, with `…` where it was cut. Every exact occurrence of a needle inside the window
 /// is marked.
-fn excerpt(text: &str, focus: &Range<usize>, needles: &[String]) -> Snippet {
+pub(crate) fn excerpt(text: &str, focus: &Range<usize>, needles: &[String]) -> Snippet {
     let line_start = text[..focus.start].rfind('\n').map_or(0, |i| i + 1);
     let line_end = text[focus.end..]
         .find('\n')
@@ -492,62 +492,16 @@ fn plan(parsed: &Parsed) -> (String, Vec<Value>) {
     (sql, params)
 }
 
-/// Full-text search over the notes' names and texts.
+/// Full-text search over the notes' names and texts: P1-04b's request, answered by the
+/// query language's executor (row P5-01c) with case ignored and the best match first.
 ///
 /// Every word of the query must match, as the start of a word, in the name or the text;
 /// a `"quoted phrase"` must match as written. Case and diacritics do not matter. Text in
 /// scripts without spaces (Chinese, Japanese, Korean, Thai and others) matches as a
-/// substring. Best match first (a match in the name counts more), then by path.
+/// substring. Best match first (a match in the name counts more), then by path. The
+/// operators of the query language work too; a query that does not parse finds nothing.
 pub(crate) fn search(conn: &Connection, query: &str, limit: u32) -> Res<Vec<SearchHit>> {
-    let parsed = parse_query(query);
-    let limit = limit.min(MAX_HITS);
-    if (parsed.latin.is_empty() && parsed.cjk.is_empty()) || limit == 0 {
-        return Ok(Vec::new());
-    }
-    let (from, mut params) = plan(&parsed);
-    params.push(Value::Integer(i64::from(limit)));
-    let sql = if parsed.latin.is_empty() {
-        format!("SELECT f.file_id, f.path, f.name, fts.body FROM {from} ORDER BY f.path LIMIT ?")
-    } else {
-        format!(
-            "SELECT f.file_id, f.path, f.name, snippet(fts, 1, char(1), char(2), '…', 24)
-             FROM {from} ORDER BY bm25(fts, 5.0, 1.0), f.path LIMIT ?"
-        )
-    };
-    let only_cjk = parsed.latin.is_empty();
-    conn.prepare(&sql)?
-        .query_map(params_from_iter(params), |r| {
-            let text: String = r.get(3)?;
-            let snippet = if only_cjk {
-                let at = parsed
-                    .cjk
-                    .iter()
-                    .filter_map(|n| text.find(n.as_str()).map(|i| i..i + n.len()))
-                    .min_by_key(|r| r.start)
-                    .unwrap_or(0..0);
-                excerpt(&text, &at, &parsed.cjk)
-            } else {
-                let mut snippet = parse_fts_snippet(&text);
-                if !parsed.cjk.is_empty() {
-                    // Words of the query written without spaces are marked here: the
-                    // FTS5 snippet knows only the words it matched itself.
-                    let found = occurrences(&snippet.text, &parsed.cjk);
-                    let mut marks = marks_of(&snippet.text, &found, 0);
-                    marks.extend(snippet.marks);
-                    marks.sort_by_key(|m| (m.start, m.end));
-                    marks.dedup();
-                    snippet.marks = marks;
-                }
-                snippet
-            };
-            Ok(SearchHit {
-                id: id_at(r, 0)?,
-                path: path_at(r, 1)?,
-                title: r.get(2)?,
-                snippet,
-            })
-        })?
-        .collect()
+    crate::query::exec::search(conn, query, limit)
 }
 
 // Unlinked mentions.

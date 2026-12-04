@@ -21,6 +21,8 @@ import {
   type Mention,
   type ProposalId,
   type ProposedEdit,
+  type QueryReply,
+  type QueryRequest,
   type ReplyFor,
   type Request,
   type RequestId,
@@ -232,6 +234,11 @@ export class CoreClient {
   /** Full-text search: words that must all match as the start of a word, and "quoted phrases". */
   async search(query: string, limit = 50, options?: RequestOptions): Promise<SearchHit[]> {
     return (await this.request<"search">({ type: "search", query, limit }, options)).value;
+  }
+
+  /** A query of the search language: Obsidian's operators, regexes, OR, - and groups (row P5-01c). The hits, or the errors of a bad query. */
+  async query(query: QueryRequest, options?: RequestOptions): Promise<QueryReply> {
+    return (await this.request<"query">({ type: "query", request: query }, options)).value;
   }
 
   /** The vault as a graph: files and the links between them, shaped by `options` (row P5-06). */

@@ -119,18 +119,20 @@ fn check_regex(pattern: &str, span: &Range<usize>, issues: &mut Vec<Issue>) {
         .size_limit(REGEX_SIZE_LIMIT)
         .dfa_size_limit(REGEX_SIZE_LIMIT)
         .build();
-    match built {
-        Ok(_) => {}
-        Err(regex::Error::CompiledTooBig(_)) => {
-            issues.push(Issue::new(QueryErrorKind::RegexTooBig, span.clone()));
-        }
-        Err(e) => {
-            issues.push(Issue::with(
-                QueryErrorKind::BadRegex,
-                span.clone(),
-                reason(&e.to_string()),
-            ));
-        }
+    if let Err(e) = built {
+        issues.push(regex_issue(&e, span));
+    }
+}
+
+/// The error of a pattern the `regex` crate does not build: too big, or not valid.
+pub(super) fn regex_issue(e: &regex::Error, span: &Range<usize>) -> Issue {
+    match e {
+        regex::Error::CompiledTooBig(_) => Issue::new(QueryErrorKind::RegexTooBig, span.clone()),
+        e => Issue::with(
+            QueryErrorKind::BadRegex,
+            span.clone(),
+            reason(&e.to_string()),
+        ),
     }
 }
 

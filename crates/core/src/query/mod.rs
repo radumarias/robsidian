@@ -1,8 +1,12 @@
 //! The query language (row P5-01b; the design is `docs/design/query-language.md`).
 //!
 //! [`parse`] turns the text of a search into a [`Query`], or into the [`QueryError`]s that
-//! say what is wrong and where. It is a pure function: it reads no index and no note. The
-//! planner and executor that answer a query are P5-01c's.
+//! say what is wrong and where. It is a pure function: it reads no index and no note.
+//!
+//! The planner and executor (row P5-01c) answer a [`QueryRequest`] on the index with a
+//! [`QueryReply`]: `plan` turns the AST into one SQL statement over FTS5 and the metadata
+//! tables plus the checks Rust runs on its rows, and `exec` runs both
+//! ([`Vault::query`](crate::Vault::query)).
 //!
 //! The parse runs in four steps, each one small:
 //!
@@ -23,9 +27,14 @@
 mod ast;
 mod check;
 mod error;
+pub(crate) mod exec;
 mod grammar;
 mod lex;
+mod plan;
+mod request;
 
+#[cfg(test)]
+mod run_tests;
 #[cfg(test)]
 mod tests;
 
@@ -35,6 +44,7 @@ use chumsky::span::SimpleSpan;
 
 pub use ast::{Expr, Node, Op, PropValue, Query, Term};
 pub use error::{QueryError, QueryErrorKind};
+pub use request::{QueryOrder, QueryReply, QueryRequest};
 
 use error::Issue;
 use lex::Tok;

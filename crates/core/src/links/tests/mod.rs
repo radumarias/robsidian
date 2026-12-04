@@ -13,6 +13,7 @@ pub(crate) mod generate;
 mod graph;
 mod import;
 mod queries;
+mod query_language;
 mod resolve;
 mod rewrite;
 #[cfg(not(target_family = "wasm"))]

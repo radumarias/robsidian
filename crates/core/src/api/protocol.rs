@@ -16,9 +16,9 @@ use super::{
     AliasRef, ClientId, CoreError, DeleteMode, DirListing, DocEvent, DocSnapshot, EditRequest,
     Epoch, Event, FileEntry, FileId, FileRef, GraphOptions, Heading, KanbanBoard, KanbanOp,
     LineageId, LinkRef, LinkSuggestion, LinkTarget, Mention, NoteMetadata, ProposalId,
-    ProposedEdit, RenameOptions, RequestId, ResolvedTarget, SearchHit, SessionId, StorageSpec,
-    SubscriptionId, TagCount, TaskRef, Timestamp, UploadId, VaultGraph, VaultId, VaultInfo,
-    VaultOptions, VaultPath,
+    ProposedEdit, QueryReply, QueryRequest, RenameOptions, RequestId, ResolvedTarget, SearchHit,
+    SessionId, StorageSpec, SubscriptionId, TagCount, TaskRef, Timestamp, UploadId, VaultGraph,
+    VaultId, VaultInfo, VaultOptions, VaultPath,
 };
 use crate::storage::EntryKind;
 
@@ -446,6 +446,13 @@ pub enum Request {
         limit: u32,
     },
 
+    /// A query of the search language: Obsidian's operators, regexes, `OR`, `-` and groups
+    /// (row P5-01c). Reply `queryResult`: the hits, or the errors of a bad query.
+    Query {
+        /// The query, its case rule, order and limit.
+        request: QueryRequest,
+    },
+
     /// The vault as a graph: files and the links between them, shaped by the options (row
     /// P5-06). Reply `graph`.
     Graph {
@@ -650,6 +657,7 @@ impl Request {
         RequestSpec::new("outline", "headings", Read, false),
         RequestSpec::new("tasks", "taskRefs", Read, false),
         RequestSpec::new("search", "searchHits", Read, false),
+        RequestSpec::new("query", "queryResult", Read, false),
         RequestSpec::new("graph", "graph", Read, false),
         RequestSpec::new("kanbanBoard", "kanbanBoard", Read, false),
         RequestSpec::new("kanbanEdit", "kanbanBoard", Write, false),
@@ -722,6 +730,7 @@ impl Request {
             Self::Outline { .. } => RequestSpec::new("outline", "headings", Read, false),
             Self::Tasks { .. } => RequestSpec::new("tasks", "taskRefs", Read, false),
             Self::Search { .. } => RequestSpec::new("search", "searchHits", Read, false),
+            Self::Query { .. } => RequestSpec::new("query", "queryResult", Read, false),
             Self::Graph { .. } => RequestSpec::new("graph", "graph", Read, false),
             Self::KanbanBoard { .. } => RequestSpec::new("kanbanBoard", "kanbanBoard", Read, false),
             Self::KanbanEdit { .. } => RequestSpec::new("kanbanEdit", "kanbanBoard", Write, false),
@@ -888,6 +897,11 @@ pub enum Reply {
         /// The hits.
         value: Vec<SearchHit>,
     },
+    /// What a query found, or what is wrong with it.
+    QueryResult {
+        /// The hits, or the errors.
+        value: QueryReply,
+    },
     /// The vault graph.
     Graph {
         /// The graph.
@@ -955,6 +969,7 @@ impl Reply {
             Self::Headings { .. } => "headings",
             Self::TaskRefs { .. } => "taskRefs",
             Self::SearchHits { .. } => "searchHits",
+            Self::QueryResult { .. } => "queryResult",
             Self::Graph { .. } => "graph",
             Self::KanbanBoard { .. } => "kanbanBoard",
             Self::ProposedEdit { .. } => "proposedEdit",

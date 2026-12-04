@@ -99,6 +99,9 @@ describe("CoreClient", () => {
     await expect(ask(client.outline(id), { type: "outline", id }, { type: "headings", value: [] })).resolves.toEqual([]);
     await expect(ask(client.tasks(), { type: "tasks", id: null }, { type: "taskRefs", value: [] })).resolves.toEqual([]);
     await expect(ask(client.search("grace"), { type: "search", query: "grace", limit: 50 }, { type: "searchHits", value: [] })).resolves.toEqual([]);
+    const query = { query: "tag:#a -line:x", matchCase: false, order: "path" as const, limit: 20 };
+    const hits = { type: "hits" as const, hits: [], truncated: false };
+    await expect(ask(client.query(query), { type: "query", request: query }, { type: "queryResult", value: hits })).resolves.toEqual(hits);
     const options = { showOrphans: true, showUnresolved: true, showAttachments: false, tag: null };
     await expect(ask(client.graph(options), { type: "graph", options }, { type: "graph", value: { nodes: [], edges: [] } })).resolves.toEqual({ nodes: [], edges: [] });
     const board = { rev: "abc", lanes: [], archived: 0 };

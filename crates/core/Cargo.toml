@@ -27,7 +27,9 @@ chumsky = { version = "=0.14.2", default-features = false }
 comrak = { version = "=1.2.0", default-features = false }
 futures-core = "=0.3.34"
 indexmap = { version = "=2.14.2", features = ["serde"] }
-regex = { version = "=1.13.2", default-features = false, features = ["std", "unicode"] }
+# `perf-dfa` (the lazy DFA): 13 times faster scans for 31 KiB of gzipped Wasm; the rest of
+# `perf` is not worth its size (docs/design/query-language.md, "As built").
+regex = { version = "=1.13.2", default-features = false, features = ["std", "unicode", "perf-dfa"] }
 rusqlite = "=0.43.0"
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_bytes = "=0.11.19"
