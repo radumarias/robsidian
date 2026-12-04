@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { unzipSync } from "fflate";
 import { exportFileName, vaultSources } from "./vaultExport.ts";
-import { zipSources } from "./zip.ts";
+import { memLevel, zipSources, type ZipSource } from "./zip.ts";
 
 const bytesOf = (blob: Blob) => blob.arrayBuffer().then((b) => new Uint8Array(b));
 // jsdom and node have different Uint8Array classes: compare as plain arrays.
@@ -44,6 +44,43 @@ describe("zip export", () => {
     const blob = await zipSources(await vaultSources(core), { rangeBytes: 64 });
     expect(unzipSync(await bytesOf(blob))["a.bin"]?.length).toBe(128);
     expect((core as unknown as { reads: number[] }).reads).toEqual([64, 64, 64]);
+  });
+
+  it("sends the reads of small files ahead, within one range's bytes, and keeps the order", async () => {
+    const sent: string[] = [];
+    const waiting: (() => void)[] = [];
+    const file = (path: string, size: number): ZipSource => ({
+      kind: "file",
+      path,
+      modified: 0,
+      size,
+      read: (offset) => {
+        sent.push(`${path}@${offset}`);
+        return new Promise((resolve) => waiting.push(() => resolve(new Uint8Array(offset === 0 ? size : 0).fill(path.charCodeAt(0)))));
+      },
+    });
+    const sources = [file("a.md", 10), { kind: "dir", path: "d", modified: 0 } as const, file("b.md", 20), file("c.md", 30), file("big.bin", 64), file("e.md", 5)];
+    const done = zipSources(sources, { rangeBytes: 64 });
+    await Promise.resolve();
+    // a, b and c (60 bytes) are asked for at once; the file of a whole range waits for its turn.
+    expect(sent).toEqual(["a.md@0", "b.md@0", "c.md@0"]);
+    while (!sent.includes("e.md@0") || waiting.length) {
+      waiting.shift()?.();
+      await new Promise((r) => setTimeout(r, 0));
+    }
+    const out = unzipSync(await bytesOf(await done));
+    expect(Object.keys(out)).toEqual(["a.md", "d/", "b.md", "c.md", "big.bin", "e.md"]);
+    expect(out["c.md"]?.length).toBe(30);
+    expect(out["big.bin"]?.length).toBe(64);
+    expect(sent).toEqual(["a.md@0", "b.md@0", "c.md@0", "big.bin@0", "big.bin@64", "e.md@0"]);
+  });
+
+  it("sizes deflate's memory by the file, as fflate's one-shot deflate does", () => {
+    expect(memLevel(undefined)).toBeUndefined();
+    expect(memLevel(0)).toBe(0);
+    expect(memLevel(2_600)).toBe(0);
+    expect(memLevel(100_000)).toBe(6);
+    expect(memLevel(2 ** 30)).toBe(8);
   });
 
   it("leaves out a file the core is moving", async () => {

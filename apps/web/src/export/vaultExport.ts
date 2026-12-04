@@ -24,6 +24,7 @@ export async function vaultSources(client: Pick<CoreClient, "request">): Promise
         kind: "file",
         path,
         modified: entry.modified,
+        size: entry.size,
         read: async (offset, len) =>
           (await client.request<"readFileRange">({ type: "readFileRange", path, offset, len })).value,
       });

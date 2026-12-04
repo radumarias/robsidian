@@ -297,6 +297,11 @@ screenshots with `e2e/snapshots/` (`E2E_UPDATE_SNAPSHOTS=1` rewrites them).
 - The block walk covers the whole document on every edit. At 1.4 ms for 10,000 lines that
   is inside budget; if a later row's block renderers push it over, the fix is to map the
   item list through the change and walk only the changed blocks.
+- The block walk and every block decoration are also rebuilt when only the syntax tree
+  grows, each time CodeMirror's background parse hands over a new tree: 18 ms on the
+  10,000-line note in P5-09b's profile, inside a 100 ms parse slice that Chromium allows
+  when no input is pending. That is the long task and the dropped frames of
+  [performance.md](performance.md#across-web-and-desktop-p5-09b).
 - Revealing syntax shifts text while a mouse drag is selecting, as it does in Obsidian.
 - The end-to-end scripts reach the page's `EditorView` through `cmTile` on the content
   element, a CodeMirror internal (it is what `EditorView.findFromDOM` reads). A CodeMirror

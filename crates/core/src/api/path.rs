@@ -154,6 +154,11 @@ impl VaultPath {
 /// NFC plus case folding: the text a [`PathKey`] holds. Link resolution folds the text of a
 /// link the same way, so a link and a path match exactly when their keys are equal.
 pub(crate) fn fold(s: &str) -> String {
+    // ASCII is its own NFC form, and its lower case is ASCII: the same result without the
+    // two normalization passes, which were a quarter of an index build (P5-09b).
+    if s.is_ascii() {
+        return s.to_ascii_lowercase();
+    }
     let folded: String = s.nfc().flat_map(char::to_lowercase).collect();
     folded.nfc().collect()
 }
@@ -239,6 +244,38 @@ mod tests {
                 ErrorCode::PathSegment,
                 "{bad:?}"
             );
+        }
+    }
+
+    /// `fold` without its ASCII shortcut.
+    fn fold_slow(s: &str) -> String {
+        let folded: String = s.nfc().flat_map(char::to_lowercase).collect();
+        folded.nfc().collect()
+    }
+
+    #[test]
+    fn folds_ascii_as_the_full_rule_does() {
+        let all: String = (0u8..=127).map(char::from).collect();
+        for s in [all.as_str(), "", "Folder 3/Note 12.md", "MiXeD#^[]|.md"] {
+            assert_eq!(fold(s), fold_slow(s), "{s:?}");
+        }
+        for s in [
+            "Café",
+            "Cafe\u{301}",
+            "ΣΊΣΥΦΟΣ",
+            "İstanbul",
+            "Москва",
+            "会議",
+        ] {
+            assert_eq!(fold(s), fold_slow(s), "{s:?}");
+        }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    proptest::proptest! {
+        #[test]
+        fn fold_matches_the_full_rule(s in "\\PC{0,24}") {
+            proptest::prop_assert_eq!(fold(&s), fold_slow(&s));
         }
     }
 
