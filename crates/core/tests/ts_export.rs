@@ -13,14 +13,15 @@ use std::path::{Path, PathBuf};
 
 use robsidian_core::api::{
     AliasRef, BlockId, Callout, ClientId, ClientMessage, ControlMessage, CoreError, DeleteMode,
-    DirListing, DocEvent, DocSnapshot, EntryKind, Epoch, ErrorCode, ErrorKind, Event, FileEntry,
-    FileId, FileKind, FileList, FileRef, Fold, Fragment, Frontmatter, Heading, LineageId, Link,
-    LinkKind, LinkOrigin, LinkRef, LinkSuggestion, LinkTarget, ListedFile, Mention, NoteMetadata,
-    Origin, Outcome, PROTOCOL_VERSION, PropertyLink, PropertyValue, RenameOptions, Reply, Request,
-    RequestId, Resolution, ResolvedTarget, Role, SearchHit, ServerMessage, SessionId, Snippet,
-    SnippetMark, Span, StorageCaps, StorageSpec, SubscriptionId, SuggestionKind, TabMessage, Tag,
-    TagCount, Task, TaskRef, Timestamp, UploadId, VaultId, VaultInfo, VaultOptions, VaultPath,
-    VaultState, VaultSummary,
+    DirListing, DocEvent, DocSnapshot, EditHunk, EntryKind, Epoch, ErrorCode, ErrorKind, Event,
+    FileEntry, FileId, FileKind, FileList, FileRef, Fold, Fragment, Frontmatter, Heading,
+    HunkState, LineageId, Link, LinkKind, LinkOrigin, LinkRef, LinkSuggestion, LinkTarget,
+    ListedFile, Mention, NoteMetadata, Origin, Outcome, PROTOCOL_VERSION, PropertyLink,
+    PropertyValue, ProposalId, ProposedEdit, RenameOptions, Reply, Request, RequestId, Resolution,
+    ResolvedTarget, Role, SearchHit, ServerMessage, SessionId, Snippet, SnippetMark, Span,
+    StorageCaps, StorageSpec, SubscriptionId, SuggestionKind, TabMessage, Tag, TagCount, Task,
+    TaskRef, Timestamp, UploadId, VaultId, VaultInfo, VaultOptions, VaultPath, VaultState,
+    VaultSummary,
 };
 use ts_rs::{Config, TS};
 
@@ -38,6 +39,7 @@ macro_rules! for_each_type {
             Epoch,
             FileId,
             LineageId,
+            ProposalId,
             RequestId,
             SessionId,
             SubscriptionId,
@@ -92,6 +94,10 @@ macro_rules! for_each_type {
             Resolution,
             ResolvedTarget,
             SuggestionKind,
+            // Proposed edits (P3-06a)
+            EditHunk,
+            HunkState,
+            ProposedEdit,
             // Documents
             DocEvent,
             DocSnapshot,

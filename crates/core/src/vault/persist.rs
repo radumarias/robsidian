@@ -78,7 +78,7 @@ CREATE TABLE dm_journal (
 /// The vault's migrations, passed to `StateStore::migrate`: `MIGRATIONS[i]` takes the
 /// schema from version `i + 1` to `i + 2`. (The index is not in state: P1-04a keeps it
 /// in memory, docs/design/index.md.)
-pub(crate) const MIGRATIONS: &[&str] = &[V2, V3];
+pub(crate) const MIGRATIONS: &[&str] = &[V2, V3, super::proposals::V4];
 
 const FLAG_SUSPENDED: i64 = 1;
 
@@ -107,8 +107,7 @@ impl DocKey {
 pub(crate) enum Source {
     /// An app edit or an API call.
     Local,
-    /// An agent's API call.
-    #[allow(dead_code, reason = "the agent's calls arrive with the agent rows")]
+    /// An accepted agent edit (docs/design/agent-tools.md).
     Agent,
     /// An outside change to a file.
     Disk,
@@ -269,6 +268,18 @@ pub(crate) enum Row {
     /// Removes every entry of the journal: the join, whose provisional renames no other
     /// device ever receives.
     ClearJournal,
+    /// A new proposed edit with its hunks (docs/design/agent-tools.md).
+    PutProposal(Box<super::proposals::Record>),
+    /// Hunks' new states, and the time the proposal closed when it did.
+    ProposalStates {
+        id: crate::api::ProposalId,
+        states: Vec<(u32, super::proposals::Stored)>,
+        closed: Option<Timestamp>,
+    },
+    /// Removes every proposal of notes deleted for good.
+    PurgeProposals(Vec<FileId>),
+    /// Removes proposals closed before the time.
+    PruneProposals(Timestamp),
     /// The colocated note write: the file in the same transaction as its record.
     WriteFile {
         files: SqliteStorage,
@@ -517,6 +528,12 @@ pub(crate) fn run(tx: &Transaction<'_>, rows: Vec<Row>) -> Result<Done> {
             row @ (Row::PutJournal(..) | Row::DropJournal(_) | Row::ClearJournal) => {
                 run_journal_row(tx, row)?;
             }
+            Row::PutProposal(record) => super::proposals::put(tx, &record)?,
+            Row::ProposalStates { id, states, closed } => {
+                super::proposals::set_states(tx, id, &states, closed)?;
+            }
+            Row::PurgeProposals(files) => super::proposals::purge(tx, &files)?,
+            Row::PruneProposals(before) => super::proposals::prune(tx, before)?,
             Row::OpBegin(op) => done.ops.push(op_begin(tx, &op)?),
             Row::OpEnd(seq) => {
                 tx.execute("DELETE FROM op_log WHERE seq = ?1", [seq])?;
@@ -747,6 +764,8 @@ pub(crate) struct Loaded {
     pub(crate) remembered: Vec<u8>,
     /// The link-rewrite journal's entries, by key, as stored.
     pub(crate) journal: Vec<(String, Vec<u8>)>,
+    /// Every proposed edit's id, note and closing time (agent-tools.md).
+    pub(crate) proposals: Vec<(crate::api::ProposalId, FileId, Option<i64>)>,
 }
 
 /// The vault document's remembered registers, encoded; no bytes when there are none. A
@@ -914,6 +933,7 @@ pub(crate) fn load(conn: &Connection) -> Result<Loaded> {
         .collect::<Result<Vec<_>, _>>()?;
     Ok(Loaded {
         attached,
+        proposals: super::proposals::summary(conn)?,
         vault: load_doc(conn, DocKey::Vault)?,
         remembered: load_remembered(conn)?,
         journal,

@@ -14,6 +14,7 @@ mod error;
 mod event;
 mod ids;
 mod path;
+mod proposal;
 pub mod protocol;
 mod query;
 mod records;
@@ -22,11 +23,12 @@ pub use doc::{Bytes, DocEvent, DocSnapshot, Origin};
 pub use error::{CoreError, CoreErrorFields, ErrorCode, ErrorKind};
 pub use event::{Event, INDEX_UPDATED_MAX_IDS};
 pub use ids::{
-    ClientId, Epoch, FileId, LineageId, RequestId, SessionId, SubscriptionId, Timestamp, UploadId,
-    VaultId,
+    ClientId, Epoch, FileId, LineageId, ProposalId, RequestId, SessionId, SubscriptionId,
+    Timestamp, UploadId, VaultId,
 };
 pub(crate) use path::fold;
 pub use path::{PathKey, PathWarning, VaultPath};
+pub use proposal::{EditHunk, HunkState, ProposedEdit};
 pub use protocol::{
     ClientMessage, ControlMessage, FileList, ListedFile, Outcome, PROTOCOL_VERSION, Reply, Request,
     RequestClass, RequestSpec, Role, ServerMessage, TabMessage, VaultSummary,

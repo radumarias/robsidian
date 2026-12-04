@@ -18,9 +18,12 @@
 //! [`index`] keeps a vault's notes, links, tags, aliases, headings, tasks and full text
 //! in an in-memory SQLite database (row P1-04a).
 //! [`protocol`] decodes and answers the worker protocol's messages (row P0-05a).
+//! `agent` (feature `agent`) holds the agent's tools and the boundary they keep (row P3-06a).
 
 #![deny(clippy::await_holding_lock, clippy::await_holding_refcell_ref)]
 
+#[cfg(feature = "agent")]
+pub mod agent;
 pub mod api;
 pub mod env;
 pub mod error;

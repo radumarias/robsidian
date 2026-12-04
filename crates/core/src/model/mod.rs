@@ -12,6 +12,7 @@ pub(crate) mod envelope;
 pub(crate) mod genesis;
 pub(crate) mod incview;
 pub(crate) mod join;
+pub(crate) mod proposal;
 pub(crate) mod text;
 pub(crate) mod vaultdoc;
 pub(crate) mod view;

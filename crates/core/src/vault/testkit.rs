@@ -304,6 +304,12 @@ impl Device {
         });
     }
 
+    /// [`Self::restart`] with other options, such as a read-only vault.
+    pub(crate) fn restart_with(&mut self, options: VaultOptions) {
+        self.options = options;
+        self.restart();
+    }
+
     /// Kills the vault as a crash would and opens it again on the same files and state.
     /// When it had not crashed and memory was not ahead of state, the registers it
     /// remembers are what the restart reads back (the advisor's N5 on P1-02p).
