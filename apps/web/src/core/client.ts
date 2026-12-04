@@ -10,6 +10,7 @@ import {
   type Event as CoreEvent,
   type FileId,
   type FileRef,
+  type GraphOptions,
   type Heading,
   type LinkRef,
   type LinkSuggestion,
@@ -26,6 +27,7 @@ import {
   type SubscriptionId,
   type TagCount,
   type TaskRef,
+  type VaultGraph,
 } from "./protocol.gen.ts";
 
 /** The part of a `Worker` the client uses, so a test can pass a mock. */
@@ -225,6 +227,11 @@ export class CoreClient {
   /** Full-text search: words that must all match as the start of a word, and "quoted phrases". */
   async search(query: string, limit = 50, options?: RequestOptions): Promise<SearchHit[]> {
     return (await this.request<"search">({ type: "search", query, limit }, options)).value;
+  }
+
+  /** The vault as a graph: files and the links between them, shaped by `options` (row P5-06). */
+  async graph(options: GraphOptions, request?: RequestOptions): Promise<VaultGraph> {
+    return (await this.request<"graph">({ type: "graph", options }, request)).value;
   }
 
   // The editor's link queries (docs/design/live-preview.md, "Wikilinks and embeds").

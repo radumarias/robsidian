@@ -10,6 +10,7 @@ mod editor;
 mod fixture;
 #[cfg(not(target_family = "wasm"))]
 pub(crate) mod generate;
+mod graph;
 mod import;
 mod queries;
 mod resolve;
