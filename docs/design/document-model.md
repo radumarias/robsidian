@@ -348,6 +348,12 @@ transaction that touches it (local or remote):
    ([Twin groups](#twin-groups), "Why `born`").
 6. **Paths.** A path is the names from the root joined with `/`.
 
+The core does not run these steps over the whole vault after every change. It keeps the
+view with what it was computed from, and computes again only what the change's entries
+can reach: their sibling sets, the folder level when a folder changed, the written groups
+when a mark changed (P1-02f). The result is the one the steps above give, and in debug and
+test builds a full computation checks it after every change.
+
 Before step 1, each delete of a file is read on its own. A delete **applies** while it
 still deletes the entry: for a note, while this device finds its document edited no
 further than the delete's `gone` ([Deletion and tombstones](#deletion-and-tombstones));
@@ -3368,6 +3374,20 @@ Considered and not used:
 - **Writing the pair down**, as a mark on the joiner's folder. Nothing reads it after the
   join: a later joiner pairs its folders through the shared notes, which keep their
   `first` and their `parent`.
+
+## Changes made by P1-02f
+
+P1-02f ([#205](https://github.com/radumarias/robsidian/issues/205)) makes the view
+incremental. The [implementation plan](document-model-impl-plan.md#incremental-vault-view-p1-02f)
+says which inputs change which parts, and what each change invalidates.
+
+| # | Was | Now | Why |
+|---|---|---|---|
+| 1 | Every vault-document change decoded the whole snapshot and computed the whole view | Only the entries a transaction touched are decoded again, and only the parts of the view they reach are computed again. A full computation remains when the folder level needs a repair or a merge's group keeper is not its clash keeper | `create_note` cost grew with the vault: 40 ms at 5,000 notes, and a first sync (P4-14) applies every note's creation |
+| 2 | Every trashed note's document was read after every change, to know whether it was edited past its delete | Only a note whose entry, document, group or `rw` ranges changed is read again | The same answer, kept |
+| 3 | The steps after the view (events, warnings, files following the view, conflict copies, the index's pending files) looked at the whole view | They look at the ids the change may have changed, and at the ids still not at their target | The same lists, in the same order |
+
+The view itself, its repairs, the vault document and the API do not change.
 
 ## Advisor review
 
