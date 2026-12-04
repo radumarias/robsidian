@@ -25,6 +25,7 @@ pub mod api;
 pub mod env;
 pub mod error;
 pub mod index;
+pub mod kanban;
 pub mod links;
 pub mod markdown;
 pub(crate) mod model;
