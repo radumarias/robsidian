@@ -23,7 +23,7 @@ use crate::api::{
     RenameOptions, VaultOptions,
 };
 use crate::model::client::full_state;
-use crate::model::proposal::{Replacement, apply_string, locate};
+use crate::model::proposal::{Replacement, apply_hunks, apply_string, locate};
 use crate::storage::MemoryOptions;
 use crate::vault::proposals;
 use crate::vault::{EditRequest, TextEdit};
@@ -197,7 +197,7 @@ fn t1_a_proposed_edit_leaves_the_note_untouched() {
         ];
         let ranges = locate(&r.base, &reps).unwrap();
         assert_eq!(
-            r.proposed,
+            apply_hunks(&r.base, &r.hunks, |_| true).unwrap(),
             apply_string(&r.base, &ranges, &reps, "Asked about dates.\n")
         );
         assert_eq!(r.base, PLAN);
@@ -688,6 +688,133 @@ fn a_read_only_vault_shows_proposals_and_changes_none() {
     assert_eq!(d.run(d.vault.proposals(None)).unwrap().len(), 1);
 }
 
+/// The advisor's B1 (review 2), on E29's setup: the join gives B's note the shared id. Its
+/// proposal moves with it in the join's transaction, so it is still open, listed and
+/// counted under the shared id, also after a restart, and can be accepted.
+#[test]
+fn a_proposal_made_before_a_join_follows_its_note() {
+    let env = super::join::env_at(0x0629);
+    let a = Device::new(&env, Backend::Memory);
+    let mut b = Device::new(&env, Backend::Memory);
+    a.import("Plan.md", b"# Plan\n");
+    let fa = a.id("Plan.md");
+    a.append(fa, "- a\n");
+    a.settle();
+    b.import("Plan.md", b"# Plan\n- a\n");
+    let fb = b.id("Plan.md");
+    let p = b
+        .run(
+            b.vault
+                .propose_edit(fb, request(vec![edit("- a", "- b")], None), None),
+        )
+        .unwrap();
+    super::join::attach(&a);
+    b.join(&a);
+    let open_for = |d: &Device, f: FileId| {
+        d.run(async {
+            d.vault
+                .inner()
+                .model
+                .lock()
+                .await
+                .track
+                .proposals
+                .open_for(f, |x| x)
+        })
+    };
+    for round in 0..2 {
+        let q = b.run(b.vault.proposal(p.id)).unwrap();
+        assert!(!q.closed, "round {round}");
+        assert_eq!(
+            q.file_id, fa,
+            "round {round}: the stored id is the shared one"
+        );
+        assert_eq!(b.run(b.vault.proposals(Some(fa))).unwrap().len(), 1);
+        assert_eq!(b.run(b.vault.proposals(Some(fb))).unwrap().len(), 1);
+        assert_eq!(
+            open_for(&b, fa),
+            1,
+            "round {round}: the per-note cap counts it"
+        );
+        b.restart();
+    }
+    b.run(b.vault.accept_edit(p.id)).unwrap();
+    assert_eq!(b.text(fa), "# Plan\n- b\n");
+}
+
+/// A twin merge after a proposal leaves its stored id on the member: it is still listed
+/// and counted under the keeper.
+#[test]
+fn a_proposal_made_before_a_twin_merge_is_found_under_the_keeper() {
+    let (a, b, k, l) = super::twins::merged_on_a(0x0614);
+    let p = b
+        .run(
+            b.vault
+                .propose_edit(l, request(vec![], Some("More.\n")), None),
+        )
+        .unwrap();
+    assert_eq!(p.file_id, l);
+    crate::vault::testkit::send(&a, &b, false);
+    b.settle();
+    assert_eq!(b.snapshot().1.resolve(l), k, "B merged the twins");
+    assert_eq!(b.run(b.vault.proposals(Some(k))).unwrap().len(), 1);
+    assert_eq!(b.run(b.vault.proposals(Some(l))).unwrap().len(), 1);
+    let counted = b.run(async {
+        let m = b.vault.inner().model.lock().await;
+        m.track
+            .proposals
+            .open_for(k, |f| crate::vault::ops::resolve_for_doc(&m, f))
+    });
+    assert_eq!(counted, 1);
+}
+
+/// The advisor's B3 (review 2): the core's accept with a hunk list, which P3-09 makes
+/// public. Hunk 1 first, then hunk 0: the states, the note and the file follow.
+#[test]
+fn the_core_accepts_chosen_hunks_in_any_order() {
+    let env = env(0x0630);
+    let d = Device::new(&env, Backend::Memory);
+    let id = d.create("Plan.md", PLAN);
+    let p = d
+        .run(d.vault.propose_edit(
+            id,
+            request(
+                vec![
+                    edit("call Ana", "call Bo"),
+                    edit("book the train", "book the bus"),
+                ],
+                None,
+            ),
+            None,
+        ))
+        .unwrap();
+    assert_eq!(p.hunks.len(), 2);
+    let cx = d.vault.inner();
+    let accept = |list: Vec<u32>| d.run(super::super::propose::accept(cx, p.id, Some(list)));
+    let states = |q: &ProposedEdit| q.hunks.iter().map(|h| h.state).collect::<Vec<_>>();
+    let q = accept(vec![1]).unwrap();
+    assert_eq!(states(&q), [HunkState::Open, HunkState::Accepted]);
+    assert!(!q.closed);
+    let half = PLAN.replace("book the train", "book the bus");
+    assert_eq!(d.text(id), half);
+    // The user edits the line hunk 1 wrote; hunk 0 still goes in.
+    let edited = half.replace("the bus", "the night bus");
+    d.edit(id, |t, txn| {
+        let at = u32::try_from(edited.find("night").unwrap()).unwrap();
+        yrs::Text::insert(t, txn, at, "night ");
+    });
+    assert_eq!(d.text(id), edited);
+    // An index out of range is refused; one already accepted is skipped.
+    assert_eq!(code(&accept(vec![2]).unwrap_err()), ErrorCode::BadMessage);
+    let q = accept(vec![0, 1]).unwrap();
+    assert_eq!(states(&q), [HunkState::Accepted, HunkState::Accepted]);
+    assert!(q.closed);
+    let all = edited.replace("call Ana", "call Bo");
+    assert_eq!(d.text(id), all);
+    d.settle();
+    assert_eq!(d.file("Plan.md").unwrap(), all);
+}
+
 /// A proposal on a twin group's member goes to the keeper, as reads and edits do.
 #[test]
 fn t13_a_proposal_on_a_twin_goes_to_the_keeper() {
@@ -942,7 +1069,7 @@ fn tools_reach_the_vault_through_the_scope_only() {
 }
 
 #[test]
-fn a_build_without_proposals_opens_with_version_4() {
+fn a_new_vault_is_at_state_schema_version_4() {
     let env = env(19);
     let d = Device::new(&env, Backend::Colocated);
     let version: i64 = d

@@ -24,7 +24,6 @@ CREATE TABLE ag_proposal (
   created  INTEGER NOT NULL,
   summary  TEXT,
   base     TEXT NOT NULL,
-  proposed TEXT NOT NULL,
   closed   INTEGER
 );
 CREATE INDEX ag_proposal_file ON ag_proposal (file_id);
@@ -72,7 +71,8 @@ impl Stored {
     }
 }
 
-/// One proposal as stored. Offsets in its hunks are UTF-8 bytes of `base`.
+/// One proposal as stored. Offsets in its hunks are UTF-8 bytes of `base`. The proposed
+/// text is not stored: it is `base` with every hunk applied.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) struct Record {
     pub(crate) id: ProposalId,
@@ -85,7 +85,6 @@ pub(crate) struct Record {
     pub(crate) created: Timestamp,
     pub(crate) summary: Option<String>,
     pub(crate) base: String,
-    pub(crate) proposed: String,
     pub(crate) hunks: Vec<Hunk>,
     pub(crate) states: Vec<Stored>,
     pub(crate) closed: Option<Timestamp>,
@@ -103,9 +102,10 @@ pub(crate) struct Track {
 }
 
 impl Track {
-    /// Open proposals of `file`.
-    pub(crate) fn open_for(&self, file: FileId) -> usize {
-        self.open.values().filter(|f| **f == file).count()
+    /// Open proposals whose note, resolved by `resolve`, is `file`. A twin merge after the
+    /// proposal leaves its stored id on the member, so ids are compared resolved.
+    pub(crate) fn open_for(&self, file: FileId, resolve: impl Fn(FileId) -> FileId) -> usize {
+        self.open.values().filter(|f| resolve(**f) == file).count()
     }
 }
 
@@ -115,6 +115,7 @@ pub(crate) enum Change {
     Put(ProposalId, FileId, bool),
     Closed(ProposalId),
     Purged(Vec<FileId>),
+    Rekeyed(FileId, FileId),
 }
 
 impl Change {
@@ -129,6 +130,7 @@ impl Change {
                 ..
             } => Some(Self::Closed(*id)),
             Row::PurgeProposals(files) => Some(Self::Purged(files.clone())),
+            Row::RekeyProposals(old, new) => Some(Self::Rekeyed(*old, *new)),
             _ => None,
         }
     }
@@ -154,6 +156,16 @@ impl Track {
                 }
                 self.open.retain(|_, f| !files.contains(f));
             }
+            Change::Rekeyed(old, new) => {
+                if self.files.remove(&old) {
+                    self.files.insert(new);
+                }
+                for f in self.open.values_mut() {
+                    if *f == old {
+                        *f = new;
+                    }
+                }
+            }
         }
     }
 }
@@ -171,7 +183,7 @@ pub(crate) fn put(tx: &Transaction<'_>, r: &Record) -> Result<()> {
     let id = r.id.to_string();
     tx.execute(
         "INSERT INTO ag_proposal (id, kind, key, args, file_id, path, created, summary, base,
-           proposed, closed) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+           closed) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
         params![
             id,
             KIND_EDIT,
@@ -182,7 +194,6 @@ pub(crate) fn put(tx: &Transaction<'_>, r: &Record) -> Result<()> {
             r.created.as_millis(),
             r.summary,
             r.base,
-            r.proposed,
             r.closed.map(Timestamp::as_millis),
         ],
     )?;
@@ -239,6 +250,16 @@ pub(crate) fn purge(tx: &Transaction<'_>, files: &[FileId]) -> Result<()> {
     Ok(())
 }
 
+/// Moves every proposal of `old` to `new`: the join gave the note a shared id, and `old`
+/// is now its local alias.
+pub(crate) fn rekey(tx: &Transaction<'_>, old: FileId, new: FileId) -> Result<()> {
+    tx.execute(
+        "UPDATE ag_proposal SET file_id = ?2 WHERE file_id = ?1",
+        params![old.to_string(), new.to_string()],
+    )?;
+    Ok(())
+}
+
 /// Removes proposals closed before `before`.
 pub(crate) fn prune(tx: &Transaction<'_>, before: Timestamp) -> Result<()> {
     tx.execute(
@@ -254,7 +275,7 @@ pub(crate) fn prune(tx: &Transaction<'_>, before: Timestamp) -> Result<()> {
 }
 
 const COLUMNS: &str =
-    "id, key, args, file_id, path, created, summary, base, proposed, closed FROM ag_proposal";
+    "id, key, args, file_id, path, created, summary, base, closed FROM ag_proposal";
 
 fn record(conn: &Connection, row: &rusqlite::Row<'_>) -> Result<Option<Record>> {
     let id: String = row.get(0)?;
@@ -293,11 +314,18 @@ fn record(conn: &Connection, row: &rusqlite::Row<'_>) -> Result<Option<Record>> 
         states.push(Stored::of(state));
     }
     let base: String = row.get(7)?;
-    // A row whose hunks do not fit its base text is damaged and left out.
-    if hunks.iter().any(|h| {
-        h.start > h.end || !base.is_char_boundary(h.start) || !base.is_char_boundary(h.end)
-    }) {
-        return Ok(None);
+    // A row whose hunks do not fit its base text, in order and apart, is damaged and left
+    // out.
+    let mut at = 0;
+    for h in &hunks {
+        if h.start < at
+            || h.start > h.end
+            || !base.is_char_boundary(h.start)
+            || !base.is_char_boundary(h.end)
+        {
+            return Ok(None);
+        }
+        at = h.end;
     }
     Ok(Some(Record {
         id,
@@ -308,10 +336,9 @@ fn record(conn: &Connection, row: &rusqlite::Row<'_>) -> Result<Option<Record>> 
         created: Timestamp::from_millis(row.get(5)?),
         summary: row.get(6)?,
         base,
-        proposed: row.get(8)?,
         hunks,
         states,
-        closed: row.get::<_, Option<i64>>(9)?.map(Timestamp::from_millis),
+        closed: row.get::<_, Option<i64>>(8)?.map(Timestamp::from_millis),
     }))
 }
 
@@ -335,21 +362,16 @@ pub(crate) fn by_key(conn: &Connection, key: &str) -> Result<Option<Record>> {
     }
 }
 
-/// The ids of every proposal, or of one note's, oldest first.
-pub(crate) fn ids(conn: &Connection, file: Option<FileId>) -> Result<Vec<ProposalId>> {
-    let list: Vec<String> = match file {
-        Some(f) => conn
-            .prepare("SELECT id FROM ag_proposal WHERE file_id = ?1 ORDER BY created, id")?
-            .query_map([f.to_string()], |r| r.get(0))?
-            .collect::<Result<_, _>>()?,
-        None => conn
-            .prepare("SELECT id FROM ag_proposal ORDER BY created, id")?
-            .query_map([], |r| r.get(0))?
-            .collect::<Result<_, _>>()?,
-    };
+/// Every proposal's id and stored note, oldest first. The caller resolves the notes: a
+/// twin merge after a proposal leaves its stored id on the member.
+pub(crate) fn ids(conn: &Connection) -> Result<Vec<(ProposalId, FileId)>> {
+    let list: Vec<(String, String)> = conn
+        .prepare("SELECT id, file_id FROM ag_proposal ORDER BY created, id")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Result<_, _>>()?;
     Ok(list
         .iter()
-        .filter_map(|s| ProposalId::parse(s).ok())
+        .filter_map(|(id, file)| Some((ProposalId::parse(id).ok()?, FileId::parse(file).ok()?)))
         .collect())
 }
 

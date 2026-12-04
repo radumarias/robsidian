@@ -969,6 +969,7 @@ impl Mirror {
             | Row::ProposalStates { .. }
             | Row::PurgeProposals(_)
             | Row::PruneProposals(_)
+            | Row::RekeyProposals(..)
             | Row::WriteFile { .. } => Self::None,
         }
     }

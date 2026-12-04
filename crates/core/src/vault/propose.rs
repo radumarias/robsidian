@@ -81,6 +81,15 @@ fn no_proposal() -> Error {
     }
 }
 
+/// A stored proposal whose hunks do not fit its base text.
+fn damaged(_: pure::Unordered) -> Error {
+    Error::Corrupt {
+        code: ErrorCode::StateStore,
+        target: Target::None,
+        source: None,
+    }
+}
+
 fn edit_error(e: EditError) -> Error {
     match e {
         EditError::NotFound(i) => invalid(ErrorCode::EditNotFound, vec![i]),
@@ -98,7 +107,19 @@ struct Args {
 }
 
 fn check_args(file: FileId, request: EditRequest) -> Result<Args> {
-    if request.edits.len() > MAX_EDITS {
+    // Sizes first, before any copy is made: making line breaks `\n` never makes a text
+    // longer.
+    let new_bytes: usize = request.edits.iter().map(|e| e.new.len()).sum::<usize>()
+        + request.append.as_ref().map_or(0, String::len);
+    let old_bytes: usize = request.edits.iter().map(|e| e.old.len()).sum();
+    if request.edits.len() > MAX_EDITS
+        || new_bytes > MAX_NEW_BYTES
+        || old_bytes > MAX_NOTE_BYTES
+        || request
+            .summary
+            .as_ref()
+            .is_some_and(|s| s.chars().count() > MAX_SUMMARY_CHARS)
+    {
         return Err(too_large());
     }
     let edits: Vec<Replacement> = request
@@ -110,17 +131,7 @@ fn check_args(file: FileId, request: EditRequest) -> Result<Args> {
         })
         .collect();
     let append = canonical_breaks(request.append.as_deref().unwrap_or(""));
-    let new_bytes: usize = edits.iter().map(|e| e.new.len()).sum::<usize>() + append.len();
-    let old_bytes: usize = edits.iter().map(|e| e.old.len()).sum();
     let summary = request.summary.filter(|s| !s.is_empty());
-    if new_bytes > MAX_NEW_BYTES
-        || old_bytes > MAX_NOTE_BYTES
-        || summary
-            .as_ref()
-            .is_some_and(|s| s.chars().count() > MAX_SUMMARY_CHARS)
-    {
-        return Err(too_large());
-    }
     if edits.is_empty() && append.is_empty() {
         return Err(invalid(ErrorCode::EditNoChange, Vec::new()));
     }
@@ -181,8 +192,8 @@ async fn view(m: &mut Model, r: &Record) -> ProposedEdit {
     if r.closed.is_none()
         && !open.is_empty()
         && let Some(current) = current_text(m, r.file_id).await
+        && let Ok(b_prime) = pure::apply_hunks(&r.base, &r.hunks, accepted)
     {
-        let b_prime = pure::apply_hunks(&r.base, &r.hunks, accepted);
         let ranges: Vec<_> = open
             .iter()
             .map(|&i| pure::shifted(&r.hunks, accepted, i))
@@ -291,7 +302,9 @@ pub(crate) async fn propose(
     }
     let (target, path) = resolve(&m, file)?;
     let track = &m.track.proposals;
-    if track.open.len() >= MAX_OPEN_PER_VAULT || track.open_for(target) >= MAX_OPEN_PER_NOTE {
+    if track.open.len() >= MAX_OPEN_PER_VAULT
+        || track.open_for(target, |f| ops::resolve_for_doc(&m, f)) >= MAX_OPEN_PER_NOTE
+    {
         return Err(Error::Denied {
             code: ErrorCode::TooManyProposals,
             target: Target::None,
@@ -341,7 +354,6 @@ pub(crate) async fn propose(
         created: cx.env().now(),
         summary: args.summary,
         base,
-        proposed,
         states: vec![Stored::Open; hunks.len()],
         hunks,
         closed: None,
@@ -427,7 +439,7 @@ pub(crate) async fn accept(
 /// The hunks that put the chosen ones into the note's text `current`, in its offsets.
 fn merge_into(r: &Record, chosen: &BTreeSet<usize>, current: &str) -> Result<Vec<text::Hunk>> {
     let accepted = |i: usize| r.states[i] == Stored::Accepted;
-    let b_prime = pure::apply_hunks(&r.base, &r.hunks, accepted);
+    let b_prime = pure::apply_hunks(&r.base, &r.hunks, accepted).map_err(damaged)?;
     let stale_error = |set: &[usize]| Error::Conflict {
         code: ErrorCode::ProposalStale,
         target: Target::Indexes(indexes(set)),
@@ -446,7 +458,8 @@ fn merge_into(r: &Record, chosen: &BTreeSet<usize>, current: &str) -> Result<Vec
             })
             .collect());
     }
-    let t = pure::apply_hunks(&r.base, &r.hunks, |i| accepted(i) || chosen.contains(&i));
+    let t = pure::apply_hunks(&r.base, &r.hunks, |i| accepted(i) || chosen.contains(&i))
+        .map_err(damaged)?;
     merge_text(&b_prime, current, &t).map_err(|_| {
         // The merge decides. The quick rule only names the hunks in the error.
         let stale: Vec<usize> = pure::stale(&b_prime, current, &ranges)
@@ -517,9 +530,14 @@ pub(crate) async fn get(cx: &Arc<VaultInner>, id: ProposalId) -> Result<Proposed
 pub(crate) async fn list(cx: &Arc<VaultInner>, file: Option<FileId>) -> Result<Vec<ProposedEdit>> {
     let mut m = cx.lock_model().await;
     let file = file.map(|f| ops::resolve_for_doc(&m, f));
-    let ids = m.state.read(move |conn| proposals::ids(conn, file)).await?;
+    let ids = m.state.read(proposals::ids).await?;
     let mut out = Vec::with_capacity(ids.len());
-    for id in ids {
+    for (id, stored) in ids {
+        // Compared resolved: a twin merge after the proposal leaves its stored id on the
+        // member.
+        if file.is_some_and(|f| ops::resolve_for_doc(&m, stored) != f) {
+            continue;
+        }
         if let Some(r) = load(&m, id).await? {
             out.push(view(&mut m, &r).await);
         }
@@ -554,4 +572,127 @@ pub(crate) async fn purge_deleted(m: &mut Model) -> Result<()> {
         return Ok(());
     }
     m.commit(vec![Row::PurgeProposals(gone)]).await.map(|_| ())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "tests")]
+mod tests {
+    use super::*;
+    use crate::api::Timestamp;
+
+    /// A stored proposal of `base` to `proposed`, every hunk open.
+    pub(super) fn record(base: &str, proposed: &str) -> Record {
+        let hunks = pure::hunks(base, proposed);
+        Record {
+            id: ProposalId::parse("6f1c0b9f-6a2e-4d0e-9a51-2c7f3e8b1d44").unwrap(),
+            key: None,
+            args: [0; 32],
+            file_id: FileId::parse("0b9f6a2e-6f1c-4d0e-9a51-2c7f3e8b1d44").unwrap(),
+            path: VaultPath::new("a.md").unwrap(),
+            created: Timestamp::from_millis(0),
+            summary: None,
+            base: base.to_owned(),
+            states: vec![Stored::Open; hunks.len()],
+            hunks,
+            closed: None,
+        }
+    }
+
+    /// Accepts `chosen` into `current` as `accept` does, and marks them accepted.
+    pub(super) fn accept_into(r: &mut Record, chosen: &[usize], current: &str) -> Result<String> {
+        let set: BTreeSet<usize> = chosen.iter().copied().collect();
+        let apply = merge_into(r, &set, current)?;
+        for &i in chosen {
+            r.states[i] = Stored::Accepted;
+        }
+        Ok(text::merged_string(current, &apply))
+    }
+
+    /// The advisor's B3 (review 2): a user edit inside a hunk accepted before is a change
+    /// on the note's side only. Accepting the rest keeps it.
+    #[test]
+    fn a_user_edit_inside_an_accepted_hunk_survives_the_next_accept() {
+        let base = "a\nb\nc\n";
+        let mut r = record(base, "A\nb\nC\n");
+        assert_eq!(r.hunks.len(), 2);
+        let after_first = accept_into(&mut r, &[0], base).unwrap();
+        assert_eq!(after_first, "A\nb\nc\n");
+        // The user edits the line hunk 0 wrote.
+        let edited = "AX\nb\nc\n";
+        assert_eq!(accept_into(&mut r, &[1], edited).unwrap(), "AX\nb\nC\n");
+    }
+
+    /// In the other order: the second hunk first, then the first, with a user edit in
+    /// between on a line no hunk touches.
+    #[test]
+    fn hunks_accepted_in_reverse_order_with_an_edit_elsewhere() {
+        let base = "a\nb\nc\nd\n";
+        let mut r = record(base, "A\nb\nC\nd\n");
+        let one = accept_into(&mut r, &[1], base).unwrap();
+        assert_eq!(one, "a\nb\nC\nd\n");
+        let edited = "a\nb\nC\nD\n";
+        assert_eq!(accept_into(&mut r, &[0], edited).unwrap(), "A\nb\nC\nD\n");
+    }
+
+    /// A user edit on the line a chosen hunk replaces refuses, naming that hunk.
+    #[test]
+    fn a_user_edit_on_a_chosen_hunk_is_stale_with_its_index() {
+        let base = "a\nb\nc\n";
+        let mut r = record(base, "A\nb\nC\n");
+        accept_into(&mut r, &[0], base).unwrap();
+        let err = accept_into(&mut r, &[1], "A\nb\ncc\n").unwrap_err();
+        assert_eq!(err.code(), ErrorCode::ProposalStale);
+        assert!(matches!(
+            err,
+            Error::Conflict { target: Target::Indexes(ref i), .. } if i == &[1]
+        ));
+        assert_eq!(r.states[1], Stored::Open);
+    }
+
+    /// Damaged hunks are an error, not a panic.
+    #[test]
+    fn damaged_hunks_are_corrupt() {
+        let mut r = record("a\nb\n", "A\nB\n");
+        r.hunks.swap(0, 1);
+        let err = accept_into(&mut r, &[0], "a\nb\n").unwrap_err();
+        assert_eq!(err.code(), ErrorCode::StateStore);
+    }
+}
+
+#[cfg(all(test, not(target_family = "wasm")))]
+#[allow(clippy::unwrap_used, reason = "tests")]
+mod props {
+    use proptest::prelude::*;
+
+    use super::tests::{accept_into, record};
+    use crate::model::proposal::props::text;
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(512))]
+
+        /// The advisor's B3 (review 2): on a note nobody else edits, the hunks accepted in
+        /// any grouping and any order are never stale, and end at the proposed text.
+        #[test]
+        fn any_grouping_in_any_order_ends_at_the_proposed_text(
+            base in text(),
+            proposed in text(),
+            groups in prop::collection::vec(0usize..4, 1..16),
+            order in Just(vec![0usize, 1, 2, 3]).prop_shuffle(),
+        ) {
+            let mut r = record(&base, &proposed);
+            let mut current = base.clone();
+            for g in order {
+                let chosen: Vec<usize> = (0..r.hunks.len())
+                    .filter(|i| groups[i % groups.len()] == g)
+                    .collect();
+                if chosen.is_empty() {
+                    continue;
+                }
+                let next = accept_into(&mut r, &chosen, &current);
+                prop_assert!(next.is_ok(), "stale: {:?}", next.err());
+                current = next.unwrap();
+            }
+            prop_assert_eq!(current, proposed);
+        }
+    }
 }

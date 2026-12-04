@@ -1,7 +1,7 @@
 # Agent tools: the tool boundary and `vault.propose_edit`
 
 Row: P3-06a ([#63](https://github.com/radumarias/robsidian/issues/63)). Status: built,
-after the advisor's first review. The review's points are listed at the end, with what
+after the advisor's two reviews. The reviews' points are listed at the end, with what
 was done for each.
 
 This note fixes what the on-device agent's tools may read and change, and builds the
@@ -152,7 +152,7 @@ impl ToolScope {
     // The only ways a tool reaches the vault. P3-06b adds its reads here.
     pub(crate) async fn note_for_path(&self, path: &str) -> Result<FileId, ToolError>;
     pub(crate) async fn propose_edit(&self, key: &ToolCallKey, file: FileId,
-        request: EditRequest) -> Result<ProposedEdit, ToolError>;
+  request: EditRequest) -> Result<ProposedEdit, ToolError>;
 }
 
 pub struct ProposeEdit;                         // the tool
@@ -162,7 +162,7 @@ impl ProposeEdit {
     pub const SCHEMA: &'static str = r#"{ ... JSON Schema of ProposeEditArgs ... }"#;
     pub const REPLAY_SAFE: bool = true;         // idempotent under its key
     pub async fn call(&self, scope: &ToolScope, key: &ToolCallKey, args: ProposeEditArgs)
-        -> Result<ToolOutput, ToolError>;
+  -> Result<ToolOutput, ToolError>;
 }
 ```
 
@@ -346,8 +346,10 @@ equal run, with unchanged text on each side of it (or at the text's start or end
 `C` equals `B'`, nothing is stale and no diff runs.
 
 This is a quick check, not the merge. It can call a hunk stale that accept would still
-take, for example when the user made the very change the hunk makes. Accept runs the
-merge and decides.
+take, for example when the user made the very change the hunk makes. It can also show a
+hunk open that accept then refuses: the merge looks at the whole of `T` at once, and
+two hunks that each fit can conflict together. Accept runs the merge and decides. The UI
+must handle `proposalStale` on any accept, whatever the hunks showed.
 
 ### Notes for the review UI (P3-09, P3-08a)
 
@@ -374,8 +376,7 @@ CREATE TABLE ag_proposal (
   path     TEXT NOT NULL,      -- the note's path when proposed
   created  INTEGER NOT NULL,
   summary  TEXT,
-  base     TEXT NOT NULL,
-  proposed TEXT NOT NULL,
+  base     TEXT NOT NULL,      -- the base text; the proposed text is base + every hunk
   closed   INTEGER             -- time it was closed, or NULL while open
 );
 CREATE INDEX ag_proposal_file ON ag_proposal (file_id);
@@ -396,11 +397,23 @@ CREATE TABLE ag_hunk (
 - **Key reused.** The row keeps a hash of the checked arguments. A call with a known key
   and other arguments gets `keyReused`, not another call's proposal.
 - **Read.** `Vault::proposal(id)` and `Vault::proposals(file)` return `ProposedEdit`s,
-  with stale hunks worked out.
+  with stale hunks worked out. A row whose hunks are out of order or do not fit its base
+  is damaged: reads leave it out, and accept fails with `corrupt`/`stateStore`, never a
+  panic.
+- **No proposed text.** The proposed text is not stored: it is the base with every hunk
+  applied, and nothing reads it. P3-09 needs only the base and the hunks. This halves
+  the store's worst case.
 - **Close.** When no hunk is open, the row gets `closed`. A replayed call with its key
   then still returns the same proposal, closed.
 - **Prune.** The first change after open removes rows closed more than 7 days ago. Open
   rows stay until the user acts.
+- **Join.** A join gives each local note a shared id and keeps the old one as a local
+  alias. The note's proposals move to the new id in the join's own transaction, next to
+  the alias. So they stay open, are listed and counted under the new id, and are not
+  purged.
+- **Twin merge.** A twin merge after a proposal leaves its stored id on the member. The
+  per-note cap and `proposals(Some(file))` compare stored ids after resolving them, so
+  the proposal counts and lists under the keeper.
 - **Purge.** When a note is deleted for good, its proposals are removed with it, texts
   and all. A note the user deleted for good does not live on in private state. A note in
   the trash keeps its proposals; accept then fails with `notFound`/`file`, and reject
@@ -416,7 +429,7 @@ rig-durable replays within a run, which is far shorter than 7 days.
 ```rust
 impl Vault {
     pub async fn propose_edit(&self, id: FileId, request: EditRequest, key: Option<String>)
-        -> Result<ProposedEdit>;
+  -> Result<ProposedEdit>;
     pub async fn proposal(&self, id: ProposalId) -> Result<ProposedEdit>;
     pub async fn proposals(&self, file: Option<FileId>) -> Result<Vec<ProposedEdit>>;
     /// Accepts every open hunk.
@@ -439,14 +452,14 @@ impl Vault {
 5. `B'` is the base text with the accepted hunks applied. `C` is the note's text now.
    `T` is `B'` with the chosen hunks applied.
    - When `C` equals `B'`, no merge runs. The chosen hunks are applied as they are, at
-     their ranges in `B'`. Stale is impossible here.
+  their ranges in `B'`. Stale is impossible here.
    - Otherwise, `merge_text(B', C, T)` (document-model.md, "Merging two texts by hunks").
-     A **conflict** refuses with `conflict`/`proposalStale`. The `detail` holds the
-     indexes of the hunks the quick check calls stale, or all chosen ones if it calls
-     none. Nothing is written. The **hunks** it gives (maybe none, when `C` already has
-     the change) are applied to the note's document in one transaction with origin
-     `Agent`, as the outside-change merge applies its hunks (`Model::change_note`,
-     `apply_hunks`).
+  A **conflict** refuses with `conflict`/`proposalStale`. The `detail` holds the
+  indexes of the hunks the quick check calls stale, or all chosen ones if it calls
+  none. Nothing is written. The **hunks** it gives (maybe none, when `C` already has
+  the change) are applied to the note's document in one transaction with origin
+  `Agent`, as the outside-change merge applies its hunks (`Model::change_note`,
+  `apply_hunks`).
 6. **Record, once.** The note's commit and the proposal's rows (the chosen hunks marked
    accepted, and the proposal closed if none is left open) are one private-state
    transaction. The update reaches sessions and the sync outbox only after it
@@ -466,8 +479,9 @@ only happens after a real edit by the user.
 
 ### Accept part, for P3-09
 
-This row builds whole accept only. P3-09 adds accepting part of a proposal, and its
-protocol requests, on the same core function. The design it extends:
+This row makes only whole accept public. P3-09 adds accepting part of a proposal, and
+its protocol requests, on the same core function. That function and its merge are built
+and tested here (the advisor's B3 of review 2). The design it extends:
 
 - The core function already takes a list of chosen hunks; `Vault::accept_edit` passes
   "every open one". P3-09 adds the public form with a list.
@@ -477,8 +491,9 @@ protocol requests, on the same core function. The design it extends:
 - Each hunk's range in `B'` is its base range moved by the length changes of the accepted
   hunks before it. Hunks never share a line, so the move is exact.
 - When nobody else edited the note, `C` equals `B'`, and accepting the hunks in any order
-  and any grouping never returns `proposalStale`. The property test of the hunk layer
-  covers the core of that.
+  and any grouping never returns `proposalStale`, and ends at the proposed text. A
+  property test of the merge checks exactly that, and fixed cases check a user edit
+  inside an accepted hunk and the order 1 then 0 through the vault.
 - Indexes out of range are `invalid`/`badMessage`. Indexes already closed are skipped.
 
 ### Reject
@@ -585,7 +600,8 @@ tests turn on); the hunk layer's are in `model/proposal.rs`.
 
 **Arguments.**
 
-6. `editNotFound`, `editAmbiguous`, `editOverlap`, `editNoChange`, `editTooLarge`;
+6. Sizes are checked on the raw arguments, before any copy is made. Then:
+   `editNotFound`, `editAmbiguous`, `editOverlap`, `editNoChange`, `editTooLarge`;
    `\r\n` in arguments matched as `\n`; `.md` added to a path without it; `outOfReach` for
    `.obsidian/x.md` and `a/.hidden/x.md`, existing or not; `notANote` for an attachment;
    `notFound` for a missing note. The model's messages are the plain ones above. No error
@@ -606,6 +622,28 @@ tests turn on); the hunk layer's are in `model/proposal.rs`.
     purged. In the trash: the proposal is kept, accept is `notFound`/`file`.
 13. A proposal on a twin group's member goes to the keeper, and is accepted there.
     A read-only vault lists its proposals and refuses propose, accept and reject.
+
+**Accept part, in the core** (the advisor's B3 of review 2).
+
+- *13a.* Property test of `merge_into`: random base and proposed texts, their hunks split
+  into random groups, the groups accepted in random order on a note nobody else
+  edits. Never stale, and the end is the proposed text.
+
+- *13b.* A user edit inside an accepted hunk, then the rest accepted: both are kept. The
+  reverse order with an edit elsewhere. A user edit on a chosen hunk's line: stale,
+  with that index. Damaged hunks: `corrupt`, not a panic.
+
+- *13c.* Through the vault: `accept(id, Some([1]))`, a user edit, then `Some([0, 1])`. The
+  states, the note and the file follow; an index out of range is `badMessage`.
+
+**Join and twin merges** (the advisor's B1 of review 2).
+
+- *13d.* E29's setup: a proposal made before `b.join(&a)` keeps its id, is stored under the
+  shared id, is listed under both ids and counted by the per-note cap, also after a
+  restart, and is accepted.
+
+- *13e.* A proposal on a twin's member before the merge reaches the device: listed and
+  counted under the keeper.
 
 **Once and only once.**
 
@@ -629,15 +667,18 @@ tests turn on); the hunk layer's are in `model/proposal.rs`.
 
 **Regressions and builds.**
 
-20. A new vault's `user_version` is 4.
+20. A new vault's `user_version` is 4 (`a_new_vault_is_at_state_schema_version_4`).
 21. The strict 20,000 random runs of the document model pass unchanged
-    (`ROBSIDIAN_PROP_STRICT=1 ROBSIDIAN_PROP_RUNS=20000 ROBSIDIAN_PROP_START=0`).
+    (`ROBSIDIAN_PROP_STRICT=1 ROBSIDIAN_PROP_RUNS=20000 ROBSIDIAN_PROP_START=0`), and
+    2,000 random join runs (`ROBSIDIAN_JOIN_RUNS=2000`), since the join now writes a
+    proposal row.
 22. The TypeScript export test passes with the new types, and `protocol.gen.ts` is
     regenerated.
 23. fmt, clippy with `-D warnings` on every target, the core's lib tests, and the
     `wasm32-unknown-unknown` build with and without `agent`.
 
-Test 7 of the first draft (accept part) moved to P3-09 with that feature.
+Test 7 of the first draft (accept part through the API) moves to P3-09 with the public
+form; 13a to 13c test the core of it here.
 
 ## Open questions
 
@@ -674,3 +715,17 @@ Test 7 of the first draft (accept part) moved to P3-09 with that feature.
 | Q5 | Texts and `merge_text` |
 | Q6 | The `.` rule is the v1 floor |
 | Q7 | `vault_propose_edit` on the wire |
+
+## The advisor's second review
+
+| Point | Done |
+|---|---|
+| B1, a join purged live proposals | `Row::RekeyProposals` next to `Row::PutAlias` in the join's transaction, mirrored into `Track`. Twin merges: stored ids compared resolved. Tests 13d and 13e |
+| B2, conflict with `main` | `main` merged in; `ts_export.rs` keeps both sides; `protocol.gen.ts` regenerated. `main` is at schema version 3 |
+| B3, the `B'` path untested | Kept and tested: 13a to 13c |
+| N1, `proposed` stored, never read | Dropped from the table |
+| N4, damaged rows | Hunks out of order are left out on read; `apply_hunks` returns an error, never panics |
+| N5, sizes after copies | Sizes are checked on the raw arguments first |
+| N7, a misnamed test | Renamed `a_new_vault_is_at_state_schema_version_4` |
+| N9, open but refused | Stated under "The diff format" |
+| N2, N3, N6, N8, N10, N4's cap | Left as notes for the pull request: accept applies the reach rule to the user (P3-09); reading many proposals runs a diff each (P3-09 lists per note); the key's hash holds the note's id, so a replay across a join gets `keyReused`; the tool's text on a replay; pruning once per open; a damaged row still holds a place under the caps |

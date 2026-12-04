@@ -151,11 +151,29 @@ pub(crate) fn hunks(base: &str, proposed: &str) -> Vec<Hunk> {
     out
 }
 
-/// `base` with the hunks `take` picks applied.
-pub(crate) fn apply_hunks(base: &str, hunks: &[Hunk], take: impl Fn(usize) -> bool) -> String {
+/// Hunks that are not in order, overlap, or do not fit the text: a damaged proposal.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct Unordered;
+
+/// `base` with the hunks `take` picks applied. Every hunk, picked or not, must fit `base`
+/// and come after the one before it.
+pub(crate) fn apply_hunks(
+    base: &str,
+    hunks: &[Hunk],
+    take: impl Fn(usize) -> bool,
+) -> Result<String, Unordered> {
     let mut out = String::with_capacity(base.len());
     let mut at = 0;
+    let mut last = 0;
     for (i, h) in hunks.iter().enumerate() {
+        if h.start < last
+            || h.end < h.start
+            || !base.is_char_boundary(h.start)
+            || !base.is_char_boundary(h.end)
+        {
+            return Err(Unordered);
+        }
+        last = h.end;
         if take(i) {
             out.push_str(&base[at..h.start]);
             out.push_str(&h.inserted);
@@ -163,7 +181,7 @@ pub(crate) fn apply_hunks(base: &str, hunks: &[Hunk], take: impl Fn(usize) -> bo
         }
     }
     out.push_str(&base[at..]);
-    out
+    Ok(out)
 }
 
 /// The range hunk `i` covers in `B'`, the base with the hunks `accepted` picks applied.
@@ -313,19 +331,43 @@ mod tests {
         let base = "a\nb\nc\n";
         let hs = hunks(base, "aa\nb\nC\n");
         assert_eq!(hs.len(), 2);
-        let b_prime = apply_hunks(base, &hs, |i| i == 0);
+        let b_prime = apply_hunks(base, &hs, |i| i == 0).unwrap();
         let r = shifted(&hs, |i| i == 0, 1);
         assert_eq!(&b_prime[r], "c");
+    }
+
+    #[test]
+    fn damaged_hunks_are_an_error_not_a_panic() {
+        let h = |start, end| Hunk {
+            start,
+            end,
+            inserted: "x".into(),
+        };
+        assert_eq!(
+            apply_hunks("abcdef", &[h(3, 4), h(1, 2)], |_| true),
+            Err(Unordered)
+        );
+        assert_eq!(
+            apply_hunks("abcdef", &[h(1, 3), h(2, 4)], |_| true),
+            Err(Unordered)
+        );
+        assert_eq!(apply_hunks("abc", &[h(2, 9)], |_| false), Err(Unordered));
+        assert_eq!(apply_hunks("é", &[h(1, 1)], |_| true), Err(Unordered));
+        assert_eq!(
+            apply_hunks("abcdef", &[h(1, 2), h(2, 3)], |_| true).as_deref(),
+            Ok("axxdef")
+        );
     }
 }
 
 #[cfg(all(test, not(target_family = "wasm")))]
-mod props {
+pub(crate) mod props {
     use proptest::prelude::*;
 
     use super::*;
 
-    fn text() -> impl Strategy<Value = String> {
+    /// Short texts of a few lines; the vault's accept test uses them too.
+    pub(crate) fn text() -> impl Strategy<Value = String> {
         // Lines from a small alphabet, with emoji, a ZWJ sequence and a combining mark.
         let piece = prop::sample::select(vec![
             "a",
@@ -351,9 +393,9 @@ mod props {
         #[test]
         fn subsets_apply_and_are_never_stale(base in text(), proposed in text(), mask in any::<u64>()) {
             let hs = hunks(&base, &proposed);
-            prop_assert_eq!(apply_hunks(&base, &hs, |_| true), proposed.clone());
+            prop_assert_eq!(apply_hunks(&base, &hs, |_| true).unwrap(), proposed.clone());
             let take = |i: usize| (mask >> (i % 64)) & 1 == 1;
-            let t = apply_hunks(&base, &hs, take);
+            let t = apply_hunks(&base, &hs, take).unwrap();
             // Each hunk replaces its own range, so T is the base with those ranges replaced.
             let mut expected = String::new();
             let mut at = 0;
@@ -367,7 +409,7 @@ mod props {
             expected.push_str(&base[at..]);
             prop_assert_eq!(&t, &expected);
             // B' is the base with the accepted ones; the rest map into it and are fresh.
-            let b_prime = apply_hunks(&base, &hs, take);
+            let b_prime = apply_hunks(&base, &hs, take).unwrap();
             let open: Vec<_> = (0..hs.len()).filter(|&i| !take(i)).map(|i| shifted(&hs, take, i)).collect();
             prop_assert!(stale(&b_prime, &b_prime, &open).iter().all(|s| !s));
             for (k, i) in (0..hs.len()).filter(|&i| !take(i)).enumerate() {

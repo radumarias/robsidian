@@ -280,6 +280,8 @@ pub(crate) enum Row {
     PurgeProposals(Vec<FileId>),
     /// Removes proposals closed before the time.
     PruneProposals(Timestamp),
+    /// Moves every proposal of a note to its new id: the join, next to its alias.
+    RekeyProposals(FileId, FileId),
     /// The colocated note write: the file in the same transaction as its record.
     WriteFile {
         files: SqliteStorage,
@@ -534,6 +536,7 @@ pub(crate) fn run(tx: &Transaction<'_>, rows: Vec<Row>) -> Result<Done> {
             }
             Row::PurgeProposals(files) => super::proposals::purge(tx, &files)?,
             Row::PruneProposals(before) => super::proposals::prune(tx, before)?,
+            Row::RekeyProposals(old, new) => super::proposals::rekey(tx, old, new)?,
             Row::OpBegin(op) => done.ops.push(op_begin(tx, &op)?),
             Row::OpEnd(seq) => {
                 tx.execute("DELETE FROM op_log WHERE seq = ?1", [seq])?;
