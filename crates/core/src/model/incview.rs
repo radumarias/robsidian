@@ -1197,12 +1197,19 @@ impl Pass<'_> {
                 let folder_node = matches!(loser, Node::Folder(_));
                 let new = free_name(self.name(loser), folder_node, &taken);
                 taken.insert(name_key(&new));
+                // The link rewrites of the write it replaces stand for it (P1-08c).
                 changes.push(match loser {
                     Node::Folder(id) => {
-                        Repair::FolderName(id, Reg::repair(new, self.rev, self.folder(id).name.rev))
+                        let old = &self.folder(id).name;
+                        let mut reg = Reg::repair(new, self.rev, old.rev);
+                        reg.rw.clone_from(&old.rw);
+                        Repair::FolderName(id, reg)
                     }
                     Node::File(id) => {
-                        Repair::FileName(id, Reg::repair(new, self.rev, self.file(id).name.rev))
+                        let old = &self.file(id).name;
+                        let mut reg = Reg::repair(new, self.rev, old.rev);
+                        reg.rw.clone_from(&old.rw);
+                        Repair::FileName(id, reg)
                     }
                 });
             }

@@ -65,10 +65,20 @@ CREATE TABLE dm_join (
 );
 ";
 
+/// Version 3: the link-rewrite journal (P1-08c; document-model.md, "Links and renames"),
+/// one row per rename or move whose link rewrites this device made, keyed by its entry
+/// and `rev`.
+const V3: &str = "
+CREATE TABLE dm_journal (
+  key  TEXT PRIMARY KEY,
+  data BLOB NOT NULL
+);
+";
+
 /// The vault's migrations, passed to `StateStore::migrate`: `MIGRATIONS[i]` takes the
 /// schema from version `i + 1` to `i + 2`. (The index is not in state: P1-04a keeps it
 /// in memory, docs/design/index.md.)
-pub(crate) const MIGRATIONS: &[&str] = &[V2];
+pub(crate) const MIGRATIONS: &[&str] = &[V2, V3];
 
 const FLAG_SUSPENDED: i64 = 1;
 
@@ -252,6 +262,13 @@ pub(crate) enum Row {
     /// The vault document's remembered registers, rewritten whole: at open, when some of
     /// the stored ones did not decode (P1-02p). No bytes removes the row.
     SetRemembered(Vec<u8>),
+    /// One entry of the link-rewrite journal, written whole (P1-08c).
+    PutJournal(String, Vec<u8>),
+    /// Removes one entry of the journal.
+    DropJournal(String),
+    /// Removes every entry of the journal: the join, whose provisional renames no other
+    /// device ever receives.
+    ClearJournal,
     /// The colocated note write: the file in the same transaction as its record.
     WriteFile {
         files: SqliteStorage,
@@ -497,6 +514,9 @@ pub(crate) fn run(tx: &Transaction<'_>, rows: Vec<Row>) -> Result<Done> {
             | Row::JoinCopies(_)
             | Row::AckJoin) => run_join_row(tx, row)?,
             Row::SetRemembered(bytes) => set_remembered(tx, &bytes)?,
+            row @ (Row::PutJournal(..) | Row::DropJournal(_) | Row::ClearJournal) => {
+                run_journal_row(tx, row)?;
+            }
             Row::OpBegin(op) => done.ops.push(op_begin(tx, &op)?),
             Row::OpEnd(seq) => {
                 tx.execute("DELETE FROM op_log WHERE seq = ?1", [seq])?;
@@ -523,6 +543,26 @@ pub(crate) fn run(tx: &Transaction<'_>, rows: Vec<Row>) -> Result<Done> {
         }
     }
     Ok(done)
+}
+
+/// The journal's rows (P1-08c); [`run`] sends no other here.
+fn run_journal_row(tx: &Transaction<'_>, row: Row) -> Result<()> {
+    match row {
+        Row::PutJournal(key, data) => {
+            tx.execute(
+                "INSERT OR REPLACE INTO dm_journal (key, data) VALUES (?1, ?2)",
+                params![key, data],
+            )?;
+        }
+        Row::DropJournal(key) => {
+            tx.execute("DELETE FROM dm_journal WHERE key = ?1", [key])?;
+        }
+        Row::ClearJournal => {
+            tx.execute("DELETE FROM dm_journal", [])?;
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 /// The join's rows (P1-02d); [`run`] sends no other here.
@@ -705,6 +745,8 @@ pub(crate) struct Loaded {
     pub(crate) aliases: Vec<(FileId, FileId)>,
     /// The vault document's remembered registers, encoded; no bytes when there are none.
     pub(crate) remembered: Vec<u8>,
+    /// The link-rewrite journal's entries, by key, as stored.
+    pub(crate) journal: Vec<(String, Vec<u8>)>,
 }
 
 /// The vault document's remembered registers, encoded; no bytes when there are none. A
@@ -864,10 +906,17 @@ pub(crate) fn load(conn: &Connection) -> Result<Loaded> {
         .into_iter()
         .filter_map(|(old, new)| Some((FileId::parse(&old).ok()?, FileId::parse(&new).ok()?)))
         .collect();
+    let journal = conn
+        .prepare("SELECT key, data FROM dm_journal ORDER BY key")?
+        .query_map([], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
     Ok(Loaded {
         attached,
         vault: load_doc(conn, DocKey::Vault)?,
         remembered: load_remembered(conn)?,
+        journal,
         stored,
         dirty,
         files,

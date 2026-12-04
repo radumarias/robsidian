@@ -54,6 +54,7 @@ pub(crate) async fn open(config: VaultConfig) -> Result<Vault> {
         listeners: HashMap::new(),
         reported: BTreeSet::new(),
         aliases: loaded.aliases.into_iter().collect(),
+        journal: super::journal::Journal::load(loaded.journal),
         track,
     };
     m.index_records();

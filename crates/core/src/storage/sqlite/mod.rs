@@ -20,9 +20,10 @@ pub const CHUNK_BYTES: usize = 256 * 1024;
 
 /// The newest schema version this core knows, kept in `PRAGMA user_version`. A core
 /// refuses a database whose version is newer than its own. Version 1 is the `fs_` schema;
-/// version 2 adds the document model's tables (`vault::persist::MIGRATIONS`), which the
-/// vault runs through `StateStore::migrate` when it opens.
-pub const SCHEMA_VERSION: i64 = 2;
+/// version 2 adds the document model's tables and version 3 the link-rewrite journal
+/// (`vault::persist::MIGRATIONS`), which the vault runs through `StateStore::migrate` when
+/// it opens.
+pub const SCHEMA_VERSION: i64 = 3;
 
 /// The version a new database starts at: the `fs_` schema only.
 pub(crate) const FS_SCHEMA_VERSION: i64 = 1;

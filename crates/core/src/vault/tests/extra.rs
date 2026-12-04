@@ -785,7 +785,7 @@ fn migration_from_a_version_1_image() {
     let config = crate::vault::VaultConfig::new(Arc::new(files), state.clone(), env.clone());
     let vault = crate::vault::testkit::run(&env, crate::vault::Vault::open(config)).unwrap();
     crate::vault::testkit::settle(&env);
-    assert_eq!(version(&state), 2);
+    assert_eq!(version(&state), 3);
     let entry =
         crate::vault::testkit::run(&env, vault.create_note(Device::path("a.md"), "a\n".into()))
             .unwrap();
