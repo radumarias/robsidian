@@ -1240,7 +1240,7 @@ Not designed here. Each row adds its rows to the tables above in its own pull re
 | Type or request | Row | Boundary | Note |
 |---|---|---|---|
 | `ResolveLink`, `SuggestLinks` | P1-06c | W T B U | Editor autocomplete and link resolution |
-| `SearchQuery` (the operators) | P5-01 | W T U | P1-04b's `search` takes a plain query string |
+| `SearchQuery` (the operators) | P5-01 | W T U | P1-04b's `search` takes a plain query string; the language is [query-language.md](query-language.md) |
 | `GetVaultData`, `SetVaultData` | P1-07, P1-09 | W T U | Vault-level UI data as JSON text |
 | `ProposedEdit`, `AgentEvent`, `ToolCall` | P3-06a, P3-07, P3-10 | W T U | The agent's diffs and run events |
 | `ModelRequest`, `ModelChunk`, `ModelInfo` | P3-01, P3-02 | W, into JS | WebLLM runs in JS, so the web model backend calls out of Wasm |

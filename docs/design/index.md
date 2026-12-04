@@ -353,7 +353,8 @@ Decisions:
 - The query language is deliberately small, P5-01 owns the real one: words separated by
   spaces, all of which must match, each as the **start of a word** (`gra` finds `Grace`),
   and `"quoted phrases"` that match as written. A query with no word in it finds nothing.
-  Operators (`tag:`, `-word`, `OR`, regular expressions) are P5-01's.
+  Operators (`tag:`, `-word`, `OR`, regular expressions) are P5-01's:
+  [query-language.md](query-language.md).
 - Text is split into runs of scripts without spaces and the rest. The rest becomes an FTS5
   query on `fts` (the name and the whole text; case and diacritics do not matter: `cafe`
   finds `Café`). Each run goes to `fts_cjk`: `MATCH` from three characters, `LIKE` below.
