@@ -14,6 +14,7 @@
   --accent: #7c5cd6;
   --accent-soft: rgba(124, 92, 214, 0.14);
   --focus: #7c5cd6;
+  --danger: #b3261e;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -29,6 +30,7 @@
     --accent: #a78bfa;
     --accent-soft: rgba(167, 139, 250, 0.18);
     --focus: #a78bfa;
+    --danger: #ff8a80;
   }
 }
 
@@ -48,6 +50,7 @@
   --accent: #a78bfa;
   --accent-soft: rgba(167, 139, 250, 0.18);
   --focus: #a78bfa;
+  --danger: #ff8a80;
 }
 
 /* Colour palettes. Independent of light/dark: each is a light set, plus a dark set that applies

@@ -128,7 +128,7 @@ try {
   assert.equal(bUndone[0], "a2 a1 a0 alpha ", "undo in B removed only B's text");
 
   // The core holds the text: close B's tab and open the note again from the core.
-  await page.getByRole("button", { name: "Close Welcome" }).nth(1).click();
+  await page.getByRole("button", { name: "Close Welcome", includeHidden: true }).nth(1).click();
   await until((t) => t.length === 1, "B's tab closed");
   await a.click();
   await splitWithNote();

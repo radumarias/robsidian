@@ -181,7 +181,7 @@ try {
 
   // 3b. Bookmark the note, so its title sits in the browser-wide localStorage keys, then leave
   // for the sample vault while unlocked: neither the restored tab nor the bookmark shows there.
-  await page.getByRole("tablist").getByRole("button", { name: `Bookmark ${NOTE}` }).click();
+  await page.getByRole("tablist").getByRole("button", { name: `Bookmark ${NOTE}`, includeHidden: true }).click();
   await page.waitForTimeout(1000); // the shell's layout write debounce
   const stored = await page.evaluate(() => [localStorage.getItem("robsidian.shell.v1"), localStorage.getItem("robsidian.vault.bookmarks.json")]);
   assert.ok(stored[0]?.includes(NOTE), "the note's tab is in the persisted layout");

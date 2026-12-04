@@ -88,12 +88,12 @@ try {
     dialogs.push(d.message());
     void d.dismiss();
   });
-  await page.getByRole("button", { name: "Close dropped" }).click({ force: true });
+  await page.getByRole("button", { name: "Close dropped", includeHidden: true }).click({ force: true });
   assert.equal(dialogs.length, 1);
   assert.match(dialogs[0], /unsaved/);
   assert.equal(await page.getByRole("tab", { name: /dropped/ }).count(), 1);
   page.once("dialog", (d) => void d.accept());
-  await page.getByRole("button", { name: "Close dropped" }).click({ force: true });
+  await page.getByRole("button", { name: "Close dropped", includeHidden: true }).click({ force: true });
   await page.getByRole("tab", { name: /dropped/ }).waitFor({ state: "detached" });
 
   // "Open file…" without the picker API uses the file input.

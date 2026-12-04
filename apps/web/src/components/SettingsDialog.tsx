@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 import { useVaultSession } from "../vault/instance.ts";
+import { ErrorReportsSection } from "../errors/ErrorReports.tsx";
 import { DailyNotesSettings } from "./DailyNotesSettings.tsx";
 import { useShell } from "../state/index.ts";
 import { PALETTES } from "../state/palettes.ts";
@@ -51,6 +52,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
         <input type="range" min={11} max={24} value={settings.fontSize} onChange={(e) => update({ fontSize: Number(e.target.value) })} />
       </label>
       {vaultOpen && <DailyNotesSettings />}
+      <ErrorReportsSection />
       <div className="dialog-actions">
         <button type="button" onClick={() => ref.current?.close()}>
           Close
