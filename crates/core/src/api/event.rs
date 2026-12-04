@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::{CoreError, FileEntry, FileId, Origin, VaultPath, VaultState};
+use super::{CoreError, FileEntry, FileId, Origin, ProposalId, VaultPath, VaultState};
 
 /// Most ids an [`Event::IndexUpdated`] lists before it says `all` instead.
 pub const INDEX_UPDATED_MAX_IDS: usize = 256;
@@ -95,6 +95,15 @@ pub enum Event {
         old: FileId,
         /// The id to use from now on.
         new: FileId,
+    },
+    /// A proposed edit was made, or its hunks were accepted or rejected (P3-09). The review
+    /// refetches the proposal. Sent after the change is committed, once per call; a call
+    /// that changes nothing sends none.
+    ProposalChanged {
+        /// The proposal.
+        id: ProposalId,
+        /// The note it edits.
+        file_id: FileId,
     },
     /// The index changed for these files: their own rows, or their backlinks (P1-04a).
     IndexUpdated {

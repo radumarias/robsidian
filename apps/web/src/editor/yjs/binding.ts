@@ -17,11 +17,20 @@ export const TEXT_ROOT = "markdown";
 export const CORE: unique symbol = Symbol("robsidian-core");
 
 /**
- * An undo manager that tracks nothing yet. `yCollab` adds the editor's own sync origin when
- * it binds, so the manager ends up tracking exactly the edits typed in this editor.
+ * The origin of an edit the user accepted from the review of an agent's proposal (row P3-09): the
+ * core applied it with origin `agent`, and the editor applies it with this origin, which the undo
+ * manager tracks. Ctrl-Z then takes an accepted hunk back like any edit typed here, and the undo
+ * goes to the core as an ordinary update. It is never sent back to the core as a local edit.
+ */
+export const ACCEPTED: unique symbol = Symbol("robsidian-accepted-edit");
+
+/**
+ * An undo manager that tracks only accepted agent edits so far. `yCollab` adds the editor's own
+ * sync origin when it binds, so the manager ends up tracking exactly the edits typed in this
+ * editor and the agent edits its user accepted.
  */
 export function localUndoManager(text: Y.Text): Y.UndoManager {
-  return new Y.UndoManager(text, { trackedOrigins: new Set() });
+  return new Y.UndoManager(text, { trackedOrigins: new Set([ACCEPTED]) });
 }
 
 /** The `Y.UndoManager` of the editor's binding, read by the undo and redo commands. */

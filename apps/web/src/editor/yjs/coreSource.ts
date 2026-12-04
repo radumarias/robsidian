@@ -23,7 +23,7 @@ import type { CoreClient } from "../../core/client.ts";
 import { CoreRequestError } from "../../core/client.ts";
 import type { DocEvent, DocSnapshot, FileId, LineageId, SessionId } from "../../core/protocol.gen.ts";
 import { getDocumentSourceFactory, setDocumentSourceFactory, type DocumentSource } from "../source.ts";
-import { CORE, TEXT_ROOT, localUndoManager, replaceAll, yjsBinding } from "./binding.ts";
+import { ACCEPTED, CORE, TEXT_ROOT, localUndoManager, replaceAll, yjsBinding } from "./binding.ts";
 
 /** What a note session needs from the core client. A test passes a mock core. */
 export type DocCore = Pick<CoreClient, "request" | "onDoc" | "onEpoch">;
@@ -118,7 +118,8 @@ export class NoteSession {
     const doc = new Y.Doc();
     const text = doc.getText(TEXT_ROOT);
     doc.on("update", (update: Uint8Array, origin: unknown) => {
-      if (origin === CORE || doc !== this.doc) return;
+      // An accepted agent edit is already in the core: only what undo does to it is sent.
+      if (origin === CORE || origin === ACCEPTED || doc !== this.doc) return;
       this.outbox.push(update);
       this.emit("pending");
       this.schedule();
@@ -157,8 +158,16 @@ export class NoteSession {
 
   private onDoc(session: SessionId, event: DocEvent): void {
     if (session !== this.session) return;
-    if (event.type === "update") Y.applyUpdate(this.doc, event.update, CORE);
-    else if (event.type === "reset") this.adopt(event.snapshot);
+    if (event.type === "update") {
+      if (event.origin.type === "agent") {
+        // Its own undo step: not merged into what was typed before or after it.
+        this.undo.stopCapturing();
+        Y.applyUpdate(this.doc, event.update, ACCEPTED);
+        this.undo.stopCapturing();
+      } else {
+        Y.applyUpdate(this.doc, event.update, CORE);
+      }
+    } else if (event.type === "reset") this.adopt(event.snapshot);
   }
 
   /** A snapshot from `openDoc` or a `Reset`. */

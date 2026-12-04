@@ -163,7 +163,11 @@ fn t1_a_proposed_edit_leaves_the_note_untouched() {
         );
         assert!(out.contains("\n-- [ ] call Ana\n+- [x] call Ana"), "{out}");
         assert!(!out.contains(&id.to_string()));
-        assert!(events.is_empty(), "no vault event: {events:?}");
+        // The only event is the proposal's own, for the review; none is about the note.
+        assert!(
+            matches!(events.as_slice(), [Event::ProposalChanged { file_id, .. }] if *file_id == id),
+            "no event about the note: {events:?}"
+        );
         assert!(editor.events(&d).is_empty(), "no document event");
         assert_eq!(note_state(&d, id, "Plan.md"), before);
         assert!(!d.run(d.vault.inner().model.lock()).dirty.contains(&id));
@@ -768,8 +772,8 @@ fn a_proposal_made_before_a_twin_merge_is_found_under_the_keeper() {
     assert_eq!(counted, 1);
 }
 
-/// The advisor's B3 (review 2): the core's accept with a hunk list, which P3-09 makes
-/// public. Hunk 1 first, then hunk 0: the states, the note and the file follow.
+/// The advisor's B3 (review 2): accept with a hunk list, public since P3-09
+/// (`Vault::accept_edit_hunks`). Hunk 1 first, then hunk 0: the states, the note and the file follow.
 #[test]
 fn the_core_accepts_chosen_hunks_in_any_order() {
     let env = env(0x0630);
@@ -789,8 +793,7 @@ fn the_core_accepts_chosen_hunks_in_any_order() {
         ))
         .unwrap();
     assert_eq!(p.hunks.len(), 2);
-    let cx = d.vault.inner();
-    let accept = |list: Vec<u32>| d.run(super::super::propose::accept(cx, p.id, Some(list)));
+    let accept = |list: Vec<u32>| d.run(d.vault.accept_edit_hunks(p.id, list));
     let states = |q: &ProposedEdit| q.hunks.iter().map(|h| h.state).collect::<Vec<_>>();
     let q = accept(vec![1]).unwrap();
     assert_eq!(states(&q), [HunkState::Open, HunkState::Accepted]);
@@ -813,6 +816,137 @@ fn the_core_accepts_chosen_hunks_in_any_order() {
     assert_eq!(d.text(id), all);
     d.settle();
     assert_eq!(d.file("Plan.md").unwrap(), all);
+}
+
+/// P3-09's check, in the core: accepting part of a proposal writes only that part. Three
+/// hunks; the middle one is accepted and the note is the base plus that hunk and nothing
+/// else; after an edit elsewhere another one is accepted; the rest is rejected. The
+/// editor's session hears each accept as an `Agent` update, and a change it sends back
+/// (what an undo is) is a normal local edit.
+#[test]
+fn accept_part_writes_only_that_part() {
+    let env = env(0x0931);
+    let d = Device::new(&env, Backend::Memory);
+    let id = d.create("Plan.md", PLAN);
+    let mut editor = Editor::open(&d, id);
+    let p = d
+        .run(d.vault.propose_edit(
+            id,
+            request(
+                vec![
+                    edit("call Ana", "call Bo"),
+                    edit("book the train", "book the bus"),
+                    edit("Notes go here.", "Notes live here."),
+                ],
+                None,
+            ),
+            None,
+        ))
+        .unwrap();
+    assert_eq!(p.hunks.len(), 3);
+    let states = |q: &ProposedEdit| q.hunks.iter().map(|h| h.state).collect::<Vec<_>>();
+
+    // The middle hunk only. The review hears of it.
+    let events = d.events(|d| {
+        d.run(d.vault.accept_edit_hunks(p.id, vec![1])).unwrap();
+    });
+    let changed = |events: &[Event]| {
+        events
+            .iter()
+            .filter(|e| matches!(e, Event::ProposalChanged { id: i, file_id } if *i == p.id && *file_id == id))
+            .count()
+    };
+    assert_eq!(changed(&events), 1, "{events:?}");
+    let q = d.run(d.vault.proposal(p.id)).unwrap();
+    assert_eq!(
+        states(&q),
+        [HunkState::Open, HunkState::Accepted, HunkState::Open]
+    );
+    assert!(!q.closed);
+    let first = PLAN.replace("book the train", "book the bus");
+    assert_eq!(d.text(id), first);
+    assert_eq!(editor.receive(&d), [Origin::Agent]);
+    assert_eq!(editor.string(), first);
+    d.settle();
+    assert_eq!(d.file("Plan.md").unwrap(), first);
+
+    // The user edits a line no hunk touches; the first hunk still goes in, the third waits.
+    d.insert(id, 2, "My ");
+    let typed = first.replacen("# Plan", "# My Plan", 1);
+    assert_eq!(d.text(id), typed);
+    let q = d.run(d.vault.accept_edit_hunks(p.id, vec![0])).unwrap();
+    assert_eq!(
+        states(&q),
+        [HunkState::Accepted, HunkState::Accepted, HunkState::Open]
+    );
+    let second = typed.replace("call Ana", "call Bo");
+    assert_eq!(d.text(id), second);
+    assert_eq!(d.run(d.vault.proposal(p.id)).unwrap(), q);
+
+    // Reject the rest: the note is not touched.
+    let events = d.events(|d| {
+        d.run(d.vault.reject_edit(p.id)).unwrap();
+    });
+    assert_eq!(changed(&events), 1, "{events:?}");
+    let q = d.run(d.vault.proposal(p.id)).unwrap();
+    assert_eq!(
+        states(&q),
+        [
+            HunkState::Accepted,
+            HunkState::Accepted,
+            HunkState::Rejected
+        ]
+    );
+    assert!(q.closed);
+    assert_eq!(d.text(id), second);
+    // A closed proposal takes no more; an empty list changes nothing.
+    assert_eq!(d.run(d.vault.accept_edit_hunks(p.id, vec![2])).unwrap(), q);
+    assert_eq!(d.text(id), second);
+}
+
+/// The editor's undo of an accepted part: the editor sends the reverse as an ordinary update.
+/// The core takes it as a local edit, other sessions hear it as `Local`, and the proposal's
+/// other hunks can still be accepted afterwards.
+#[test]
+fn an_accepted_part_is_undone_by_an_ordinary_editor_update() {
+    let env = env(0x0932);
+    let d = Device::new(&env, Backend::Memory);
+    let id = d.create("Plan.md", PLAN);
+    let mut editor = Editor::open(&d, id);
+    let mut other = Editor::open(&d, id);
+    let p = d
+        .run(d.vault.propose_edit(
+            id,
+            request(
+                vec![
+                    edit("call Ana", "call Bo"),
+                    edit("book the train", "book the bus"),
+                ],
+                None,
+            ),
+            None,
+        ))
+        .unwrap();
+    d.run(d.vault.accept_edit_hunks(p.id, vec![1])).unwrap();
+    assert_eq!(editor.receive(&d), [Origin::Agent]);
+    assert_eq!(other.receive(&d), [Origin::Agent]);
+
+    // What Ctrl-Z does in the editor: the accepted text goes, the old text comes back.
+    let at = u32::try_from(PLAN.find("the train").unwrap() + 4).unwrap();
+    let update = editor.replace_at(at, 3, "train");
+    editor.send(&d, update).unwrap();
+    assert_eq!(d.text(id), PLAN);
+    assert_eq!(other.receive(&d), [Origin::Local]);
+    assert_eq!(other.string(), PLAN);
+    assert!(editor.receive(&d).is_empty(), "never its own update back");
+
+    // The proposal still says hunk 1 was accepted, and hunk 0 still goes in against the
+    // note as it is now.
+    let q = d.run(d.vault.proposal(p.id)).unwrap();
+    assert_eq!(q.hunks[1].state, HunkState::Accepted);
+    assert_eq!(q.hunks[0].state, HunkState::Open);
+    d.run(d.vault.accept_edit_hunks(p.id, vec![0])).unwrap();
+    assert_eq!(d.text(id), PLAN.replace("call Ana", "call Bo"));
 }
 
 /// A proposal on a twin group's member goes to the keeper, as reads and edits do.
