@@ -1200,6 +1200,7 @@ Row P1-04b ([index.md](index.md#queries)). Positions are UTF-16 code units, `lin
 | `TagCount` | `{ name: string, count: number, notes: number }` | record | W T U |
 | `AliasRef` | `{ alias: string, id: FileId, path: VaultPath }` | record | W T U |
 | `TaskRef` | `{ id: FileId, path: VaultPath, task: Task }` | record | W T U |
+| `TaskRow` | `{ id: FileId, path: VaultPath, task: Task, statusType: StatusType, fields: TaskFields }` | record | W T U |
 | `SnippetMark` | `{ start: number, end: number }` (in the snippet's text) | record | W T U |
 | `Snippet` | `{ text: string, marks: SnippetMark[] }` | record | W T U |
 | `Mention` | `{ id: FileId, path: VaultPath, name: string, span: Span, context: Snippet }` | record | W T U |

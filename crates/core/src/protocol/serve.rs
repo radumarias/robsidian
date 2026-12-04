@@ -223,6 +223,17 @@ impl Vaults {
             R::Tasks { id } => Reply::TaskRefs {
                 value: vault.tasks(id).await?,
             },
+            R::TaskRows => Reply::TaskRows {
+                value: vault.task_rows().await?,
+            },
+            R::TaskSetStatus {
+                id,
+                line,
+                text,
+                status,
+            } => Reply::TaskRows {
+                value: vault.task_set_status(id, line, text, status).await?,
+            },
             R::Search { query, limit } => Reply::SearchHits {
                 value: vault.search(query, limit).await?,
             },

@@ -37,7 +37,7 @@ pub use protocol::{
 };
 pub use query::{
     AliasRef, FileRef, GraphEdge, GraphNode, GraphNodeKind, GraphOptions, LinkRef, Mention,
-    Outline, SearchHit, Snippet, SnippetMark, TagCount, TaskRef, VaultGraph,
+    Outline, SearchHit, Snippet, SnippetMark, TagCount, TaskRef, TaskRow, VaultGraph,
 };
 pub use records::{
     DeleteMode, DirListing, FileEntry, FileKind, RenameOptions, StorageCaps, StorageSpec,
@@ -49,7 +49,7 @@ pub use crate::links::{
 };
 pub use crate::markdown::{
     BlockId, Callout, Fold, Frontmatter, Heading, Link, LinkKind, LinkTarget, NoteMetadata,
-    PropertyLink, PropertyValue, Span, Tag, Task,
+    PropertyLink, PropertyValue, Span, StatusType, Tag, Task, TaskFields,
 };
 pub use crate::query::{QueryError, QueryErrorKind, QueryOrder, QueryReply, QueryRequest};
 pub use crate::storage::EntryKind;

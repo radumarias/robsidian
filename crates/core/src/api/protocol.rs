@@ -17,8 +17,8 @@ use super::{
     Epoch, Event, FileEntry, FileId, FileRef, GraphOptions, Heading, KanbanBoard, KanbanOp,
     LineageId, LinkRef, LinkSuggestion, LinkTarget, Mention, NoteMetadata, ProposalId,
     ProposedEdit, QueryReply, QueryRequest, RenameOptions, RequestId, ResolvedTarget, SearchHit,
-    SessionId, StorageSpec, SubscriptionId, TagCount, TaskRef, Timestamp, UploadId, VaultGraph,
-    VaultId, VaultInfo, VaultOptions, VaultPath,
+    SessionId, StorageSpec, SubscriptionId, TagCount, TaskRef, TaskRow, Timestamp, UploadId,
+    VaultGraph, VaultId, VaultInfo, VaultOptions, VaultPath,
 };
 use crate::storage::EntryKind;
 
@@ -437,6 +437,26 @@ pub enum Request {
         /// The note; `null` for every note.
         id: Option<FileId>,
     },
+    /// Every task of the vault with what its line says: status, dates, priority, tags and
+    /// recurrence (row P5-03b). In path and document order. Reply `taskRows`.
+    TaskRows,
+    /// Sets the status character of one task line, as an ordinary local edit of the note's
+    /// Yjs document: only the one character changes. The task is found by `line` (1-based)
+    /// and `text` (the text after its checkbox, as a task row gives it). Reply `taskRows`:
+    /// the note's tasks after the edit.
+    ///
+    /// Fails with `conflict`/`taskChanged` when the note has no such task at that line
+    /// any more (it changed since the row was read).
+    TaskSetStatus {
+        /// The note.
+        id: FileId,
+        /// The 1-based line of the task.
+        line: u32,
+        /// The task's text after the checkbox, as read.
+        text: String,
+        /// The new status character: a space, `x`, `/` or `-`.
+        status: char,
+    },
     /// Full-text search over the notes' names and texts: words that must all match as the
     /// start of a word, and `"quoted phrases"`. Reply `searchHits`, best first.
     Search {
@@ -656,6 +676,8 @@ impl Request {
         RequestSpec::new("aliases", "aliasRefs", Read, false),
         RequestSpec::new("outline", "headings", Read, false),
         RequestSpec::new("tasks", "taskRefs", Read, false),
+        RequestSpec::new("taskRows", "taskRows", Read, false),
+        RequestSpec::new("taskSetStatus", "taskRows", Write, false),
         RequestSpec::new("search", "searchHits", Read, false),
         RequestSpec::new("query", "queryResult", Read, false),
         RequestSpec::new("graph", "graph", Read, false),
@@ -729,6 +751,10 @@ impl Request {
             Self::Aliases { .. } => RequestSpec::new("aliases", "aliasRefs", Read, false),
             Self::Outline { .. } => RequestSpec::new("outline", "headings", Read, false),
             Self::Tasks { .. } => RequestSpec::new("tasks", "taskRefs", Read, false),
+            Self::TaskRows => RequestSpec::new("taskRows", "taskRows", Read, false),
+            Self::TaskSetStatus { .. } => {
+                RequestSpec::new("taskSetStatus", "taskRows", Write, false)
+            }
             Self::Search { .. } => RequestSpec::new("search", "searchHits", Read, false),
             Self::Query { .. } => RequestSpec::new("query", "queryResult", Read, false),
             Self::Graph { .. } => RequestSpec::new("graph", "graph", Read, false),
@@ -907,6 +933,11 @@ pub enum Reply {
         /// The graph.
         value: VaultGraph,
     },
+    /// Tasks with their fields.
+    TaskRows {
+        /// The tasks.
+        value: Vec<TaskRow>,
+    },
     /// A Kanban board; `null` for a note that is not one.
     KanbanBoard {
         /// The board.
@@ -968,6 +999,7 @@ impl Reply {
             Self::AliasRefs { .. } => "aliasRefs",
             Self::Headings { .. } => "headings",
             Self::TaskRefs { .. } => "taskRefs",
+            Self::TaskRows { .. } => "taskRows",
             Self::SearchHits { .. } => "searchHits",
             Self::QueryResult { .. } => "queryResult",
             Self::Graph { .. } => "graph",
