@@ -7,6 +7,7 @@ import { headingRenderer, setextHeadingRenderer } from "./headings.ts";
 import { tableRenderer } from "./tables.ts";
 import { blockMathRenderer, inlineMathRenderer } from "./math.ts";
 import { mermaidRenderer } from "./mermaid.ts";
+import { queryRenderer } from "./query.ts";
 import { highlightRenderer, inlineCodeRenderer, strikethroughRenderer } from "./inline.ts";
 import { autolinkRenderer, bareUrlRenderer, linkRenderer } from "./links.ts";
 import { customTaskRenderer, listMarkRenderer, taskMarkerRenderer } from "./lists.ts";
@@ -23,6 +24,7 @@ export {
   blockMathRenderer,
   inlineMathRenderer,
   mermaidRenderer,
+  queryRenderer,
   autolinkRenderer,
   bareUrlRenderer,
   blockquoteRenderer,
@@ -67,6 +69,8 @@ export const defaultRenderers: readonly SyntaxRenderer[] = [
   inlineMathRenderer,
   blockMathRenderer,
   mermaidRenderer,
+  // P5-02: query blocks
+  queryRenderer,
   // P1-06f: tables
   tableRenderer,
   // P1-06c: wikilinks, links to notes, embeds

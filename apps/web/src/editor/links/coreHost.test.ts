@@ -21,6 +21,8 @@ function setup() {
           return Promise.resolve({ type: "linkSuggestions", value: [] });
         case "readText":
           return Promise.resolve({ type: "text", value: "hello" });
+        case "query":
+          return Promise.resolve({ type: "queryResult", value: { type: "hits", hits: [], truncated: false } });
         case "readBytes":
           return Promise.resolve({ type: "bytes", value: new Uint8Array([1]) });
         default:
@@ -54,6 +56,13 @@ describe("coreLinkHost", () => {
     expect(requests.map((r) => r.type)).toEqual(["idForPath", "resolveLinks", "suggestLinks"]);
     expect(requests[1]).toEqual({ type: "resolveLinks", from: id(1), targets: [target] });
     expect(requests[2]).toEqual({ type: "suggestLinks", from: id(1), query: "Pl", limit: 20 });
+  });
+
+  it("runs a query through the core's query request", async () => {
+    const { host, requests } = setup();
+    const request = { query: "tag:#x", matchCase: false, order: "path" as const, limit: 10 };
+    await expect(host.query(request)).resolves.toEqual({ type: "hits", hits: [], truncated: false });
+    expect(requests).toEqual([{ type: "query", request }]);
   });
 
   it("fails for a note the vault does not have", async () => {

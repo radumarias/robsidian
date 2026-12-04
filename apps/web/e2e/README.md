@@ -17,6 +17,12 @@ filtering by status and due date (before, on, after) gives the exact list, as do
 free text (words and a query), grouping by due date works, a click opens the note on the task's line, and a
 toggled checkbox changes the note's text only in that line (read back through the core).
 
+`query-blocks.mjs` is P5-02's check: a note with two fenced `query` blocks shows the first as the exact list of
+notes its query finds and the second (a query that does not parse) as an error in the block. Then, with no reload,
+a note edited to start matching, one edited to stop, a created, a renamed and a deleted note each change the
+list, an empty result says so, editing the query text in the note re-runs it, a click on a result opens the
+note, and the Markdown of the dashboard note is read back through the core, unchanged by any of it.
+
 `review-edits.mjs` is P3-09's check: a proposal with three hunks (made through the worker protocol's
 `proposeEdit`, since the agent loop is not built) is reviewed in the "Review edits" panel. One hunk is
 ticked and accepted and the note is the base plus exactly that hunk; Ctrl-Z in the editor takes it back

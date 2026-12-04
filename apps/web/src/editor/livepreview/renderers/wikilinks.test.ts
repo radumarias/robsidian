@@ -24,6 +24,7 @@ const noHost: LinkHost = {
   suggest: () => Promise.resolve([]),
   readText: () => Promise.resolve(""),
   readBytes: () => Promise.resolve(new Uint8Array()),
+  query: () => Promise.resolve({ type: "hits", hits: [], truncated: false }),
   open: () => undefined,
   create: (p) => Promise.resolve(p),
   subscribe: () => () => undefined,
