@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>P0-S2 browser agent</title>
+<style>
+  :root { color-scheme: light dark; font-family: system-ui, sans-serif; }
+  body { margin: 0 auto; max-width: 900px; padding: 16px; }
+  label { display: block; margin: 8px 0; }
+  input, select { font: inherit; }
+  textarea, pre { width: 100%; box-sizing: border-box; font: 12px ui-monospace, monospace; }
+  pre { height: 260px; overflow: auto; border: 1px solid #8884; padding: 8px; white-space: pre-wrap; }
+  textarea { height: 240px; }
+  button { font: inherit; padding: 6px 14px; margin-right: 8px; }
+  #status { font-weight: 600; margin: 12px 0; }
+</style>
+</head>
+<body>
+<h1>P0-S2: Rig on Wasm + WebLLM, on this device</h1>
+<p>Runs 24 scripted questions about a small test vault, and 4 that need no tool, through a
+Rig agent in a Web Worker that drives the Qwen3.5 2B model with WebLLM. The model runs on
+this device's GPU. The first run downloads the model files (over 1 GB) from
+Hugging Face into the browser's cache (WebLLM lists about 2.2 GB of GPU memory for it; the page records the download size); nothing else is sent anywhere. Keep the tab in front
+until it says done.</p>
+<label>Machine name <input id="label" placeholder="e.g. laptop, M2 Air 16 GB"></label>
+<label>Engine <select id="engine"><option value="webllm">WebLLM (the real model)</option><option value="stub">stub (plumbing check, no model)</option></select></label>
+<label>Modes <input id="modes" size="12"> <small>free = the prompt asks for the call format; tag = calls also constrained by a grammar</small></label>
+<p><small>cross-origin isolated (needed for the memory measure): <span id="isolated"></span></small></p>
+<button id="start">Start</button>
+<div id="status"></div>
+<pre id="log"></pre>
+<h2>Result</h2>
+<button id="copy">Copy JSON</button><button id="save">Save JSON</button>
+<textarea id="result" readonly></textarea>
+<script type="module" src="main.js"></script>
+</body>
+</html>

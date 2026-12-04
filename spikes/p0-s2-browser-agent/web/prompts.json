@@ -1,0 +1,232 @@
+{
+ "tool": [
+  {
+   "id": "t01",
+   "prompt": "How often do I feed my sourdough starter?",
+   "expect_path": "Recipes/Sourdough starter.md",
+   "expect_any": [
+    "12 hours",
+    "1:1:1",
+    "twice"
+   ]
+  },
+  {
+   "id": "t02",
+   "prompt": "What flour goes into the starter feed?",
+   "expect_path": "Recipes/Sourdough starter.md",
+   "expect_any": [
+    "rye"
+   ]
+  },
+  {
+   "id": "t03",
+   "prompt": "At what temperature do I bake the country loaf?",
+   "expect_path": "Recipes/Country loaf.md",
+   "expect_any": [
+    "250"
+   ]
+  },
+  {
+   "id": "t04",
+   "prompt": "When does my flight to Lisbon leave?",
+   "expect_path": "Trips/Lisbon 2026.md",
+   "expect_any": [
+    "07:15",
+    "7:15",
+    "10 April"
+   ]
+  },
+  {
+   "id": "t05",
+   "prompt": "Which hotel did I book in Lisbon?",
+   "expect_path": "Trips/Lisbon 2026.md",
+   "expect_any": [
+    "Casa do Largo"
+   ]
+  },
+  {
+   "id": "t06",
+   "prompt": "Where should I buy pasteis de nata on the Lisbon trip?",
+   "expect_path": "Trips/Lisbon 2026.md",
+   "expect_any": [
+    "Manteigaria"
+   ]
+  },
+  {
+   "id": "t07",
+   "prompt": "What is the total Q3 budget?",
+   "expect_path": "Work/Q3 budget.md",
+   "expect_any": [
+    "48,000",
+    "48000",
+    "48 000"
+   ]
+  },
+  {
+   "id": "t08",
+   "prompt": "How much of the Q3 budget is for contractors?",
+   "expect_path": "Work/Q3 budget.md",
+   "expect_any": [
+    "21,000",
+    "21000",
+    "21 000"
+   ]
+  },
+  {
+   "id": "t09",
+   "prompt": "Who has to sign off the Q3 budget?",
+   "expect_path": "Work/Q3 budget.md",
+   "expect_any": [
+    "Mara"
+   ]
+  },
+  {
+   "id": "t10",
+   "prompt": "What did we decide about the importer in the roadmap meeting?",
+   "expect_path": "Work/Meetings/2026-11-20 roadmap.md",
+   "expect_any": [
+    "January"
+   ]
+  },
+  {
+   "id": "t11",
+   "prompt": "Who writes the importer spec, and by when?",
+   "expect_path": "Work/Meetings/2026-11-20 roadmap.md",
+   "expect_any": [
+    "Teo"
+   ]
+  },
+  {
+   "id": "t12",
+   "prompt": "What is my half marathon goal time?",
+   "expect_path": "Health/Running plan.md",
+   "expect_any": [
+    "1:55"
+   ]
+  },
+  {
+   "id": "t13",
+   "prompt": "What do I run on Tuesdays?",
+   "expect_path": "Health/Running plan.md",
+   "expect_any": [
+    "800",
+    "interval"
+   ]
+  },
+  {
+   "id": "t14",
+   "prompt": "What pressure should my boiler be at?",
+   "expect_path": "Home/Boiler.md",
+   "expect_any": [
+    "1.0",
+    "1.5"
+   ]
+  },
+  {
+   "id": "t15",
+   "prompt": "When is the next boiler service due?",
+   "expect_path": "Home/Boiler.md",
+   "expect_any": [
+    "2027"
+   ]
+  },
+  {
+   "id": "t16",
+   "prompt": "Which book am I reading now?",
+   "expect_path": "Books/Reading list.md",
+   "expect_any": [
+    "Dispossessed"
+   ]
+  },
+  {
+   "id": "t17",
+   "prompt": "What is next on my reading list?",
+   "expect_path": "Books/Reading list.md",
+   "expect_any": [
+    "Piranesi"
+   ]
+  },
+  {
+   "id": "t18",
+   "prompt": "Which tomato varieties am I growing this year?",
+   "expect_path": "Garden/Tomatoes.md",
+   "expect_any": [
+    "Sungold",
+    "Black Krim",
+    "San Marzano"
+   ]
+  },
+  {
+   "id": "t19",
+   "prompt": "When do I plant the tomatoes out?",
+   "expect_path": "Garden/Tomatoes.md",
+   "expect_any": [
+    "May"
+   ]
+  },
+  {
+   "id": "t20",
+   "prompt": "What could I give Ana for her birthday?",
+   "expect_path": "People/Ana birthday.md",
+   "expect_any": [
+    "Hakushu",
+    "kintsugi",
+    "whisky"
+   ]
+  },
+  {
+   "id": "t21",
+   "prompt": "Is Ana allergic to anything?",
+   "expect_path": "People/Ana birthday.md",
+   "expect_any": [
+    "peanut"
+   ]
+  },
+  {
+   "id": "t22",
+   "prompt": "Why does my bike's rear derailleur skip?",
+   "expect_path": "Projects/Bike repair.md",
+   "expect_any": [
+    "cable",
+    "barrel"
+   ]
+  },
+  {
+   "id": "t23",
+   "prompt": "What size are my spare inner tubes?",
+   "expect_path": "Projects/Bike repair.md",
+   "expect_any": [
+    "700x28",
+    "700 x 28",
+    "28"
+   ]
+  },
+  {
+   "id": "t24",
+   "prompt": "When does my home insurance renew?",
+   "expect_path": "Finance/Insurance.md",
+   "expect_any": [
+    "1 February",
+    "February"
+   ]
+  }
+ ],
+ "control": [
+  {
+   "id": "c01",
+   "prompt": "What is 12 times 7?"
+  },
+  {
+   "id": "c02",
+   "prompt": "Translate 'good morning' into Portuguese."
+  },
+  {
+   "id": "c03",
+   "prompt": "Write a haiku about rain."
+  },
+  {
+   "id": "c04",
+   "prompt": "What is the capital of Canada?"
+  }
+ ]
+}

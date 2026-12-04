@@ -1,0 +1,45 @@
+# P0-S2 spike: a Rig agent compiled to Wasm, driving the 2B model through WebLLM in a
+# dedicated worker, with one vault tool on robsidian-core and its event log (rig-durable)
+# in OPFS SQLite. Throwaway; its own workspace, outside the repo's.
+[package]
+name = "p0-s2-browser-agent"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = "=1.0.154"
+
+# The agent runs only in the browser; natively only `qwen` (and its tests) builds.
+[target.'cfg(target_family = "wasm")'.dependencies]
+# rig-durable is not on crates.io yet (publishing is an owner step): pinned to a commit.
+rig-durable = { git = "https://github.com/radumarias/rig-durable", rev = "f04bc7b002fb480f883fccdb5af7a0f95baf4435", features = ["opfs"] }
+robsidian-core = { path = "../../crates/core" }
+robsidian-core-wasm = { path = "../../crates/core-wasm" }
+futures = { version = "=0.3.34", default-features = false, features = ["std"] }
+console_error_panic_hook = "=0.1.7"
+js-sys = "=0.3.107"
+wasm-bindgen = "=0.2.130"
+wasm-bindgen-futures = "=0.4.80"
+# On Wasm rusqlite needs this as a direct dependency (CLAUDE.md).
+sqlite-wasm-rs = { version = "=0.6.3", features = ["wasm-bindgen"] }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+# Drops the 4.7 MB name section.
+strip = true
