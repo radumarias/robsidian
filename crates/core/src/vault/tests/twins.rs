@@ -13,7 +13,7 @@ const LINKS: RenameOptions = RenameOptions { update_links: true };
 /// Two devices whose twins at `t.md` are merged on A: A's note `k` (created first, the
 /// keeper) and B's note `l` (created after `y.md`, so with a larger `rev`). B has not
 /// seen the merge.
-fn merged_on_a(seed: u64) -> (Device, Device, FileId, FileId) {
+pub(super) fn merged_on_a(seed: u64) -> (Device, Device, FileId, FileId) {
     let env = env(seed);
     let (a, b) = pair(&env, Backend::Memory);
     let k = a.create("t.md", "#\n");

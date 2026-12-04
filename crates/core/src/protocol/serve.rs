@@ -232,6 +232,12 @@ impl Vaults {
             R::Graph { options } => Reply::Graph {
                 value: vault.graph(options).await?,
             },
+            R::KanbanBoard { id } => Reply::KanbanBoard {
+                value: vault.kanban_board(id).await?,
+            },
+            R::KanbanEdit { id, rev, op } => Reply::KanbanBoard {
+                value: Some(vault.kanban_edit(id, rev, op).await?),
+            },
             R::ResolveLinks { from, targets } => Reply::ResolvedTargets {
                 value: vault.resolve_targets(from, &targets).await?,
             },

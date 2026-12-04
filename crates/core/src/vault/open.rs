@@ -26,6 +26,7 @@ pub(crate) async fn open(config: VaultConfig) -> Result<Vault> {
     let caps = config.files.caps();
     let env = Arc::clone(&config.env);
     let mut track = model::Tracking::default();
+    track.proposals = super::proposals::track_of(&loaded.proposals, config.env.now());
     let (remembered, undecodable) = model::decode_remembered(&mut track, &loaded.remembered);
     let vault = model::load_vault(&*env, loaded.vault.as_ref(), &remembered).map_err(|_| {
         Error::Corrupt {

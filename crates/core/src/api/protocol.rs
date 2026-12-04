@@ -14,10 +14,10 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     AliasRef, ClientId, CoreError, DeleteMode, DirListing, DocEvent, DocSnapshot, Epoch, Event,
-    FileEntry, FileId, FileRef, GraphOptions, Heading, LineageId, LinkRef, LinkSuggestion,
-    LinkTarget, Mention, NoteMetadata, QueryReply, QueryRequest, RenameOptions, RequestId,
-    ResolvedTarget, SearchHit, SessionId, StorageSpec, SubscriptionId, TagCount, TaskRef,
-    Timestamp, UploadId, VaultGraph, VaultId, VaultInfo, VaultOptions, VaultPath,
+    FileEntry, FileId, FileRef, GraphOptions, Heading, KanbanBoard, KanbanOp, LineageId, LinkRef,
+    LinkSuggestion, LinkTarget, Mention, NoteMetadata, QueryReply, QueryRequest, RenameOptions,
+    RequestId, ResolvedTarget, SearchHit, SessionId, StorageSpec, SubscriptionId, TagCount,
+    TaskRef, Timestamp, UploadId, VaultGraph, VaultId, VaultInfo, VaultOptions, VaultPath,
 };
 use crate::storage::EntryKind;
 
@@ -459,6 +459,28 @@ pub enum Request {
         options: GraphOptions,
     },
 
+    /// A note read as a Kanban board (row P5-04b). Reply `kanbanBoard`: `null` when the note
+    /// has no `kanban-plugin` frontmatter.
+    KanbanBoard {
+        /// The note.
+        id: FileId,
+    },
+    /// One edit of a note's Kanban board. The core makes the text edits on the note's Yjs
+    /// document like any local edit: sessions on the note receive them, and sync and undo
+    /// see a normal change. Reply `kanbanBoard`: the board after the edit.
+    ///
+    /// Fails with `invalid`/`notABoard` for a note that is not a board, `invalid`/
+    /// `badBoardEdit` for an operation that does not fit the board, and `conflict`/
+    /// `boardChanged` when `rev` is not the note's current revision.
+    KanbanEdit {
+        /// The note.
+        id: FileId,
+        /// The `rev` of the board the operation was made against.
+        rev: String,
+        /// The operation.
+        op: KanbanOp,
+    },
+
     // The editor's link queries (P1-06c).
     /// Where link targets written in a note point, and which part of the target note a
     /// heading or block link names. Reply `resolvedTargets`, one per target, in order.
@@ -590,6 +612,8 @@ impl Request {
         RequestSpec::new("search", "searchHits", Read, false),
         RequestSpec::new("query", "queryResult", Read, false),
         RequestSpec::new("graph", "graph", Read, false),
+        RequestSpec::new("kanbanBoard", "kanbanBoard", Read, false),
+        RequestSpec::new("kanbanEdit", "kanbanBoard", Write, false),
         RequestSpec::new("resolveLinks", "resolvedTargets", Read, true),
         RequestSpec::new("suggestLinks", "linkSuggestions", Read, true),
         RequestSpec::new("openDoc", "docSnapshot", Session, true),
@@ -656,6 +680,8 @@ impl Request {
             Self::Search { .. } => RequestSpec::new("search", "searchHits", Read, false),
             Self::Query { .. } => RequestSpec::new("query", "queryResult", Read, false),
             Self::Graph { .. } => RequestSpec::new("graph", "graph", Read, false),
+            Self::KanbanBoard { .. } => RequestSpec::new("kanbanBoard", "kanbanBoard", Read, false),
+            Self::KanbanEdit { .. } => RequestSpec::new("kanbanEdit", "kanbanBoard", Write, false),
             Self::ResolveLinks { .. } => {
                 RequestSpec::new("resolveLinks", "resolvedTargets", Read, true)
             }
@@ -822,6 +848,11 @@ pub enum Reply {
         /// The graph.
         value: VaultGraph,
     },
+    /// A Kanban board; `null` for a note that is not one.
+    KanbanBoard {
+        /// The board.
+        value: Option<KanbanBoard>,
+    },
     /// Where link targets point.
     ResolvedTargets {
         /// One per target asked about, in order.
@@ -871,6 +902,7 @@ impl Reply {
             Self::SearchHits { .. } => "searchHits",
             Self::QueryResult { .. } => "queryResult",
             Self::Graph { .. } => "graph",
+            Self::KanbanBoard { .. } => "kanbanBoard",
             Self::ResolvedTargets { .. } => "resolvedTargets",
             Self::LinkSuggestions { .. } => "linkSuggestions",
             Self::DocSnapshot { .. } => "docSnapshot",

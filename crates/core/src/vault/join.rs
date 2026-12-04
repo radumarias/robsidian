@@ -290,6 +290,11 @@ fn local_rows(out: &mut JoinRows, m: &Model, plan: &JoinPlan, kept: &BTreeSet<Fi
         }
         if let Some(to) = alias {
             out.rows.push(Row::PutAlias(*l, to));
+            // The note's proposals follow it to its shared id, in the same transaction
+            // (docs/design/agent-tools.md, "Where proposals live").
+            if m.track.proposals.files.contains(l) {
+                out.rows.push(Row::RekeyProposals(*l, to));
+            }
             out.report.aliases.insert(*l, to);
         }
     }

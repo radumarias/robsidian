@@ -113,4 +113,25 @@ only where a card or lane is inserted at its end.
   written, not read as a line break.
 - Translated labels. `**Complete**` and `Archive` are the English ones the plugin writes by
   default. A board in another language reads with no Complete lane and no archive.
-- A view. This row is the core; the board view in the web app is a follow-up.
+
+## The board view
+
+Row P5-04b. Two requests of the worker protocol (`docs/design/worker-protocol.md`) put the
+operations above in front of the web app, and `apps/web/src/kanban/` draws the board.
+
+| Request | Does |
+|---|---|
+| `kanbanBoard { id }` | Reads the note as a board: lanes, cards (text, checkbox, date, time, tags), the archive's size and `rev`. `null` when the note has no `kanban-plugin` frontmatter |
+| `kanbanEdit { id, rev, op }` | Makes one operation (`moveCard`, `addCard`, `editCard`, `setChecked`, `moveLane`) and answers with the board after it |
+
+`rev` is the first bytes of the SHA-256 of the text the board was read from. An edit against
+another `rev` fails with `conflict`/`boardChanged`, so a stale view never moves the wrong
+card: the view reads the board again. The operation's `TextEdit`s are made on the note's Yjs
+document in one local transaction (`vault/kanban.rs` calls `relink::apply_edits`, the path
+link rewriting uses, and stores the commit like an editor's update). Open sessions on the note
+get one update with origin `local`, the index and the file follow, and sync sees a normal edit.
+
+The view opens for a note tab whose note is a board, with a toggle to the Markdown source (the
+note's editor). It draws card text as text, never as HTML. Cards and lanes move by HTML5 drag
+and drop; every move, check and added card is one `kanbanEdit`. Editing a card's text and
+deleting or renaming lanes stay in the Markdown source until a later row.

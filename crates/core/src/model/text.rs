@@ -229,6 +229,20 @@ pub(crate) struct Hunk {
     pub(crate) y: String,
 }
 
+impl Hunk {
+    /// A hunk that replaces bytes `x_start..x_end` of `onto` with `y`: an accepted
+    /// proposal's hunk on a note that did not change since (docs/design/agent-tools.md).
+    pub(crate) fn replace(x_start: usize, x_end: usize, y: String) -> Self {
+        Self {
+            x_start,
+            x_end,
+            y_start: 0,
+            y_end: 0,
+            y,
+        }
+    }
+}
+
 fn hunks(ops: &[Op]) -> Vec<Hunk> {
     let mut out = Vec::new();
     let (mut x, mut y) = (0usize, 0usize);

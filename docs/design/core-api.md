@@ -89,7 +89,8 @@ robsidian-sync-worker  does not depend on these types (see "What never crosses")
 | `error` | `Error`, `Result`, the mapping to `CoreError` |
 | `markdown` | `parse_note`, the metadata types (P0-04) |
 | `index` | The in-memory index: schema, `Index::apply`, link resolution (P1-04a, [index.md](index.md)); the queries are `index::query` and `Vault`'s query methods (P1-04b) |
-| `agent`, `sync` | Later rows |
+| `agent` | The agent's tools and `ToolScope`, feature `agent` (P3-06a, [agent-tools.md](agent-tools.md)) |
+| `sync` | A later row |
 
 `api` types are also the domain types where possible (`FileId`, `VaultPath`). There is
 no second set of transfer types to keep in step.
@@ -368,6 +369,14 @@ impl Vault {
     // Events
     pub fn subscribe(&self) -> Subscription;
 
+    // Proposed edits of agent tools (P3-06a, agent-tools.md). Not behind `agent`.
+    pub async fn propose_edit(&self, id: FileId, request: EditRequest, key: Option<String>)
+        -> Result<ProposedEdit>;
+    pub async fn proposal(&self, id: ProposalId) -> Result<ProposedEdit>;
+    pub async fn proposals(&self, file: Option<FileId>) -> Result<Vec<ProposedEdit>>;
+    pub async fn accept_edit(&self, id: ProposalId) -> Result<ProposedEdit>;
+    pub async fn reject_edit(&self, id: ProposalId) -> Result<ProposedEdit>;
+
     // Added by later rows in the same style:
     // P1-03:         resolve_link, resolve_target, resolve_all_links (link-resolution.md)
     // P1-04b: backlinks, outgoing_links, unresolved_links, unlinked_mentions, tags,
@@ -375,6 +384,7 @@ impl Vault {
     // P1-06c: resolve_targets, suggest_links (link-resolution.md, "For the editor")
     // P5-06: graph (index.md, "The graph")
     // P5-01c: query (query-language.md); search is the same executor, case ignored, best first
+    // P5-04b: kanban_board, kanban_edit (kanban-format.md, "The board view")
     // P1-07, P1-09:   get_vault_data, set_vault_data
 }
 
@@ -395,7 +405,8 @@ with `denied`/`notEditable` until a text file replaces it.
 
 `write_file` onto the path of a note is treated like a change made outside the app: the
 new text is diffed into the document by document-model.md's rules, so open editors see an
-edit, not a replacement. It reports `Local` (or `Agent`, when an agent tool calls it). A
+edit, not a replacement. It reports `Local`. Agent tools never call it: they only read or
+propose (agent-tools.md). A
 file at the path that the core does not track yet is imported first, so the path counts
 as taken: `alreadyExists` without `overwrite`. `modified` is accepted and not applied
 yet: the file gets the time of the write.
@@ -698,12 +709,12 @@ unknown code as `other` and an unknown kind as `internal`.
 
 | Kind | Codes | Retryable |
 |---|---|---|
-| `notFound` | `file`, `folder`, `session`, `subscription`, `vault`, `upload` | no |
+| `notFound` | `file`, `folder`, `session`, `subscription`, `vault`, `upload`, `proposal` | no |
 | `alreadyExists` | `file`, `folder`, `vault` | no |
-| `invalid` | `pathEmpty`, `pathSegment`, `pathNotUtf8`, `idMalformed`, `notANote`, `updateMalformed`, `badMessage`, `vaultMismatch`, and from storage `notADirectory`, `isADirectory`, `notEmpty`, `pathRejected`, `nameTooLong`, `nameCollision` | no |
-| `conflict` | `changedInStorage`, `lineageChanged`; in `Warning`s only: `conflictCopy`, `collisionRenamed`, `resurrected`, `massDeleteHeld` | no: the caller must refetch first |
+| `invalid` | `pathEmpty`, `pathSegment`, `pathNotUtf8`, `idMalformed`, `notANote`, `updateMalformed`, `badMessage`, `vaultMismatch`, `notABoard`, `badBoardEdit`, the proposal codes `editNotFound`, `editAmbiguous`, `editOverlap`, `editNoChange`, `editTooLarge`, `keyReused` (their `detail` holds the 0-based edit indexes, P3-06a), and from storage `notADirectory`, `isADirectory`, `notEmpty`, `pathRejected`, `nameTooLong`, `nameCollision` | no |
+| `conflict` | `changedInStorage`, `lineageChanged`, `boardChanged`, `proposalStale` (its `detail` holds the stale hunk indexes, P3-06a); in `Warning`s only: `conflictCopy`, `collisionRenamed`, `resurrected`, `massDeleteHeld` | no: the caller must refetch first |
 | `unsupported` | `unknownRequest`, `capability`, `protocolVersion` | no |
-| `denied` | `readOnlyVault` (a write on a vault opened read-only), `permissionLost` (the OS or browser revoked access; the UI asks the user to grant it again, then reopens), `permissionDenied` (the OS refused one file), `notEditable` (a note held as bytes, its file not UTF-8; also sent in a `Warning` when a note turns into one) | no |
+| `denied` | `readOnlyVault` (a write on a vault opened read-only), `permissionLost` (the OS or browser revoked access; the UI asks the user to grant it again, then reopens), `permissionDenied` (the OS refused one file), `notEditable` (a note held as bytes, its file not UTF-8; also sent in a `Warning` when a note turns into one), `outOfReach` (an agent tool named a hidden path), `tooManyProposals` (the bound on open proposals, P3-06a) | no |
 | `closed` | `vaultClosed` | no |
 | `busy` | `vaultInUse` (natively another process has the vault open; on the web only `DeleteVault` of a vault open in another tab, since a second tab becomes a follower; until P4-12 adds `syncPending`, also a delete of a note whose document is not here yet) | yes |
 | `interrupted` | `leaderChanged` (web only: the request may or may not have happened) | yes, after refetching |
@@ -783,7 +794,8 @@ can add fields (an agent run id, the device a sync change came from) without bre
 clients.
 
 Origins of the document model's changes (P1-02b): a change made through the API reports
-`Local` (`Agent` once agent tools call the API); a change found in the files (the scan,
+`Local`; an accepted proposal of an agent tool reports `Agent` (P3-06a); a change found
+in the files (the scan,
 an outside edit, a file found where a note was to be written, the op-log recovery at
 open) reports `Disk`; a received update, a repair (a clash or cycle resolved, twin notes
 merged) and attaching to sync report `Sync`.
@@ -1111,6 +1123,7 @@ No JS handle (`FileSystemHandle`, `File`, `Blob`, a stream) crosses W.
 | `FileId` | `string`, 36 characters, lowercase hyphenated UUID v4 | custom type over `String` | W T B U | Rejected unless canonical. Not safe in a report |
 | `VaultId` | `string`, same form | custom type over `String` | W T U | Local only. Not safe in a report |
 | `LineageId` | `string`, same form | custom type over `String` | W T B U | P1-02a |
+| `ProposalId` | `string`, same form | custom type over `String` | W T U | P3-06a. Local, random |
 | `VaultPath` | `string`, vault-relative, `/`-separated | custom type over `String` | W T B U | Checked on the way in. Not safe in a report |
 | `ClientId` | `string`, 32 lowercase hex characters | not used | W T | Made by the tab's worker |
 | `Epoch` | `string`, 16 lowercase hex characters | not used | W T B | |
@@ -1207,6 +1220,19 @@ The outline is `Heading[]`.
 | `DocEvent` | `{ type: "update", fileId: FileId, update: Bytes, origin: Origin } \| { type: "reset", snapshot: DocSnapshot }` | enum | W T B U | P1-05a |
 | `Origin` | `{ type: "local" } \| { type: "disk" } \| { type: "sync" } \| { type: "agent" }` | enum | W T B U | P1-02b |
 
+### Proposed edits (P3-06a)
+
+[agent-tools.md](agent-tools.md), "The diff format". Offsets are UTF-16 code units in the
+proposal's base text.
+
+| Rust type | Serialized shape (TypeScript) | U | Crosses | Row |
+|---|---|---|---|---|
+| `ProposedEdit` | `{ id: ProposalId, fileId: FileId, path: VaultPath, created: Timestamp, summary: string \| null, hunks: EditHunk[], closed: boolean }` | record | W T U | P3-06a |
+| `EditHunk` | `{ index, line, start, end: number, removed, inserted, lead, trail: string, state: HunkState }` | record | W T U | P3-06a |
+| `HunkState` | `"open" \| "stale" \| "accepted" \| "rejected"` | enum | W T U | P3-06a |
+
+The protocol requests that carry them are P3-09's.
+
 ### Events
 
 | Rust type | Serialized shape (TypeScript) | U | Crosses |
@@ -1254,7 +1280,7 @@ Not designed here. Each row adds its rows to the tables above in its own pull re
 | `ResolveLink`, `SuggestLinks` | P1-06c | W T B U | Editor autocomplete and link resolution |
 | `SearchQuery` (the operators) | P5-01 | W T U | P1-04b's `search` takes a plain query string; the language is [query-language.md](query-language.md) |
 | `GetVaultData`, `SetVaultData` | P1-07, P1-09 | W T U | Vault-level UI data as JSON text |
-| `ProposedEdit`, `AgentEvent`, `ToolCall` | P3-06a, P3-07, P3-10 | W T U | The agent's diffs and run events |
+| `AgentEvent`, `ToolCall` | P3-07, P3-10 | W T U | The agent's run events. `ProposedEdit` is in the tables above (P3-06a) |
 | `ModelRequest`, `ModelChunk`, `ModelInfo` | P3-01, P3-02 | W, into JS | WebLLM runs in JS, so the web model backend calls out of Wasm |
 | Sync status event | P4-08 | W T U | |
 | `UnlockRequest` (passphrase, passkey PRF output, recovery phrase) | P4-05a/b | W U | The only key-related input that crosses. Zeroized after use, never logged, never in an error, never on T (it is sent to the core only from the leader's own tab, or the unlock moves to the leader). P4-01 defines it |
@@ -1298,11 +1324,11 @@ them, and on the web SQLite is also where the files and state live (P0-S1).
 | `fs` | no | real-folder `Storage` with `notify` (P2-04) | native; `compile_error!` on Wasm |
 | `test-util` | no | `ManualEnv` (P0-03b), `protocol::samples` (P0-05a), storage fault injection (P1-01b) | all |
 | `uniffi` | no | Added by A-02, not P0-03b | native; `compile_error!` on Wasm |
-| `agent` | no | `rig-core`, `rig-durable`, agent tools (P3) | all |
+| `agent` | no | Agent tools (P3-06a, no dependencies yet); `rig-core` and `rig-durable` with P3-07. The proposal types, tables and `Vault` methods are not behind it | all |
 | `sync` | no | sync engine and crypto through `rencfs` (P4) | all |
 
 P0-03b declares only `ts` and `test-util`. Each other feature is declared by the row that
-adds its code (`rt-tokio` and `uniffi` by A-02, `fs` by P2-04, `agent` by P3, `sync` by
+adds its code (`rt-tokio` and `uniffi` by A-02, `fs` by P2-04, `agent` by P3-06a, `sync` by
 P4), with its `compile_error!` on Wasm where the table says so. `core-ffi` enables
 `rt-tokio` (and `uniffi`) from A-02. `robsidian-desktop` enables `fs` from P2-04.
 
@@ -1414,7 +1440,7 @@ document-model.md asks of this note. Each is applied above.
 | 4 | "A note's text has one owner at a time" | The document is the text, the file follows it, an outside change is merged before a read returns | Change 4 |
 | 5 | Yjs client ids unspecified | From `Env::fill_random`, never stored | Change 5 |
 | 6 | No document-model warnings | `collisionRenamed`, `conflictCopy`, `resurrected`, `massDeleteHeld` (`conflict`, only in `Warning`s) and `notEditable` (`denied`), with the targets in [Events](#events) | Change 6. A `conflictCopy` carries the copy's path |
-| 7 | Origins of model changes unspecified | Repairs, merges and attaching report `Sync`; `write_file` onto a note reports `Local` (or `Agent`) | Change 7 |
+| 7 | Origins of model changes unspecified | Repairs, merges and attaching report `Sync`; `write_file` onto a note reports `Local` | Change 7. `Agent` is an accepted proposal's origin (P3-06a); agent tools never write |
 | 8 | `create_note` | Its text is the genesis | Change 8 |
 | 9 | Open question 1, when an id is replaced | Answered: ids stay random, the genesis is content-addressed | Change 9. Where private state lives was already resolved (outside the vault folder) |
 | 10 | `syncPending` asked for | Not added. A delete of a note whose document is not here yet fails with `Error::Busy` (kind `busy`, retryable; its code is still `vaultInUse`). P4-12, which brings the first download, adds `syncPending` | Only an attached vault before its first download meets it; no row before P4-12 can make that happen outside tests |

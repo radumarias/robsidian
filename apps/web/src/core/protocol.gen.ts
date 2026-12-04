@@ -47,6 +47,15 @@ export type FileId = string;
 export type LineageId = string;
 
 /**
+ * One proposed edit of an agent tool (docs/design/agent-tools.md). Random, local to
+ * this device, never synced, never shown to the model.
+ *
+ * 128 bits in UUID version 4 layout (122 random bits), written as a lowercase
+ * hyphenated string of 36 characters. Only that canonical form parses.
+ */
+export type ProposalId = string;
+
+/**
  * Chosen by the client, unique per [`ClientId`]. The core keys requests by
  * `(ClientId, RequestId)`.
  */
@@ -890,6 +899,141 @@ nodes: Array<GraphNode>,
 edges: Array<GraphEdge>, };
 
 /**
+ * A note read as a Kanban board: the answer to `kanbanBoard` and `kanbanEdit`.
+ */
+export type KanbanBoard = { 
+/**
+ * Names the text this board was read from. `kanbanEdit` takes it back, and refuses
+ * when the note has changed since.
+ */
+rev: string, 
+/**
+ * The lanes, in file order. Lane and card positions in a [`KanbanOp`] index into this.
+ */
+lanes: Array<KanbanLane>, 
+/**
+ * How many cards the archive section holds (shown by count, not edited).
+ */
+archived: number, };
+
+/**
+ * One card of a lane, as the board view draws it.
+ */
+export type KanbanCard = { 
+/**
+ * The card's text without the checkbox and the block id; continuation lines are joined
+ * by `\n`. Plain text: the view must not read it as HTML.
+ */
+text: string, 
+/**
+ * Whether the card has a `[ ]` or `[x]` to check. A plain list item has none.
+ */
+hasCheckbox: boolean, 
+/**
+ * Whether the card is checked.
+ */
+checked: boolean, 
+/**
+ * The date inside `@{...}`, as written.
+ */
+date: string | null, 
+/**
+ * The time inside `@@{...}`, as written.
+ */
+time: string | null, 
+/**
+ * The tags in the text, without `#`.
+ */
+tags: Array<string>, };
+
+/**
+ * One lane of a board.
+ */
+export type KanbanLane = { 
+/**
+ * The heading without its `(n)` limit.
+ */
+title: string, 
+/**
+ * The card limit written as `(n)` in the heading.
+ */
+maxItems: number | null, 
+/**
+ * The lane has the `**Complete**` line: cards moved here are checked.
+ */
+complete: boolean, 
+/**
+ * The cards, in file order.
+ */
+cards: Array<KanbanCard>, };
+
+/**
+ * One edit of a board. Positions index into the board the client holds (see
+ * [`KanbanBoard::rev`]); `to` positions are the place after the move.
+ */
+export type KanbanOp = { "type": "moveCard", 
+/**
+ * The lane the card is in.
+ */
+fromLane: number, 
+/**
+ * The card.
+ */
+fromCard: number, 
+/**
+ * The lane it goes to.
+ */
+toLane: number, 
+/**
+ * Its place in that lane after the move.
+ */
+toCard: number, } | { "type": "addCard", 
+/**
+ * The lane.
+ */
+lane: number, 
+/**
+ * The card it goes before; `null` for the end.
+ */
+at: number | null, 
+/**
+ * The text, which must not be empty.
+ */
+text: string, } | { "type": "editCard", 
+/**
+ * The lane.
+ */
+lane: number, 
+/**
+ * The card.
+ */
+card: number, 
+/**
+ * The new text, which must not be empty.
+ */
+text: string, } | { "type": "setChecked", 
+/**
+ * The lane.
+ */
+lane: number, 
+/**
+ * The card.
+ */
+card: number, 
+/**
+ * The new state.
+ */
+checked: boolean, } | { "type": "moveLane", 
+/**
+ * The lane.
+ */
+from: number, 
+/**
+ * Its place after the move.
+ */
+to: number, };
+
+/**
  * One error of a query.
  */
 export type QueryError = { 
@@ -1035,6 +1179,89 @@ range: Span | null, };
  * What a suggestion is.
  */
 export type SuggestionKind = "note" | "alias" | "heading" | "block";
+
+/**
+ * One part of a proposal: a range of the base text and the text that takes its place.
+ * It never shares a line with another hunk.
+ */
+export type EditHunk = { 
+/**
+ * 0-based, stable for the proposal's life.
+ */
+index: number, 
+/**
+ * 1-based line of `start` in the base text.
+ */
+line: number, 
+/**
+ * Start of the UTF-16 range of the base text the hunk replaces.
+ */
+start: number, 
+/**
+ * End of that range, exclusive.
+ */
+end: number, 
+/**
+ * The base text in `[start, end)`.
+ */
+removed: string, 
+/**
+ * The text that takes its place.
+ */
+inserted: string, 
+/**
+ * The base text from the start of `line` to `start`.
+ */
+lead: string, 
+/**
+ * The base text from `end` to the end of its line, without the line break. When `end`
+ * is at a line's start, the whole of that line.
+ */
+trail: string, 
+/**
+ * Where it stands.
+ */
+state: HunkState, };
+
+/**
+ * Where a hunk stands. `Stale` is worked out when the proposal is read: the note changed
+ * where the hunk applies since it was proposed.
+ */
+export type HunkState = "open" | "stale" | "accepted" | "rejected";
+
+/**
+ * An edit an agent tool proposed for one note. The note is not changed until the user
+ * accepts it.
+ */
+export type ProposedEdit = { 
+/**
+ * The proposal.
+ */
+id: ProposalId, 
+/**
+ * The note it edits.
+ */
+fileId: FileId, 
+/**
+ * The note's path now, or the path it had when the edit was proposed.
+ */
+path: VaultPath, 
+/**
+ * When it was proposed.
+ */
+created: Timestamp, 
+/**
+ * The model's own words about the edit. Untrusted: shown as plain text.
+ */
+summary: string | null, 
+/**
+ * Its hunks, in text order.
+ */
+hunks: Array<EditHunk>, 
+/**
+ * Every hunk accepted or rejected.
+ */
+closed: boolean, };
 
 /**
  * A change to an open document from any origin other than the session's own editor.
@@ -1532,12 +1759,12 @@ detail: string | null, };
  *
  * | Kind | Codes |
  * |---|---|
- * | `notFound` | `file`, `folder`, `session`, `subscription`, `vault`, `upload` |
+ * | `notFound` | `file`, `folder`, `session`, `subscription`, `vault`, `upload`, `proposal` |
  * | `alreadyExists` | `file`, `folder`, `vault` |
- * | `invalid` | `pathEmpty`, `pathSegment`, `pathNotUtf8`, `idMalformed`, `notANote`, `updateMalformed`, `badMessage`, `vaultMismatch`, `notADirectory`, `isADirectory`, `notEmpty`, `pathRejected`, `nameTooLong`, `nameCollision` |
- * | `conflict` | `changedInStorage`, `lineageChanged`, `conflictCopy`, `collisionRenamed`, `resurrected`, `massDeleteHeld` |
+ * | `invalid` | `pathEmpty`, `pathSegment`, `pathNotUtf8`, `idMalformed`, `notANote`, `updateMalformed`, `badMessage`, `vaultMismatch`, `notADirectory`, `isADirectory`, `notEmpty`, `pathRejected`, `nameTooLong`, `nameCollision`, `notABoard`, `badBoardEdit`, `editNotFound`, `editAmbiguous`, `editOverlap`, `editNoChange`, `editTooLarge`, `keyReused` |
+ * | `conflict` | `changedInStorage`, `lineageChanged`, `boardChanged`, `proposalStale`, `conflictCopy`, `collisionRenamed`, `resurrected`, `massDeleteHeld` |
  * | `unsupported` | `unknownRequest`, `capability`, `protocolVersion` |
- * | `denied` | `readOnlyVault`, `permissionLost`, `permissionDenied`, `notEditable` |
+ * | `denied` | `readOnlyVault`, `permissionLost`, `permissionDenied`, `notEditable`, `outOfReach`, `tooManyProposals` |
  * | `closed` | `vaultClosed` |
  * | `busy` | `vaultInUse` |
  * | `interrupted` | `leaderChanged` |
@@ -1549,7 +1776,7 @@ detail: string | null, };
  * `conflictCopy`, `collisionRenamed`, `resurrected` and `massDeleteHeld` only ride on a
  * `Warning` event: no request fails with them.
  */
-export type ErrorCode = "file" | "folder" | "session" | "subscription" | "vault" | "upload" | "pathEmpty" | "pathSegment" | "pathNotUtf8" | "idMalformed" | "notANote" | "updateMalformed" | "badMessage" | "vaultMismatch" | "notADirectory" | "isADirectory" | "notEmpty" | "pathRejected" | "nameTooLong" | "nameCollision" | "changedInStorage" | "lineageChanged" | "conflictCopy" | "collisionRenamed" | "resurrected" | "massDeleteHeld" | "unknownRequest" | "capability" | "protocolVersion" | "readOnlyVault" | "permissionLost" | "permissionDenied" | "notEditable" | "vaultClosed" | "vaultInUse" | "leaderChanged" | "cancelled" | "io" | "quotaExceeded" | "noSpace" | "locked" | "yjsUpdate" | "pathMap" | "stateStore" | "bug" | "panic" | "other";
+export type ErrorCode = "file" | "folder" | "session" | "subscription" | "vault" | "upload" | "proposal" | "pathEmpty" | "pathSegment" | "pathNotUtf8" | "idMalformed" | "notANote" | "updateMalformed" | "badMessage" | "vaultMismatch" | "notADirectory" | "isADirectory" | "notEmpty" | "pathRejected" | "nameTooLong" | "nameCollision" | "notABoard" | "badBoardEdit" | "editNotFound" | "editAmbiguous" | "editOverlap" | "editNoChange" | "editTooLarge" | "keyReused" | "changedInStorage" | "lineageChanged" | "boardChanged" | "proposalStale" | "conflictCopy" | "collisionRenamed" | "resurrected" | "massDeleteHeld" | "unknownRequest" | "capability" | "protocolVersion" | "readOnlyVault" | "permissionLost" | "permissionDenied" | "notEditable" | "outOfReach" | "tooManyProposals" | "vaultClosed" | "vaultInUse" | "leaderChanged" | "cancelled" | "io" | "quotaExceeded" | "noSpace" | "locked" | "yjsUpdate" | "pathMap" | "stateStore" | "bug" | "panic" | "other";
 
 /**
  * The kind of an error. A client treats a kind it does not know as `internal`.
@@ -1695,7 +1922,11 @@ value: QueryReply, } | { "type": "graph",
 /**
  * The graph.
  */
-value: VaultGraph, } | { "type": "resolvedTargets", 
+value: VaultGraph, } | { "type": "kanbanBoard", 
+/**
+ * The board.
+ */
+value: KanbanBoard | null, } | { "type": "resolvedTargets", 
 /**
  * One per target asked about, in order.
  */
@@ -1926,7 +2157,23 @@ request: QueryRequest, } | { "type": "graph",
 /**
  * What to show and hide.
  */
-options: GraphOptions, } | { "type": "resolveLinks", 
+options: GraphOptions, } | { "type": "kanbanBoard", 
+/**
+ * The note.
+ */
+id: FileId, } | { "type": "kanbanEdit", 
+/**
+ * The note.
+ */
+id: FileId, 
+/**
+ * The `rev` of the board the operation was made against.
+ */
+rev: string, 
+/**
+ * The operation.
+ */
+op: KanbanOp, } | { "type": "resolveLinks", 
 /**
  * The note the links are written in; the rules prefer its own folder.
  */
@@ -2132,6 +2379,8 @@ export const REQUESTS = {
   search: { reply: "searchHits", class: "read", editorHost: false },
   query: { reply: "queryResult", class: "read", editorHost: false },
   graph: { reply: "graph", class: "read", editorHost: false },
+  kanbanBoard: { reply: "kanbanBoard", class: "read", editorHost: false },
+  kanbanEdit: { reply: "kanbanBoard", class: "write", editorHost: false },
   resolveLinks: { reply: "resolvedTargets", class: "read", editorHost: true },
   suggestLinks: { reply: "linkSuggestions", class: "read", editorHost: true },
   openDoc: { reply: "docSnapshot", class: "session", editorHost: true },

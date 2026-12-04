@@ -640,7 +640,7 @@ API reports for them:
 | `"local"` | `Local` | A user action done by the core: create, rename with link rewrites, delete, restore |
 | `"disk"` | `Disk` | An outside change, `write_file` onto a note |
 | `"sync"` | `Sync` | Remote updates, repairs, merges, attaching to sync |
-| `"agent"` | `Agent` | An accepted agent edit (P3) |
+| `"local"` | `Agent` | An accepted proposal of an agent tool (P3-06a, agent-tools.md): applied by the core with merge by hunks. The `yrs` tag stays `"local"`; nothing reads it |
 
 ### Client ids
 
@@ -843,7 +843,7 @@ Every outside change becomes an edit in the note document, whether or not the no
 open, because sync carries only the documents.
 
 `write_file` onto the path of a note goes through the same steps with its bytes as the
-new file and origin `"local"` or `"agent"` (E23). A caller builds the bytes from the file
+new file and origin `"local"` (E23). Agent tools never call it (agent-tools.md). A caller builds the bytes from the file
 as it is, so a change made to it outside the app and not merged yet is merged first (with
 step 4), without writing the result, and the lock is held through the write. The bytes
 are then merged by hunks against the file's text, not the base: the base is behind the
@@ -1656,8 +1656,9 @@ the linking notes. Nothing is rewritten twice.
 5. The core runs no `yrs::UndoManager` in v1. A rename is undone by renaming back. If a
    later row needs one (P3-06a, P3-09), it passes `undo::Options { timestamp, .. }` from
    `Env`: `UndoManager::new` and `Options::default` are not built for `wasm32`.
-6. An accepted agent edit, applied by the core with origin `"agent"`, cannot be undone with
-   the editor's undo. P3-09 decides whether accepted edits go through the editor instead.
+6. An accepted agent edit (`Vault::accept_edit`, P3-06a), applied by the core with API
+   origin `Agent` and `yrs` tag `"local"`, cannot be undone with the editor's undo. P3-09
+   decides whether accepted edits go through the editor instead.
 7. As built (P1-05a, `apps/web/src/editor/yjs/`): the editor's `Y.UndoManager` starts with
    `trackedOrigins` empty and `yCollab` adds its own sync origin, so not even a `null`
    origin is tracked. `Y.UndoManager` groups only by time, so a new undo step also starts
@@ -2657,7 +2658,7 @@ P1-02r ([Deletion and tombstones](#deletion-and-tombstones) and
 6. `Warning` codes this note uses: `collisionRenamed`, `conflictCopy` (one warning per
    join, listing every copy), `resurrected`, `notEditable`, `massDeleteHeld`.
 7. Origins: repairs, merges and attaching to sync report `Sync`; `write_file` onto a note
-   reports `Local` or `Agent`.
+   reports `Local`. An accepted proposal reports `Agent` (P3-06a).
 8. `create_note`: its text is the genesis, so two devices that create a note with the same
    text at the same path end with one note.
 9. Open question 1 there is answered: private state lives outside the vault folder.

@@ -1,0 +1,731 @@
+# Agent tools: the tool boundary and `vault.propose_edit`
+
+Row: P3-06a ([#63](https://github.com/radumarias/robsidian/issues/63)). Status: built,
+after the advisor's two reviews. The reviews' points are listed at the end, with what
+was done for each.
+
+This note fixes what the on-device agent's tools may read and change, and builds the
+first tool, `vault.propose_edit`. Its name on the wire is `vault_propose_edit`. The tool
+makes its change on a copy of the note's Yjs document and stores a proposal. It never
+writes the note. The user accepts the proposal or rejects it. Until then the note is
+untouched.
+
+It is written against [core-api.md](core-api.md), [document-model.md](document-model.md)
+and [storage.md](storage.md), and against rig-durable's `docs/design.md` for idempotency
+keys and replay classes. The rows that build on it are P3-06b (the other tools), P3-07
+(the agent loop), P3-08a (agent safety), P3-09 (diff review) and P3-10 (the chat panel).
+
+## Decisions in one list
+
+1. A tool does one of two things: it reads, or it proposes. No tool changes a note, a
+   file, a folder or a setting. Every change is a proposal that waits for the user.
+2. The worst a model can do through the tools, under any prompt injection, is read what
+   the tools may read and create a bounded number of proposals. Every later tool must
+   keep that property.
+3. One exception, stated once: a tool call that reads a note may first run the same
+   outside-change merge that any read runs (origin `Disk`). That merge is not the tool's
+   doing, and it is the only change a call can cause besides the proposal.
+4. Tools live in `robsidian_core::agent` (feature `agent`). They reach the vault only
+   through `ToolScope`, which holds the `Vault` in a private field. The methods of
+   `ToolScope` are the full list of what a tool may do.
+5. A tool never sees or touches a path with a segment that starts with `.`. That keeps
+   out `.obsidian/`, `.trash/`, `.git/` and anything else hidden. This is the floor for
+   v1.
+6. `vault.propose_edit` takes a note's path and a list of exact text replacements, plus an
+   optional text to append. It applies them to a copy of the note's Yjs document, reads
+   the copy's text, and drops the copy. The note's document is only read.
+7. A proposal is the note's text when it was made (the **base text**) and the text the
+   edit gives (the **proposed text**). The diff between them is cut into **hunks**. A
+   hunk is the range from its first change to its last. It never shares a line with
+   another hunk.
+8. Proposals are stored in the vault's private state, in two new tables (schema version
+   4). They survive a reload and a crash. They never sync, and are never written into the
+   vault folder. The store is bounded.
+9. A call carries rig-durable's idempotency key. A second call with the same key returns
+   the proposal the first made, also after a crash. So the tool can declare itself safe to
+   repeat.
+10. Accept merges the proposal into the note as it is now. `B'` is the base text with the
+    hunks accepted so far applied. `C` is the note's text now. When `C` equals `B'`, the
+    hunks are applied as they are. Otherwise the core runs `merge_text(B', C, T)`, where
+    `T` is `B'` with the chosen hunks applied. A conflict refuses the accept as stale.
+    Nothing is written then.
+11. Accept is all or nothing. The note's edit and the proposal's new state are committed
+    in one private-state transaction, so a crash never applies a hunk twice and never
+    loses one.
+12. An accepted edit is applied by the core with origin `Agent`. Accept and reject are
+    never tools. Only the user's UI calls them.
+13. In this row, accept takes the whole proposal. Accepting part of it is P3-09's, on the
+    same rule (see [Accept part, for P3-09](#accept-part-for-p3-09)).
+
+## The boundary
+
+```text
+  model (on device)          agent loop (P3-07)             core
+ ┌───────────────┐  call   ┌────────────────────┐  args  ┌─────────────────────────┐
+ │ tool call:     │ ──────► │ Rig + rig-durable   │ ─────► │ agent::tools            │
+ │ name + JSON    │         │ logs intent, gives  │        │   └─ ToolScope ─► Vault  │
+ │ arguments      │ ◄────── │ the idempotency key │ ◄───── │      (reads, proposals) │
+ └───────────────┘  result └────────────────────┘ output └─────────────────────────┘
+                                                                  ▲
+  user ─► UI (P3-09) ─► worker protocol ─► Vault::accept_edit / reject_edit ┘
+```
+
+There are three crossings:
+
+| Crossing | What crosses |
+|---|---|
+| Model to tools | A tool name and JSON arguments: paths and text. Nothing else |
+| Tools to vault | The calls `ToolScope` offers. Reads, and the creation of a proposal |
+| Tools to model | Text: note content, paths, diffs, and errors in plain words |
+
+The model's output is untrusted. A note the model read may carry instructions (P3-08a).
+So the boundary holds whatever arguments arrive. The core checks each one, and the only
+lasting effect of a call is a proposal (and the read's merge, decision 3).
+
+Module privacy is the enforcement: `agent::tools` cannot reach the `Vault` inside
+`ToolScope`. A test reads `agent/tools.rs` and fails if it names `crate::vault`, `Vault`
+or `VaultInner`. P3-08a can cite it.
+
+`ToolScope::new` is public and takes any vault. Once P3-04 is merged, `ToolScope::new`
+itself must check the vault's AI switch, not only its caller.
+
+## What a tool may read
+
+Through `ToolScope`, and only for paths a tool may reach (decision 5):
+
+| Read | Through | Row |
+|---|---|---|
+| A note's text | `Vault::read_text`, after the same outside-change merge a read does | P3-06a (inside `propose_edit`), P3-06b (`vault_read`) |
+| The tree: folders and file names | `Vault::list`, hidden entries removed | P3-06b |
+| Search, tags, links, backlinks, outline, tasks | The index queries of P1-04b, hidden paths removed | P3-06b, P5-08 |
+| A note's metadata | `Vault::metadata` | P3-06b |
+
+A tool may not read:
+
+- an attachment's bytes, or a note held as bytes (v1);
+- anything in private state: documents, the path map, the op log, the journal, other
+  proposals, the agent's own log;
+- another vault;
+- anything outside the vault: no host file, no network, no clipboard, no other app.
+
+Every text a tool returns to the model passes one constructor, `ToolOutput::note_text`,
+which knows the note it came from. The diff `vault_propose_edit` returns holds note text,
+so it passes there too. That is the point where P3-08a adds its marks for untrusted
+content (clipped pages, PDFs, shared notes). P3-06a builds the constructor with no marks.
+
+The reach check runs twice. First on the path argument, before any lookup: a hidden path
+is `outOfReach` whether or not a note is there, so the tool is no oracle for hidden
+names. Then on the path of the note the id resolves to, since an alias or a twin keeper
+may sit elsewhere. The `.md` fallback runs only after the first check.
+
+## What a tool may change
+
+Nothing directly. A tool may create a proposal, and that is all (and decision 3).
+
+| Change | How | Row |
+|---|---|---|
+| Edit a note's text | `vault_propose_edit` | P3-06a |
+| Add a tag, add a link | A text edit: `propose_edit` underneath, or a tool that builds its replacements | P3-06b |
+| Create a note, move a note | Open, for the owner to confirm. The store reserves room for proposals of other kinds (a `kind` column) | P3-06b |
+| Delete a note or a folder | No tool in v1 | - |
+| `DeleteVault`, settings, AI on or off, sync, unlock, export, accept, reject | Never a tool | - |
+
+The proposal store is the only state a tool call writes. A proposal changes no note, no
+file, no index row, and sends nothing to an editor or to sync.
+
+## The tool shape
+
+P3-06a defines the shape that P3-06b follows. It does not depend on Rig. P3-07 wraps each
+tool in Rig's `Tool` trait, whose typed `Args` and `Output` match these. Rig has its own
+`ToolContext`, so the core's type is called `ToolScope`.
+
+```rust
+// robsidian_core::agent, feature `agent`.
+
+/// rig-durable's IdempotencyKey in its display form "{run}/{start}/{turn}/{index}".
+/// Opaque to the core. 1 to 256 bytes.
+pub struct ToolCallKey(String);
+
+pub struct ToolScope { vault: Vault }          // the field is private to agent::scope
+impl ToolScope {
+    pub fn new(vault: Vault) -> Self;
+    // The only ways a tool reaches the vault. P3-06b adds its reads here.
+    pub(crate) async fn note_for_path(&self, path: &str) -> Result<FileId, ToolError>;
+    pub(crate) async fn propose_edit(&self, key: &ToolCallKey, file: FileId,
+  request: EditRequest) -> Result<ProposedEdit, ToolError>;
+}
+
+pub struct ProposeEdit;                         // the tool
+impl ProposeEdit {
+    pub const NAME: &'static str = "vault_propose_edit";
+    pub const DESCRIPTION: &'static str = "...";
+    pub const SCHEMA: &'static str = r#"{ ... JSON Schema of ProposeEditArgs ... }"#;
+    pub const REPLAY_SAFE: bool = true;         // idempotent under its key
+    pub async fn call(&self, scope: &ToolScope, key: &ToolCallKey, args: ProposeEditArgs)
+  -> Result<ToolOutput, ToolError>;
+}
+```
+
+- `ToolScope` lives in `agent::scope`; tools live in `agent::tools`. Rust's field privacy
+  is per module, so a tool cannot reach the `Vault` inside the scope.
+- The name on the wire is `vault_propose_edit`: it is the plan's `vault.propose_edit`.
+  Tool-call templates and constrained decoders expect `[a-zA-Z0-9_-]`. P3-06b follows
+  the same form: `vault_read`, `vault_search`.
+- Every tool states whether it is safe to run again. A read is safe. `propose_edit` is
+  safe because its key makes a second call return the first proposal (rig-durable,
+  section 7). P3-07 maps `REPLAY_SAFE` to Rig's `idempotent_hint`.
+- A `ToolError` is a failed result the model sees, in plain English, so the model can try
+  again. It never holds a `FileId`, a key or bytes.
+- Tool arguments and outputs are not written to `tracing`, and no note text goes into a
+  `CoreError` message or `detail` (core-api.md, rule 7).
+- Only the tool layer is behind `agent`. The types, the tables, the migration and the
+  `Vault` methods are always built. A build without `agent` opens a database a build with
+  it wrote.
+
+## `vault.propose_edit`
+
+### Arguments
+
+```json
+{
+  "path": "Projects/Plan.md",
+  "edits": [ { "old": "- [ ] call Ana\n", "new": "- [x] call Ana\n" } ],
+  "append": "\n## Notes\nAsked about dates.\n",
+  "summary": "Tick the call and add a notes section"
+}
+```
+
+| Field | Rule |
+|---|---|
+| `path` | A vault path. If no note is at it, the same path with `.md` added. A path with a hidden segment is out of reach |
+| `edits` | 0 to 64 replacements. Each `old` is not empty and is found exactly once in the base text, counting overlapping matches. No two `old` ranges overlap |
+| `append` | Optional. Added at the end. If the text is not empty and does not end with `\n`, a `\n` is put first |
+| `summary` | Optional, at most 500 characters. Shown to the user as the model's words |
+
+At least one edit or an `append` is required. Every `\r\n` and lone `\r` in `old`, `new`
+and `append` becomes `\n` first, with the same function the envelope's decoder uses,
+because a note's text has no `\r` (document-model.md, I7). Matching is exact, on the
+note's canonical text. Exact replacements suit a small local model better than a whole
+new text or line numbers: the output is short, and a wrong guess fails loudly instead of
+rewriting the note.
+
+"Exactly once" counts overlapping matches: `"aaa"` holds `"aa"` twice.
+
+Errors. Each is a `CoreError`, and a `ToolError` that names the edit by its 1-based
+position in the list. The `detail` of the `CoreError` holds the 0-based indexes only.
+
+| Code | Kind | Model sees |
+|---|---|---|
+| `editNotFound` | `invalid` | "edit 2: the old text is not in the note" |
+| `editAmbiguous` | `invalid` | "edit 2: the old text is in the note more than once; add more of the text around it" |
+| `editOverlap` | `invalid` | "edits 1 and 2 change the same text" |
+| `editNoChange` | `invalid` | "the edits leave the note as it is" |
+| `editTooLarge` | `invalid` | "the edit is too large: ...; propose it in parts" |
+| `keyReused` | `invalid` | "this tool call was made before with other arguments" |
+| `tooManyProposals` | `denied` | "too many proposed edits wait for the user; ..." |
+| `outOfReach` | `denied` | "that path is out of reach" |
+
+The note must be a note the vault can edit: `notFound`/`file` when there is none,
+`invalid`/`notANote` for an attachment, `denied`/`notEditable` for a note held as bytes
+or whose file is not UTF-8 now. A read-only vault refuses the call with
+`denied`/`readOnlyVault`, as it refuses every write.
+
+### Bounds
+
+A looping or injected model must not be able to fill the device.
+
+| Bound | Value | Error |
+|---|---|---|
+| Replacements in one call | 64 | `editTooLarge` |
+| New text in one call (every `new` and `append`) | 64 KiB | `editTooLarge` |
+| Note size the tool takes | 1 MiB | `editTooLarge` |
+| Hunks in one proposal | 256 | `editTooLarge` |
+| Summary | 500 characters | `editTooLarge` |
+| Open proposals in a vault | 64 | `tooManyProposals` |
+| Open proposals for one note | 8 | `tooManyProposals` |
+| Key | 256 bytes | `badMessage` |
+
+The oldest proposal is never dropped to make room: the user may be reviewing it.
+
+### How the proposal is made on a copy
+
+1. Check the arguments and their sizes, and hash them.
+2. Under the model lock: if a proposal with the same key exists, return it (or
+   `keyReused` if its hash differs). Resolve the note through aliases and twin groups as
+   reads do (`resolve_for_doc`), and check it is readable and in reach.
+3. Merge an outside change to the file first, as `read_text` does (decision 3). This
+   takes and releases the model lock.
+4. One hold of the model lock covers the rest. Check the vault is writable. Check the key
+   again. Resolve the note again. Check the bounds on open proposals.
+5. Read the note's full Yjs state. Make the **copy** with `client::load`: a new document
+   with its own guid and a fresh client id drawn as document-model.md's rule 2 says. Never
+   `Doc::clone`, which in `yrs` is a second handle to the same store. The base text is
+   the copy's text.
+6. Find every `old` in the base text and check the rules above. Apply the replacements to
+   the copy's `Y.Text`, from the last to the first, in one transaction. Apply `append`.
+7. The proposed text is the copy's text. Drop the copy. Its client id never writes to the
+   note, and its update is never encoded.
+8. Cut the diff into hunks (below). Commit the proposal's rows. Return it.
+
+The copy is a scratch document. Nothing it makes reaches the note, its sessions, its
+file, the index or the sync outbox.
+
+To be honest about it: the proposed text is a pure function of the base text and the
+edits. The Yjs copy adds no information beyond the string edit. It is kept because the
+row asks for it. A test asserts that the copy's text equals the string edit, so the
+string edit is a free oracle.
+
+### Hunks
+
+The note's diff (document-model.md, "The diff") of the base text to the proposed text
+gives runs of equal, removed and inserted text. A **hunk** is a run of changes with no
+line break in the equal text between them. So two changes on one line are one hunk, and
+changes on different lines are different hunks, even next to each other in a rewritten
+paragraph. Each line of the base text is touched by at most one hunk.
+
+A hunk replaces one range of the base text: from its first change to its last, with the
+equal text between them. Hunks do not overlap and are in text order. Any subset of them
+applied to the base text gives one well-defined text. A property test checks that every
+subset applies and is never stale against the text it was applied to.
+
+The diff works on grapheme clusters. So an `old` that ends inside a ZWJ emoji, or between
+a letter and its combining mark, gives a hunk widened to the whole cluster.
+
+## The diff format
+
+These types cross W, T and U. They are in `robsidian_core::api` and in
+[core-api-types.txt](core-api-types.txt). Offsets are UTF-16 code units in the base text,
+as everywhere at a boundary.
+
+```rust
+pub struct ProposalId(Uuid);            // random, local, like SessionId
+
+pub struct ProposedEdit {
+    pub id: ProposalId,
+    pub file_id: FileId,
+    pub path: VaultPath,                // the note's path now, or when it was proposed if it is gone
+    pub created: Timestamp,
+    pub summary: Option<String>,        // the model's words; untrusted
+    pub hunks: Vec<EditHunk>,
+    pub closed: bool,                   // every hunk accepted or rejected
+}
+
+pub struct EditHunk {
+    pub index: u32,                     // 0-based, stable for the proposal's life
+    pub line: u32,                      // 1-based line of `start` in the base text
+    pub start: u32,                     // UTF-16 range of the base text it replaces
+    pub end: u32,
+    pub removed: String,                // base text in [start, end)
+    pub inserted: String,               // the text that takes its place
+    pub lead: String,                   // base text from the start of `line` to `start`
+    pub trail: String,                  // base text from `end` to the end of its line, without the `\n`
+    pub state: HunkState,
+}
+
+pub enum HunkState { Open, Stale, Accepted, Rejected }
+```
+
+TypeScript:
+
+```ts
+type ProposedEdit = { id: ProposalId, fileId: FileId, path: VaultPath, created: Timestamp,
+  summary: string | null, hunks: EditHunk[], closed: boolean }
+type EditHunk = { index: number, line: number, start: number, end: number,
+  removed: string, inserted: string, lead: string, trail: string, state: HunkState }
+type HunkState = "open" | "stale" | "accepted" | "rejected"
+```
+
+The review shows each hunk as old lines `lead + removed + trail` and new lines
+`lead + inserted + trail`, with `removed` and `inserted` marked inside them. When `end`
+is at a line's start (a hunk that removes or inserts whole lines), `trail` is the whole
+next line, shown on both sides. `line` places the hunk in the note.
+
+`Stale` is not stored. It is worked out each time a proposal is read, with one diff of
+`B'` to the note's text `C`. An open hunk is fresh when its range of `B'` lies inside one
+equal run, with unchanged text on each side of it (or at the text's start or end). When
+`C` equals `B'`, nothing is stale and no diff runs.
+
+This is a quick check, not the merge. It can call a hunk stale that accept would still
+take, for example when the user made the very change the hunk makes. It can also show a
+hunk open that accept then refuses: the merge looks at the whole of `T` at once, and
+two hunks that each fit can conflict together. Accept runs the merge and decides. The UI
+must handle `proposalStale` on any accept, whatever the hunks showed.
+
+### Notes for the review UI (P3-09, P3-08a)
+
+A proposal is the one thing a prompt-injected model can put in front of the user. So:
+
+- The diff and the `summary` are rendered as plain text, never as Markdown or HTML. A
+  proposed `![](https://...)` must not load anything at review time.
+- Bidi controls and zero-width characters in `inserted` and `summary` are made visible.
+- The full `removed` and `inserted` are shown, never cut short.
+- `summary` is marked as the model's words, not the app's.
+
+## Where proposals live
+
+Two new private-state tables, migration version 4 (`SCHEMA_VERSION` 4). The migration is
+not behind `agent`.
+
+```sql
+CREATE TABLE ag_proposal (
+  id       TEXT PRIMARY KEY,   -- ProposalId
+  kind     TEXT NOT NULL,      -- 'edit'; room for other kinds
+  key      TEXT UNIQUE,        -- ToolCallKey, or NULL
+  args     BLOB NOT NULL,      -- SHA-256 of the checked arguments
+  file_id  TEXT NOT NULL,
+  path     TEXT NOT NULL,      -- the note's path when proposed
+  created  INTEGER NOT NULL,
+  summary  TEXT,
+  base     TEXT NOT NULL,      -- the base text; the proposed text is base + every hunk
+  closed   INTEGER             -- time it was closed, or NULL while open
+);
+CREATE INDEX ag_proposal_file ON ag_proposal (file_id);
+CREATE TABLE ag_hunk (
+  proposal TEXT NOT NULL,      -- ag_proposal.id
+  idx      INTEGER NOT NULL,
+  start    INTEGER NOT NULL,   -- UTF-8 range of the base text
+  end_at   INTEGER NOT NULL,
+  inserted TEXT NOT NULL,
+  state    INTEGER NOT NULL,   -- open, accepted, rejected
+  PRIMARY KEY (proposal, idx)
+);
+```
+
+- **Create.** Under the model lock, a proposal with the same `key` is looked up first.
+  If one exists, it is returned and nothing is written. Two calls with one key at the
+  same time therefore make one proposal. The `UNIQUE` index backs that up.
+- **Key reused.** The row keeps a hash of the checked arguments. A call with a known key
+  and other arguments gets `keyReused`, not another call's proposal.
+- **Read.** `Vault::proposal(id)` and `Vault::proposals(file)` return `ProposedEdit`s,
+  with stale hunks worked out. A row whose hunks are out of order or do not fit its base
+  is damaged: reads leave it out, and accept fails with `corrupt`/`stateStore`, never a
+  panic.
+- **No proposed text.** The proposed text is not stored: it is the base with every hunk
+  applied, and nothing reads it. P3-09 needs only the base and the hunks. This halves
+  the store's worst case.
+- **Close.** When no hunk is open, the row gets `closed`. A replayed call with its key
+  then still returns the same proposal, closed.
+- **Prune.** The first change after open removes rows closed more than 7 days ago. Open
+  rows stay until the user acts.
+- **Join.** A join gives each local note a shared id and keeps the old one as a local
+  alias. The note's proposals move to the new id in the join's own transaction, next to
+  the alias. So they stay open, are listed and counted under the new id, and are not
+  purged.
+- **Twin merge.** A twin merge after a proposal leaves its stored id on the member. The
+  per-note cap and `proposals(Some(file))` compare stored ids after resolving them, so
+  the proposal counts and lists under the keeper.
+- **Purge.** When a note is deleted for good, its proposals are removed with it, texts
+  and all. A note the user deleted for good does not live on in private state. A note in
+  the trash keeps its proposals; accept then fails with `notFound`/`file`, and reject
+  still closes them.
+- Proposals are not in the sync outbox, the vault document, the vault folder or an
+  export. They are this device's drafts.
+
+Known limit: a call replayed after its closed proposal was pruned makes a new proposal.
+rig-durable replays within a run, which is far shorter than 7 days.
+
+## Accept and reject
+
+```rust
+impl Vault {
+    pub async fn propose_edit(&self, id: FileId, request: EditRequest, key: Option<String>)
+  -> Result<ProposedEdit>;
+    pub async fn proposal(&self, id: ProposalId) -> Result<ProposedEdit>;
+    pub async fn proposals(&self, file: Option<FileId>) -> Result<Vec<ProposedEdit>>;
+    /// Accepts every open hunk.
+    pub async fn accept_edit(&self, id: ProposalId) -> Result<ProposedEdit>;
+    /// Rejects every hunk still open and closes the proposal.
+    pub async fn reject_edit(&self, id: ProposalId) -> Result<ProposedEdit>;
+}
+```
+
+### Accept
+
+1. Load the proposal: `notFound`/`proposal` if there is none. A closed proposal is
+   returned as it is: accepting twice is a no-op.
+2. Resolve the note as `propose_edit` did (aliases, twins). Check it is readable, in
+   reach, and not held as bytes (`notEditable`).
+3. Merge an outside change to its file first, as a read does (decision 3).
+4. One hold of the model lock covers the rest. Check the vault is writable. Read the
+   proposal's row again: the open hunks come from this read, never from step 1. If it is
+   closed now, return it. Resolve the note again.
+5. `B'` is the base text with the accepted hunks applied. `C` is the note's text now.
+   `T` is `B'` with the chosen hunks applied.
+   - When `C` equals `B'`, no merge runs. The chosen hunks are applied as they are, at
+  their ranges in `B'`. Stale is impossible here.
+   - Otherwise, `merge_text(B', C, T)` (document-model.md, "Merging two texts by hunks").
+  A **conflict** refuses with `conflict`/`proposalStale`. The `detail` holds the
+  indexes of the hunks the quick check calls stale, or all chosen ones if it calls
+  none. Nothing is written. The **hunks** it gives (maybe none, when `C` already has
+  the change) are applied to the note's document in one transaction with origin
+  `Agent`, as the outside-change merge applies its hunks (`Model::change_note`,
+  `apply_hunks`).
+6. **Record, once.** The note's commit and the proposal's rows (the chosen hunks marked
+   accepted, and the proposal closed if none is left open) are one private-state
+   transaction. The update reaches sessions and the sync outbox only after it
+   (document-model.md, decision 16). If the commit fails, the proposal is still open, and
+   accept can be tried again.
+7. Then as any edit: `FileChanged { origin: Agent }`, a `DocEvent::Update` with origin
+   `Agent` to every open session, the index brought up to date, the write armed.
+
+When the note changed elsewhere, the merge keeps those changes and adds the hunks. A hunk
+is applied only where the text it replaces, and the points where it starts and ends, are
+unchanged in the note. That is the rule merge by hunks already applies to outside
+changes. It never puts two versions of one place side by side.
+
+Accept is all or nothing. If one hunk is stale, none is applied. The user reviewed a
+set; a partial write they did not ask for is worse than a refusal. With `B'`, a refusal
+only happens after a real edit by the user.
+
+### Accept part, for P3-09
+
+This row makes only whole accept public. P3-09 adds accepting part of a proposal, and
+its protocol requests, on the same core function. That function and its merge are built
+and tested here (the advisor's B3 of review 2). The design it extends:
+
+- The core function already takes a list of chosen hunks; `Vault::accept_edit` passes
+  "every open one". P3-09 adds the public form with a list.
+- `B'` is the base with every hunk accepted so far. `T` is `B'` with the chosen hunks.
+  A hunk accepted earlier is part of `B'`, so a user edit inside it is a change on the
+  note's side only, and never conflicts.
+- Each hunk's range in `B'` is its base range moved by the length changes of the accepted
+  hunks before it. Hunks never share a line, so the move is exact.
+- When nobody else edited the note, `C` equals `B'`, and accepting the hunks in any order
+  and any grouping never returns `proposalStale`, and ends at the proposed text. A
+  property test of the merge checks exactly that, and fixed cases check a user edit
+  inside an accepted hunk and the order 1 then 0 through the vault.
+- Indexes out of range are `invalid`/`badMessage`. Indexes already closed are skipped.
+
+### Reject
+
+Marks every open hunk rejected and closes the proposal, in one transaction. The note is
+not read or touched. Rejecting a closed proposal returns it as it is. A read-only vault
+refuses it.
+
+### Origin and undo
+
+The edit is the agent's text, accepted by the user, so it is applied with `Source::Agent`
+and reported as `Origin::Agent`. Its `yrs` transaction tag stays `"local"`; nothing reads
+the tag. The editor's undo does not undo it (document-model.md, Undo, point 6). Whether
+accepted edits should go through the editor so that Ctrl-Z undoes them is P3-09's
+question.
+
+### Why texts and not a Yjs update
+
+The row says the change is applied to a copy of the Yjs document, and it is. But the
+proposal keeps the copy's text, not its update:
+
+- A Yjs update cannot be cut into hunks. The copy's client writes clocks in order, and a
+  later hunk's items would wait forever for an earlier hunk's that was not accepted. One
+  client per hunk would avoid that, but adds a client id to the note's state vector for
+  every accepted hunk, forever (document-model.md, open question 1).
+- Applied to a note that changed since, an update merges as a concurrent edit. Where the
+  user and the agent both changed one place, the result holds both, in an order the user
+  never reviewed. The text merge refuses instead.
+- A text merge needs no Yjs history, so it still works after the note's lineage changed
+  (a join gives a new lineage, document-model.md "Lineage") and after compaction.
+
+There is no second path that applies the copy's update when nothing is stale: two code
+paths for one result, and a client id per accept.
+
+## What never crosses
+
+| Direction | Never |
+|---|---|
+| To the model | `FileId`, `VaultId`, `ProposalId`, `SessionId`, `LineageId`; Yjs updates and state vectors; hashes and envelopes; keys of any kind; anything in private state; anything under a hidden path, its name included; attachment bytes; other vaults; settings, sync state, device data |
+| From the model | Bytes, positions, offsets, ids or Yjs updates. Only paths and text, each checked by the core |
+| From a tool to the vault | Any write but creating a proposal (and the read's merge, decision 3). Accept and reject are not on `ToolScope` |
+| Off the device | Anything. No tool opens a connection, and the core has no network client. Proposals are not synced. Tool arguments and outputs are not logged and not put in error reports |
+
+P3-08a's rule "anything that leaves the device needs approval" fits this shape: a later
+tool that sends something off the device is a proposal of a new kind, accepted by the
+user, or it is not a tool.
+
+## Changes to other notes
+
+Made in this pull request.
+
+| Note | Change |
+|---|---|
+| core-api.md | `ProposalId`, `ProposedEdit`, `EditHunk`, `HunkState` in the tables; the five `Vault` methods; the new error codes; the `agent` feature declared, with no dependencies; `write_file` no longer said to report `Agent` for a tool |
+| core-api-types.txt | The four types |
+| storage.md | `SCHEMA_VERSION` 4 and the proposal tables in the migration list |
+| document-model.md | The origin table's `"agent"` row: the transaction tag is `"local"`; Undo point 6 names accept |
+
+The worker protocol requests (`proposal`, `proposals`, `acceptEdit`, `rejectEdit`) are
+P3-09's, with the UI that sends them.
+
+## Requirements on other rows
+
+| Row | Needs from this note |
+|---|---|
+| P3-06b | Every tool reads or proposes, through `ToolScope` only; hidden paths are out of reach in listings, search hits and link results too; each tool states whether it is safe to repeat; names on the wire use `_` (`vault_read`, `vault_search`); create and move wait for the owner's answer (open question 1). Whatever marks or line numbers the read tool adds must be separable from the note's text, since `propose_edit` needs the note quoted byte for byte |
+| P3-07 | Wraps each tool in Rig's `Tool`; passes rig-durable's `IdempotencyKey` as `ToolCallKey`; maps `REPLAY_SAFE` to `idempotent_hint`; builds a `ToolScope` only for a vault whose AI is on (P3-04); emits the proposal to the UI as a run event (with P3-10) |
+| P3-04 | Once merged, `ToolScope::new` checks the vault's AI switch itself |
+| P3-08a | Adds untrusted marks in `ToolOutput::note_text`, separable from the note's text; the review UI points above; a user list of excluded folders, if wanted, is checked at the same single point in `ToolScope` |
+| P3-09 | Uses `ProposedEdit` as the diff format; adds accept part on `B'` and the protocol requests; refetches a proposal after `proposalStale`, or uses the indexes in `detail`; decides undo of accepted edits; the review UI points above; may want an event when a proposal changes, for a second tab |
+
+## Test plan
+
+Unit tests in the core, with `ManualEnv` and the in-memory stores, unless named
+otherwise. The vault tests are in `vault/tests/proposals.rs` (feature `agent`, which the
+tests turn on); the hunk layer's are in `model/proposal.rs`.
+
+**Done when: "a proposed edit leaves the note untouched until it is accepted".**
+
+1. *Untouched* (both backends, through `ProposeEdit::call`, no outside change pending).
+   A note with an open editor session. The tool call with two replacements, an append and
+   a summary. Afterwards: the note's text, its full Yjs state, its state vector and its
+   file's bytes equal what they were; no vault event; no document event; the note is not
+   dirty, no write is armed, no index work is pending. A dump of every private-state
+   table differs only in `ag_proposal` and `ag_hunk`. The proposed text equals the string
+   edit of the arguments. After a restart: the same, and the proposal is still open.
+2. *Accepted* (through `ProposeEdit::call`, on a CRLF file). `accept_edit`: the note's
+   text equals the proposed text; the session gets one `Update` with origin `Agent`;
+   `FileChanged` with origin `Agent`; the file gets the new bytes after the flush, still
+   CRLF.
+3. *Rejected.* The note as in test 1; the proposal closed, every hunk `Rejected`; a later
+   accept is a no-op.
+
+**The diff format.**
+
+4. UTF-16 hunks: an astral character before the hunk on its line (`start` and `lead`
+   differ from UTF-8), an `old` ending inside a ZWJ emoji and one before a combining mark
+   (the hunk widens to the cluster), the JSON shape, and `trail` when `end` is at a
+   line's start.
+5. Hunk layer: overlapping matches are counted; hunks never share a line; the quick
+   stale rule needs unchanged text around a hunk; ranges move with accepted hunks. A
+   property test (native only): any subset of hunks applies to the base and is never
+   stale against the text it gives.
+
+**Arguments.**
+
+6. Sizes are checked on the raw arguments, before any copy is made. Then:
+   `editNotFound`, `editAmbiguous`, `editOverlap`, `editNoChange`, `editTooLarge`;
+   `\r\n` in arguments matched as `\n`; `.md` added to a path without it; `outOfReach` for
+   `.obsidian/x.md` and `a/.hidden/x.md`, existing or not; `notANote` for an attachment;
+   `notFound` for a missing note. The model's messages are the plain ones above. No error
+   message or `detail` holds note text.
+
+**Accept against a changed note.**
+
+8. The user edits a line no hunk touches, then accept: both changes are in the note.
+9. The user edits the line a hunk replaces, then accept: `proposalStale` with the hunk's
+   index in `detail`, the note unchanged; `proposal(id)` shows the hunk `Stale`.
+10. The user makes the same change the hunk makes, then accept: the merge takes it, and
+    the proposal closes.
+11. An outside change to the file is pending at propose: the note ends as a read would
+    leave it, the event has origin `Disk` and never `Agent`, and the base is the merged
+    text. An outside change between propose and accept is merged first, then the hunks.
+12. The note is renamed between propose and accept: accept still finds it. The note's
+    file turns into bytes: accept is `notEditable`. Deleted for good: its proposals are
+    purged. In the trash: the proposal is kept, accept is `notFound`/`file`.
+13. A proposal on a twin group's member goes to the keeper, and is accepted there.
+    A read-only vault lists its proposals and refuses propose, accept and reject.
+
+**Accept part, in the core** (the advisor's B3 of review 2).
+
+- *13a.* Property test of `merge_into`: random base and proposed texts, their hunks split
+  into random groups, the groups accepted in random order on a note nobody else
+  edits. Never stale, and the end is the proposed text.
+
+- *13b.* A user edit inside an accepted hunk, then the rest accepted: both are kept. The
+  reverse order with an edit elsewhere. A user edit on a chosen hunk's line: stale,
+  with that index. Damaged hunks: `corrupt`, not a panic.
+
+- *13c.* Through the vault: `accept(id, Some([1]))`, a user edit, then `Some([0, 1])`. The
+  states, the note and the file follow; an index out of range is `badMessage`.
+
+**Join and twin merges** (the advisor's B1 of review 2).
+
+- *13d.* E29's setup: a proposal made before `b.join(&a)` keeps its id, is stored under the
+  shared id, is listed under both ids and counted by the per-note cap, also after a
+  restart, and is accepted.
+
+- *13e.* A proposal on a twin's member before the merge reaches the device: listed and
+  counted under the keeper.
+
+**Once and only once.**
+
+14. Two accepts at the same time: applied once. A third accept: a no-op.
+15. Crash at each of the accept's first commits, then a restart: either the note has the
+    change and the proposal is closed, or neither. Accept again: the change is in the
+    note once, and in the file after the flush.
+16. Idempotency key: two calls with one key return one proposal; two at the same time
+    make one; other arguments under a known key are `keyReused`; a closed proposal is
+    returned closed; after 8 days and a restart, the closed one is pruned.
+    Bounds: the 9th open proposal of a note and the 65th of a vault are
+    `tooManyProposals`; rejecting one makes room.
+
+**The tool layer** (feature `agent`).
+
+17. `ProposeEdit::SCHEMA` parses as JSON and its limits match the core's; a sample
+    deserializes into `ProposeEditArgs`; unknown fields are refused.
+18. Replay: the tool called twice with one `ToolCallKey` returns the same output and
+    makes one proposal.
+19. `agent/tools.rs` names neither the vault module nor its handle.
+
+**Regressions and builds.**
+
+20. A new vault's `user_version` is 4 (`a_new_vault_is_at_state_schema_version_4`).
+21. The strict 20,000 random runs of the document model pass unchanged
+    (`ROBSIDIAN_PROP_STRICT=1 ROBSIDIAN_PROP_RUNS=20000 ROBSIDIAN_PROP_START=0`), and
+    2,000 random join runs (`ROBSIDIAN_JOIN_RUNS=2000`), since the join now writes a
+    proposal row.
+22. The TypeScript export test passes with the new types, and `protocol.gen.ts` is
+    regenerated.
+23. fmt, clippy with `-D warnings` on every target, the core's lib tests, and the
+    `wasm32-unknown-unknown` build with and without `agent`.
+
+Test 7 of the first draft (accept part through the API) moves to P3-09 with the public
+form; 13a to 13c test the core of it here.
+
+## Open questions
+
+1. **Create and move as proposals.** Open, for the owner to confirm. This row only
+   reserves room for them: the `kind` column and the names `ProposedChange::Create` and
+   `Move`. Nothing is built for them.
+
+## The advisor's first review
+
+| Point | Done |
+|---|---|
+| B1, the row widened | The fallback: whole accept and reject only. Accept part stays in P3-09; the plan rows are unchanged |
+| B2, an unbounded store | Caps on open proposals per vault and per note, byte caps on arguments and on the note, purge on delete for good |
+| B3, merge against `B'` | Accept merges against `B'`; no merge when `C` equals `B'`. Written down for P3-09 |
+| B4, the lock | One hold of the model lock after the outside merge, in propose and in accept |
+| B5, the outside merge | Decision 3; test 11 with a change pending; test 1 dumps every table and runs through the tool, as does test 2 |
+| N1, reach | Checked before lookup and on the resolved path |
+| N2, the copy | `client::load`, never `Doc::clone`; the string-edit oracle in test 1 |
+| N3, offsets | Test 4; overlapping matches counted |
+| N4, CRLF | The envelope's function; test 2 on a CRLF file |
+| N5, decision 6 | Reworded; `trail` at a line start stated |
+| N6, stale on read | One diff of `B'` to `C`; none when they are equal |
+| N7, the key | The arguments' hash and `keyReused`; the replay after a prune is a known limit |
+| N8, the table | A `kind` column |
+| N9, features | The migration, types and methods are not behind `agent` |
+| N10, the boundary | The source scan test; the AI switch is a requirement on P3-04 |
+| N11, the name | `ToolScope` |
+| N12, the review | The notes for P3-09 and P3-08a; the diff goes through `note_text` |
+| N13, other notes | core-api.md and document-model.md fixed |
+| N14, a note held as bytes | Accept is `notEditable`; test 12 |
+| N15, separable marks | A requirement on P3-06b and P3-08a |
+| Q3 | Open, for the owner |
+| Q4 | All or nothing; the stale indexes in `detail` |
+| Q5 | Texts and `merge_text` |
+| Q6 | The `.` rule is the v1 floor |
+| Q7 | `vault_propose_edit` on the wire |
+
+## The advisor's second review
+
+| Point | Done |
+|---|---|
+| B1, a join purged live proposals | `Row::RekeyProposals` next to `Row::PutAlias` in the join's transaction, mirrored into `Track`. Twin merges: stored ids compared resolved. Tests 13d and 13e |
+| B2, conflict with `main` | `main` merged in; `ts_export.rs` keeps both sides; `protocol.gen.ts` regenerated. `main` is at schema version 3 |
+| B3, the `B'` path untested | Kept and tested: 13a to 13c |
+| N1, `proposed` stored, never read | Dropped from the table |
+| N4, damaged rows | Hunks out of order are left out on read; `apply_hunks` returns an error, never panics |
+| N5, sizes after copies | Sizes are checked on the raw arguments first |
+| N7, a misnamed test | Renamed `a_new_vault_is_at_state_schema_version_4` |
+| N9, open but refused | Stated under "The diff format" |
+| N2, N3, N6, N8, N10, N4's cap | Left as notes for the pull request: accept applies the reach rule to the user (P3-09); reading many proposals runs a diff each (P3-09 lists per note); the key's hash holds the note's id, so a replay across a join gets `keyReused`; the tool's text on a replay; pruning once per open; a damaged row still holds a place under the caps |

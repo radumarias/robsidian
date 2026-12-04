@@ -104,6 +104,10 @@ describe("CoreClient", () => {
     await expect(ask(client.query(query), { type: "query", request: query }, { type: "queryResult", value: hits })).resolves.toEqual(hits);
     const options = { showOrphans: true, showUnresolved: true, showAttachments: false, tag: null };
     await expect(ask(client.graph(options), { type: "graph", options }, { type: "graph", value: { nodes: [], edges: [] } })).resolves.toEqual({ nodes: [], edges: [] });
+    const board = { rev: "abc", lanes: [], archived: 0 };
+    await expect(ask(client.kanbanBoard(id), { type: "kanbanBoard", id }, { type: "kanbanBoard", value: null })).resolves.toBeNull();
+    const op = { type: "setChecked", lane: 0, card: 1, checked: true } as const;
+    await expect(ask(client.kanbanEdit(id, "abc", op), { type: "kanbanEdit", id, rev: "abc", op }, { type: "kanbanBoard", value: board })).resolves.toEqual(board);
     const target = { path: "Note", heading: null, block: null };
     await expect(ask(client.resolveLinks(id, [target]), { type: "resolveLinks", from: id, targets: [target] }, { type: "resolvedTargets", value: [] })).resolves.toEqual([]);
     await expect(ask(client.suggestLinks(id, "Pl"), { type: "suggestLinks", from: id, query: "Pl", limit: 50 }, { type: "linkSuggestions", value: [] })).resolves.toEqual([]);

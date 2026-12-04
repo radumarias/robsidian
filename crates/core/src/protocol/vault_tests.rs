@@ -880,6 +880,80 @@ fn link_queries_are_served_through_the_dispatcher() {
 }
 
 #[test]
+fn kanban_boards_are_read_and_edited_through_the_dispatcher() {
+    let mut f = Fixture::new();
+    let vault = f.create("V");
+    f.open(vault.vault_id).unwrap();
+    let board_text = "---\n\nkanban-plugin: board\n\n---\n\n## A\n\n- [ ] one\n- [ ] two\n\n\n\n## B\n\n**Complete**\n\n\n\n";
+    let board = f.entry(Request::CreateNote {
+        path: path("Board.md"),
+        text: board_text.to_owned(),
+    });
+    let plain = f.entry(Request::CreateNote {
+        path: path("Plain.md"),
+        text: "# Plain\n".to_owned(),
+    });
+
+    let Reply::KanbanBoard { value } = f.ok(Request::KanbanBoard { id: plain.id }) else {
+        panic!("board")
+    };
+    assert_eq!(value, None);
+    let Reply::KanbanBoard { value } = f.ok(Request::KanbanBoard { id: board.id }) else {
+        panic!("board")
+    };
+    let read = value.expect("a board");
+    assert_eq!(read.lanes.len(), 2);
+    assert_eq!(read.lanes[0].cards[1].text, "two");
+
+    let op = crate::api::KanbanOp::MoveCard {
+        from_lane: 0,
+        from_card: 0,
+        to_lane: 1,
+        to_card: 0,
+    };
+    let Reply::KanbanBoard { value } = f.ok(Request::KanbanEdit {
+        id: board.id,
+        rev: read.rev.clone(),
+        op: op.clone(),
+    }) else {
+        panic!("board")
+    };
+    let moved = value.expect("a board");
+    assert_eq!(moved.lanes[1].cards[0].text, "one");
+    assert!(moved.lanes[1].cards[0].checked);
+    assert_eq!(
+        f.text(board.id),
+        "---\n\nkanban-plugin: board\n\n---\n\n## A\n\n- [ ] two\n\n\n\n## B\n\n**Complete**\n- [x] one\n\n\n\n"
+    );
+
+    // The old revision is stale; a note that is no board and a bad position are invalid.
+    assert_eq!(
+        f.err(Request::KanbanEdit {
+            id: board.id,
+            rev: read.rev.clone(),
+            op: op.clone(),
+        }),
+        (ErrorKind::Conflict, ErrorCode::BoardChanged)
+    );
+    assert_eq!(
+        f.err(Request::KanbanEdit {
+            id: plain.id,
+            rev: read.rev,
+            op,
+        }),
+        (ErrorKind::Invalid, ErrorCode::NotABoard)
+    );
+    assert_eq!(
+        f.err(Request::KanbanEdit {
+            id: board.id,
+            rev: moved.rev,
+            op: crate::api::KanbanOp::MoveLane { from: 0, to: 7 },
+        }),
+        (ErrorKind::Invalid, ErrorCode::BadBoardEdit)
+    );
+}
+
+#[test]
 #[allow(clippy::too_many_lines, reason = "one request per index query")]
 fn index_queries_are_served_through_the_dispatcher() {
     let mut f = Fixture::new();

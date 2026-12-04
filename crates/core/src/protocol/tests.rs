@@ -118,6 +118,7 @@ fn classes_and_the_editor_host_subset_follow_the_note() {
             "search",
             "query",
             "graph",
+            "kanbanBoard",
             "resolveLinks",
             "suggestLinks"
         ]

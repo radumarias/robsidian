@@ -47,12 +47,12 @@ pub enum ErrorKind {
 ///
 /// | Kind | Codes |
 /// |---|---|
-/// | `notFound` | `file`, `folder`, `session`, `subscription`, `vault`, `upload` |
+/// | `notFound` | `file`, `folder`, `session`, `subscription`, `vault`, `upload`, `proposal` |
 /// | `alreadyExists` | `file`, `folder`, `vault` |
-/// | `invalid` | `pathEmpty`, `pathSegment`, `pathNotUtf8`, `idMalformed`, `notANote`, `updateMalformed`, `badMessage`, `vaultMismatch`, `notADirectory`, `isADirectory`, `notEmpty`, `pathRejected`, `nameTooLong`, `nameCollision` |
-/// | `conflict` | `changedInStorage`, `lineageChanged`, `conflictCopy`, `collisionRenamed`, `resurrected`, `massDeleteHeld` |
+/// | `invalid` | `pathEmpty`, `pathSegment`, `pathNotUtf8`, `idMalformed`, `notANote`, `updateMalformed`, `badMessage`, `vaultMismatch`, `notADirectory`, `isADirectory`, `notEmpty`, `pathRejected`, `nameTooLong`, `nameCollision`, `notABoard`, `badBoardEdit`, `editNotFound`, `editAmbiguous`, `editOverlap`, `editNoChange`, `editTooLarge`, `keyReused` |
+/// | `conflict` | `changedInStorage`, `lineageChanged`, `boardChanged`, `proposalStale`, `conflictCopy`, `collisionRenamed`, `resurrected`, `massDeleteHeld` |
 /// | `unsupported` | `unknownRequest`, `capability`, `protocolVersion` |
-/// | `denied` | `readOnlyVault`, `permissionLost`, `permissionDenied`, `notEditable` |
+/// | `denied` | `readOnlyVault`, `permissionLost`, `permissionDenied`, `notEditable`, `outOfReach`, `tooManyProposals` |
 /// | `closed` | `vaultClosed` |
 /// | `busy` | `vaultInUse` |
 /// | `interrupted` | `leaderChanged` |
@@ -77,6 +77,8 @@ pub enum ErrorCode {
     Vault,
     /// `notFound` only: an upload id that is unknown in this epoch.
     Upload,
+    /// `notFound` only: a proposed edit that does not exist (any more).
+    Proposal,
     // invalid
     PathEmpty,
     PathSegment,
@@ -92,9 +94,31 @@ pub enum ErrorCode {
     PathRejected,
     NameTooLong,
     NameCollision,
+    /// The note has no `kanban-plugin` frontmatter (P5-04b).
+    NotABoard,
+    /// A board operation names a lane or card that is not there, or has empty text.
+    BadBoardEdit,
+    /// An agent edit's old text is empty or not in the note. The edit's index is in
+    /// `detail`.
+    EditNotFound,
+    /// An agent edit's old text is in the note more than once.
+    EditAmbiguous,
+    /// Two of an agent's edits change the same text.
+    EditOverlap,
+    /// An agent's edits leave the note as it is.
+    EditNoChange,
+    /// An agent's edit, or the note it edits, is over a size limit.
+    EditTooLarge,
+    /// A tool call's idempotency key came again with other arguments.
+    KeyReused,
     // conflict
     ChangedInStorage,
     LineageChanged,
+    /// A board edit was made against a revision the note has moved on from.
+    BoardChanged,
+    /// A proposed edit cannot be accepted: the note changed where it applies. The stale
+    /// hunks' indexes are in `detail`.
+    ProposalStale,
     /// A file's text could not be merged and was kept as a conflict copy (a warning).
     ConflictCopy,
     /// Two entries clashed and one was renamed (a warning).
@@ -115,6 +139,10 @@ pub enum ErrorCode {
     PermissionDenied,
     /// A note held as bytes, or whose file is not UTF-8 any more.
     NotEditable,
+    /// A path agent tools may not reach: one with a segment that starts with `.`.
+    OutOfReach,
+    /// Too many proposed edits wait for the user, in the vault or for one note.
+    TooManyProposals,
     // closed, busy, interrupted, cancelled
     VaultClosed,
     VaultInUse,
@@ -148,6 +176,7 @@ impl ErrorCode {
             Self::Subscription => "subscription",
             Self::Vault => "vault",
             Self::Upload => "upload",
+            Self::Proposal => "proposal",
             Self::PathEmpty => "pathEmpty",
             Self::PathSegment => "pathSegment",
             Self::PathNotUtf8 => "pathNotUtf8",
@@ -162,8 +191,18 @@ impl ErrorCode {
             Self::PathRejected => "pathRejected",
             Self::NameTooLong => "nameTooLong",
             Self::NameCollision => "nameCollision",
+            Self::NotABoard => "notABoard",
+            Self::BadBoardEdit => "badBoardEdit",
+            Self::EditNotFound => "editNotFound",
+            Self::EditAmbiguous => "editAmbiguous",
+            Self::EditOverlap => "editOverlap",
+            Self::EditNoChange => "editNoChange",
+            Self::EditTooLarge => "editTooLarge",
+            Self::KeyReused => "keyReused",
             Self::ChangedInStorage => "changedInStorage",
             Self::LineageChanged => "lineageChanged",
+            Self::BoardChanged => "boardChanged",
+            Self::ProposalStale => "proposalStale",
             Self::ConflictCopy => "conflictCopy",
             Self::CollisionRenamed => "collisionRenamed",
             Self::Resurrected => "resurrected",
@@ -175,6 +214,8 @@ impl ErrorCode {
             Self::PermissionLost => "permissionLost",
             Self::PermissionDenied => "permissionDenied",
             Self::NotEditable => "notEditable",
+            Self::OutOfReach => "outOfReach",
+            Self::TooManyProposals => "tooManyProposals",
             Self::VaultClosed => "vaultClosed",
             Self::VaultInUse => "vaultInUse",
             Self::LeaderChanged => "leaderChanged",

@@ -12,9 +12,12 @@ mod deletes;
 mod extra;
 mod index;
 mod join;
+mod kanban;
 mod mend;
 mod outside;
 mod path_map;
+#[cfg(feature = "agent")]
+mod proposals;
 mod random;
 mod relink;
 #[cfg(not(target_family = "wasm"))]

@@ -128,6 +128,10 @@ pub enum Target {
     Path(VaultPath),
     /// A document session.
     Session(SessionId),
+    /// Positions in a list the caller sent: the edits of an agent tool call, or the hunks
+    /// of a proposal. They cross as `detail`, as numbers joined by commas, and are safe in
+    /// an error report.
+    Indexes(Vec<u32>),
 }
 
 impl Error {
@@ -210,9 +214,13 @@ impl From<&Error> for CoreError {
         let (file_id, path) = match error.target() {
             Target::File(id) => (Some(*id), None),
             Target::Path(path) => (None, Some(path.clone())),
-            Target::None | Target::Session(_) => (None, None),
+            Target::None | Target::Session(_) | Target::Indexes(_) => (None, None),
         };
         let mut detail = Vec::new();
+        if let Target::Indexes(indexes) = error.target() {
+            let list: Vec<String> = indexes.iter().map(u32::to_string).collect();
+            detail.push(list.join(","));
+        }
         let mut source = std::error::Error::source(error);
         while let Some(cause) = source {
             detail.push(cause.to_string());

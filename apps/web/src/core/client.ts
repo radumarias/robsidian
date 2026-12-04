@@ -12,6 +12,8 @@ import {
   type FileRef,
   type GraphOptions,
   type Heading,
+  type KanbanBoard,
+  type KanbanOp,
   type LinkRef,
   type LinkSuggestion,
   type LinkTarget,
@@ -239,6 +241,22 @@ export class CoreClient {
   /** The vault as a graph: files and the links between them, shaped by `options` (row P5-06). */
   async graph(options: GraphOptions, request?: RequestOptions): Promise<VaultGraph> {
     return (await this.request<"graph">({ type: "graph", options }, request)).value;
+  }
+
+  /** A note read as a Kanban board (row P5-04b); `null` when it has no `kanban-plugin` frontmatter. */
+  async kanbanBoard(id: FileId, request?: RequestOptions): Promise<KanbanBoard | null> {
+    return (await this.request<"kanbanBoard">({ type: "kanbanBoard", id }, request)).value;
+  }
+
+  /**
+   * One edit of a note's board. The core makes it on the note's Yjs document, like any local
+   * edit, and answers with the board after it. `rev` is the board's `rev` the edit was made against;
+   * a changed note rejects with `conflict`/`boardChanged`.
+   */
+  async kanbanEdit(id: FileId, rev: string, op: KanbanOp, request?: RequestOptions): Promise<KanbanBoard> {
+    const board = (await this.request<"kanbanEdit">({ type: "kanbanEdit", id, rev, op }, request)).value;
+    if (board === null) throw new CoreRequestError(internalError("kanbanEdit answered with no board"));
+    return board;
   }
 
   // The editor's link queries (docs/design/live-preview.md, "Wikilinks and embeds").

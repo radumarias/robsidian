@@ -1188,6 +1188,17 @@ pub(crate) async fn apply_local_update(
         return Ok(());
     };
     commit.session = session;
+    commit_local(cx, m, id, commit).await
+}
+
+/// Stores a local change to the note `id` (made in memory, not yet committed) and brings
+/// the index and the file following it: what every local edit of a note's text ends with.
+pub(crate) async fn commit_local(
+    cx: &Arc<VaultInner>,
+    m: &mut Model,
+    id: FileId,
+    commit: Commit,
+) -> Result<()> {
     m.commit(vec![Row::Commit(commit)]).await?;
     let gone = m
         .vault
