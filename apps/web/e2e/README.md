@@ -7,6 +7,11 @@ one after the other; the first failure stops the chain with a non-zero exit code
 note with `[[...]]`, rename the target from the file tree (the link is rewritten, read through
 the core because Live Preview hides brackets), search and open the hit, reload.
 
+`kanban-board.mjs` is P5-04b's check: the core's project board opens as lanes and cards, a card dragged
+between lanes changes only its own lines in the note, and the file still parses as the same board (read
+back through the core). It also drags a card into the Complete lane and a lane, checks a card, adds one,
+and compares the Markdown source with the board's text.
+
 `two-tabs.mjs` is P1-01d's check: two browser tabs edit one note in one OPFS vault and
 converge, and when the leader tab closes the other takes over. It prints the takeover time
 and fails above 250 ms plus the open (`E2E_TAKEOVER_MS` changes the bound).

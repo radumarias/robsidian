@@ -49,8 +49,8 @@ pub enum ErrorKind {
 /// |---|---|
 /// | `notFound` | `file`, `folder`, `session`, `subscription`, `vault`, `upload` |
 /// | `alreadyExists` | `file`, `folder`, `vault` |
-/// | `invalid` | `pathEmpty`, `pathSegment`, `pathNotUtf8`, `idMalformed`, `notANote`, `updateMalformed`, `badMessage`, `vaultMismatch`, `notADirectory`, `isADirectory`, `notEmpty`, `pathRejected`, `nameTooLong`, `nameCollision` |
-/// | `conflict` | `changedInStorage`, `lineageChanged`, `conflictCopy`, `collisionRenamed`, `resurrected`, `massDeleteHeld` |
+/// | `invalid` | `pathEmpty`, `pathSegment`, `pathNotUtf8`, `idMalformed`, `notANote`, `updateMalformed`, `badMessage`, `vaultMismatch`, `notADirectory`, `isADirectory`, `notEmpty`, `pathRejected`, `nameTooLong`, `nameCollision`, `notABoard`, `badBoardEdit` |
+/// | `conflict` | `changedInStorage`, `lineageChanged`, `boardChanged`, `conflictCopy`, `collisionRenamed`, `resurrected`, `massDeleteHeld` |
 /// | `unsupported` | `unknownRequest`, `capability`, `protocolVersion` |
 /// | `denied` | `readOnlyVault`, `permissionLost`, `permissionDenied`, `notEditable` |
 /// | `closed` | `vaultClosed` |
@@ -92,9 +92,15 @@ pub enum ErrorCode {
     PathRejected,
     NameTooLong,
     NameCollision,
+    /// The note has no `kanban-plugin` frontmatter (P5-04b).
+    NotABoard,
+    /// A board operation names a lane or card that is not there, or has empty text.
+    BadBoardEdit,
     // conflict
     ChangedInStorage,
     LineageChanged,
+    /// A board edit was made against a revision the note has moved on from.
+    BoardChanged,
     /// A file's text could not be merged and was kept as a conflict copy (a warning).
     ConflictCopy,
     /// Two entries clashed and one was renamed (a warning).
@@ -162,8 +168,11 @@ impl ErrorCode {
             Self::PathRejected => "pathRejected",
             Self::NameTooLong => "nameTooLong",
             Self::NameCollision => "nameCollision",
+            Self::NotABoard => "notABoard",
+            Self::BadBoardEdit => "badBoardEdit",
             Self::ChangedInStorage => "changedInStorage",
             Self::LineageChanged => "lineageChanged",
+            Self::BoardChanged => "boardChanged",
             Self::ConflictCopy => "conflictCopy",
             Self::CollisionRenamed => "collisionRenamed",
             Self::Resurrected => "resurrected",

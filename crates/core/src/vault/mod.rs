@@ -19,6 +19,7 @@ mod flush;
 mod indexing;
 pub(crate) mod join;
 pub(crate) mod journal;
+mod kanban;
 mod mend;
 pub(crate) mod model;
 mod open;
