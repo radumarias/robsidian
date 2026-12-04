@@ -49,7 +49,7 @@ pub enum ErrorKind {
 /// |---|---|
 /// | `notFound` | `file`, `folder`, `session`, `subscription`, `vault`, `upload`, `proposal` |
 /// | `alreadyExists` | `file`, `folder`, `vault` |
-/// | `invalid` | `pathEmpty`, `pathSegment`, `pathNotUtf8`, `idMalformed`, `notANote`, `updateMalformed`, `badMessage`, `vaultMismatch`, `notADirectory`, `isADirectory`, `notEmpty`, `pathRejected`, `nameTooLong`, `nameCollision`, `notABoard`, `badBoardEdit`, `editNotFound`, `editAmbiguous`, `editOverlap`, `editNoChange`, `editTooLarge`, `keyReused` |
+/// | `invalid` | `pathEmpty`, `pathSegment`, `pathNotUtf8`, `idMalformed`, `notANote`, `updateMalformed`, `badMessage`, `vaultMismatch`, `notADirectory`, `isADirectory`, `notEmpty`, `pathRejected`, `nameTooLong`, `nameCollision`, `notABoard`, `badBoardEdit`, `badPropertyEdit`, `editNotFound`, `editAmbiguous`, `editOverlap`, `editNoChange`, `editTooLarge`, `keyReused` |
 /// | `conflict` | `changedInStorage`, `lineageChanged`, `boardChanged`, `taskChanged`, `proposalStale`, `conflictCopy`, `collisionRenamed`, `resurrected`, `massDeleteHeld` |
 /// | `unsupported` | `unknownRequest`, `capability`, `protocolVersion` |
 /// | `denied` | `readOnlyVault`, `permissionLost`, `permissionDenied`, `notEditable`, `outOfReach`, `tooManyProposals` |
@@ -98,6 +98,10 @@ pub enum ErrorCode {
     NotABoard,
     /// A board operation names a lane or card that is not there, or has empty text.
     BadBoardEdit,
+    /// A property edit does not fit the note: the frontmatter is not valid YAML or too
+    /// unusual to edit safely, a name is missing or taken, or a value has no form in the type
+    /// (P5-05).
+    BadPropertyEdit,
     /// An agent edit's old text is empty or not in the note. The edit's index is in
     /// `detail`.
     EditNotFound,
@@ -195,6 +199,7 @@ impl ErrorCode {
             Self::NameCollision => "nameCollision",
             Self::NotABoard => "notABoard",
             Self::BadBoardEdit => "badBoardEdit",
+            Self::BadPropertyEdit => "badPropertyEdit",
             Self::EditNotFound => "editNotFound",
             Self::EditAmbiguous => "editAmbiguous",
             Self::EditOverlap => "editOverlap",

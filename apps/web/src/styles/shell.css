@@ -1908,6 +1908,57 @@ input {
   font-size: 0.85em;
 }
 
+/* The properties panel (P5-05). */
+.prop-rows {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.prop-row {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 0 4px;
+}
+.prop-head,
+.prop-add,
+.prop-item {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.prop-add {
+  flex-wrap: wrap;
+  padding: 4px;
+}
+.prop-name {
+  flex: 1;
+  min-width: 0;
+  font-weight: 600;
+}
+.prop-input {
+  flex: 1;
+  min-width: 0;
+  width: 100%;
+}
+.prop-kind {
+  max-width: 7.5em;
+}
+.prop-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.prop-object {
+  font-size: 0.85em;
+  overflow-wrap: anywhere;
+  color: var(--text-muted);
 /* Tasks panel (P5-03b). */
 .tasks-panel {
   display: flex;

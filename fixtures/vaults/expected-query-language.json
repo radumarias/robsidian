@@ -248,5 +248,239 @@
    ],
    "why": "The meeting notes with v and a digit: #v1, Release v2."
   }
- ]
+ ],
+ "property_queries": {
+  "vaults": [
+   "sample",
+   "query-props"
+  ],
+  "about": "Property queries (P5-05) on the sample vault with fixtures/vaults/query-props added (its files keep their paths, under Props/). Written by reading the notes. notes are sorted by path.",
+  "queries": [
+   {
+    "query": "[status]",
+    "notes": [
+     "Projects/Archive/Old Project.md",
+     "Projects/Robsidian Roadmap.md",
+     "Projects/Website Redesign.md",
+     "Props/Café Menu.md",
+     "Props/Draft Post.md",
+     "Props/Empty Props.md",
+     "Props/Final Post.md",
+     "Props/Quoted.md"
+    ],
+    "why": "Every note with a status property, empty or not: three of the sample vault and five of Props. Plain has it only in the text, Nested only inside `meta`, Broken Frontmatter is not valid YAML."
+   },
+   {
+    "query": "[Status]",
+    "notes": [
+     "Projects/Archive/Old Project.md",
+     "Projects/Robsidian Roadmap.md",
+     "Projects/Website Redesign.md",
+     "Props/Café Menu.md",
+     "Props/Draft Post.md",
+     "Props/Empty Props.md",
+     "Props/Final Post.md",
+     "Props/Quoted.md"
+    ],
+    "why": "Property names compare without case."
+   },
+   {
+    "query": "[status:draft]",
+    "notes": [
+     "Props/Café Menu.md",
+     "Props/Draft Post.md",
+     "Props/Quoted.md"
+    ],
+    "why": "A value that holds draft, case ignored: draft twice and `in draft review`."
+   },
+   {
+    "query": "[status:null]",
+    "notes": [
+     "Props/Empty Props.md"
+    ],
+    "why": "The property is there and empty."
+   },
+   {
+    "query": "[rating:>4]",
+    "notes": [
+     "Books/Deep Work.md",
+     "Props/Empty Props.md",
+     "Props/Final Post.md"
+    ],
+    "why": "Numbers above 4: 4.5, 8 and 5. Quoted's rating is the text \"7\", not a number."
+   },
+   {
+    "query": "[rating:<5]",
+    "notes": [
+     "Books/Deep Work.md",
+     "Props/Draft Post.md",
+     "Props/Rating Only.md"
+    ],
+    "why": "Numbers below 5: 4.5, 3 and 2."
+   },
+   {
+    "query": "[due:<2027-01-01]",
+    "notes": [
+     "Props/Draft Post.md"
+    ],
+    "why": "A date below, as text: only 2026-12-01."
+   },
+   {
+    "query": "[due:>2027-01-01]",
+    "notes": [
+     "Projects/Robsidian Roadmap.md",
+     "Props/Final Post.md"
+    ],
+    "why": "A date above, as text: 2027-01-15 and the date and time 2027-03-31T17:00:00."
+   },
+   {
+    "query": "[tags:featured]",
+    "notes": [
+     "Props/Final Post.md"
+    ],
+    "why": "One item of a list."
+   },
+   {
+    "query": "[tags:blog]",
+    "notes": [
+     "Props/Draft Post.md",
+     "Props/Final Post.md"
+    ],
+    "why": "Two notes list blog; Empty Props has an empty list."
+   },
+   {
+    "query": "[done:true]",
+    "notes": [
+     "Props/Final Post.md"
+    ],
+    "why": "A checkbox."
+   },
+   {
+    "query": "[done:false]",
+    "notes": [
+     "Projects/Robsidian Roadmap.md",
+     "Props/Draft Post.md"
+    ],
+    "why": "The roadmap and Draft Post are not done."
+   },
+   {
+    "query": "[status:draft OR final]",
+    "notes": [
+     "Props/Café Menu.md",
+     "Props/Draft Post.md",
+     "Props/Final Post.md",
+     "Props/Quoted.md"
+    ],
+    "why": "OR inside a value: draft, `in draft review` and Final."
+   },
+   {
+    "query": "[status:draft -review]",
+    "notes": [
+     "Props/Café Menu.md",
+     "Props/Draft Post.md"
+    ],
+    "why": "Not inside a value: `in draft review` is left out."
+   },
+   {
+    "query": "[rating] -[status]",
+    "notes": [
+     "Books/Deep Work.md",
+     "Props/Rating Only.md"
+    ],
+    "why": "A rating and no status: Deep Work and Rating Only."
+   },
+   {
+    "query": "[status:/^dr/]",
+    "notes": [
+     "Props/Café Menu.md",
+     "Props/Draft Post.md"
+    ],
+    "why": "A regex on the values: draft starts with dr, `in draft review` does not."
+   },
+   {
+    "query": "[\"My Prop\":hello]",
+    "notes": [
+     "Props/Quoted.md"
+    ],
+    "why": "A name with a space, and a word in its value."
+   },
+   {
+    "query": "[\"my prop\"]",
+    "notes": [
+     "Props/Quoted.md"
+    ],
+    "why": "The name in another case."
+   },
+   {
+    "query": "[author:zoe]",
+    "notes": [
+     "Props/Café Menu.md"
+    ],
+    "why": "Diacritics are ignored: Zoë."
+   },
+   {
+    "query": "[status:draft] tag:#blog",
+    "notes": [
+     "Props/Draft Post.md"
+    ],
+    "why": "A property and a tag."
+   },
+   {
+    "query": "[status:draft] -tag:#blog",
+    "notes": [
+     "Props/Café Menu.md",
+     "Props/Quoted.md"
+    ],
+    "why": "A property and not a tag."
+   },
+   {
+    "query": "[mood:>3]",
+    "notes": [
+     "Daily/2026-12-01.md"
+    ],
+    "why": "A number property of the sample vault."
+   },
+   {
+    "query": "[aliases:home]",
+    "notes": [
+     "Welcome.md"
+    ],
+    "why": "Aliases are properties too."
+   },
+   {
+    "query": "[meta]",
+    "notes": [
+     "Props/Nested.md"
+    ],
+    "why": "A nested mapping is one property."
+   },
+   {
+    "query": "[links:draft]",
+    "notes": [
+     "Props/Nested.md"
+    ],
+    "why": "An item of a list of links, as written."
+   },
+   {
+    "query": "[owner:ada]",
+    "notes": [
+     "Projects/Robsidian Roadmap.md"
+    ],
+    "why": "A link as written, `[[Ada Lovelace]]`."
+   },
+   {
+    "query": "[status:active] OR [status:archived]",
+    "notes": [
+     "Projects/Archive/Old Project.md",
+     "Projects/Robsidian Roadmap.md"
+    ],
+    "why": "Two properties."
+   },
+   {
+    "query": "[nothing]",
+    "notes": [],
+    "why": "No note has it."
+   }
+  ]
+ }
 }

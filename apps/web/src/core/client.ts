@@ -15,6 +15,8 @@ import {
   type KanbanBoard,
   type EditRequest,
   type KanbanOp,
+  type NoteProperties,
+  type PropertyOp,
   type LinkRef,
   type LinkSuggestion,
   type LinkTarget,
@@ -274,6 +276,20 @@ export class CoreClient {
     const board = (await this.request<"kanbanEdit">({ type: "kanbanEdit", id, rev, op }, request)).value;
     if (board === null) throw new CoreRequestError(internalError("kanbanEdit answered with no board"));
     return board;
+  }
+
+  /** A note's properties with their types (row P5-05). */
+  async properties(id: FileId, request?: RequestOptions): Promise<NoteProperties> {
+    return (await this.request<"properties">({ type: "properties", id }, request)).value;
+  }
+
+  /**
+   * One edit of a note's properties. The core rewrites only the frontmatter lines it needs, on the
+   * note's Yjs document like any local edit, and answers with the properties after it. A bad edit
+   * rejects with `invalid`/`badPropertyEdit`.
+   */
+  async propertyEdit(id: FileId, op: PropertyOp, request?: RequestOptions): Promise<NoteProperties> {
+    return (await this.request<"propertyEdit">({ type: "propertyEdit", id, op }, request)).value;
   }
 
   // Review of agent edits (row P3-09, docs/design/agent-tools.md).

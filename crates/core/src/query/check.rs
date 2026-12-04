@@ -186,17 +186,12 @@ fn find_unsupported(node: &Node, issues: &mut Vec<Issue>) {
             "`block:` is not supported yet. Remove it, or search the text with `line:` or `section:`.",
         )),
         Expr::Op { arg, .. } => find_unsupported(arg, issues),
-        Expr::Property { .. } => issues.push(Issue::with(
-            QueryErrorKind::Unsupported,
-            node.span.clone(),
-            "Property search is not supported yet (it comes with P5-05). Remove the [property] term.",
-        )),
-        Expr::Term(_) => {}
+        Expr::Property { .. } | Expr::Term(_) => {}
     }
 }
 
 impl Query {
-    /// The `unsupported` errors of a query that parsed: each `block:` and each `[property]`.
+    /// The `unsupported` errors of a query that parsed: each `block:`.
     /// The executor answers a query that has any with these (design note, "Operators in v1
     /// and left out"). `text` is the text the query was parsed from.
     #[must_use]

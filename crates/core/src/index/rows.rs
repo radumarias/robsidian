@@ -5,11 +5,12 @@ use std::collections::HashMap;
 use rusqlite::types::{ToSqlOutput, Value, ValueRef};
 use rusqlite::{Connection, ToSql, params_from_iter};
 
-use super::keys::{link_key, tag_key, text_key};
+use super::keys::{link_key, loose, tag_key, text_key};
 use super::schema::{
-    KIND_EMBED, KIND_LINK, KIND_PROPERTY, NOTE_TABLES, SYNTAX_MARKDOWN, SYNTAX_WIKI,
+    KIND_EMBED, KIND_LINK, KIND_PROPERTY, NOTE_TABLES, PROP_BOOL, PROP_EMPTY, PROP_NUMBER,
+    PROP_OBJECT, PROP_TEXT, SYNTAX_MARKDOWN, SYNTAX_WIKI,
 };
-use crate::markdown::{Link, LinkKind, LinkTarget, NoteMetadata, Span};
+use crate::markdown::{Link, LinkKind, LinkTarget, NoteMetadata, PropertyValue, Span};
 
 /// One column value. Index rows hold only integers, text and null, so a row can be hashed
 /// and compared.
@@ -17,6 +18,8 @@ use crate::markdown::{Link, LinkKind, LinkTarget, NoteMetadata, Span};
 pub(crate) enum Cell {
     Null,
     Int(i64),
+    /// A real number, as the bits of the `f64` so that a row can be hashed (`prop.num`).
+    Real(u64),
     Text(String),
 }
 
@@ -25,6 +28,7 @@ impl ToSql for Cell {
         Ok(match self {
             Self::Null => ToSqlOutput::Owned(Value::Null),
             Self::Int(i) => ToSqlOutput::Owned(Value::Integer(*i)),
+            Self::Real(bits) => ToSqlOutput::Owned(Value::Real(f64::from_bits(*bits))),
             Self::Text(s) => ToSqlOutput::Borrowed(ValueRef::Text(s.as_bytes())),
         })
     }
@@ -37,8 +41,8 @@ impl Cell {
             ValueRef::Text(t) | ValueRef::Blob(t) => {
                 Self::Text(String::from_utf8_lossy(t).into_owned())
             }
-            // Never stored: every numeric column is an integer.
-            ValueRef::Null | ValueRef::Real(_) => Self::Null,
+            ValueRef::Real(r) => Self::Real(r.to_bits()),
+            ValueRef::Null => Self::Null,
         }
     }
 
@@ -73,8 +77,8 @@ pub(crate) const DST: usize = 8;
 /// they still need resolving).
 pub(crate) struct NoteRows {
     pub(crate) links: Vec<PendingLink>,
-    /// tag, alias, heading, task.
-    pub(crate) others: [Vec<Row>; 4],
+    /// tag, alias, heading, task, prop.
+    pub(crate) others: [Vec<Row>; 5],
 }
 
 fn span_cells(span: Option<&Span>) -> [Cell; 3] {
@@ -199,8 +203,54 @@ pub(crate) fn note_rows(meta: &NoteMetadata) -> NoteRows {
         .collect();
     NoteRows {
         links,
-        others: [tags, aliases, headings, tasks],
+        others: [tags, aliases, headings, tasks, prop_rows(meta)],
     }
+}
+
+/// One `prop` row of a value: its kind, text, loose text and number.
+#[allow(clippy::cast_precision_loss)]
+fn prop_row(name: &str, value: &PropertyValue) -> Row {
+    let (kind, text, num) = match value {
+        PropertyValue::Null => (PROP_EMPTY, None, None),
+        PropertyValue::Bool(b) => (PROP_BOOL, Some(b.to_string()), None),
+        PropertyValue::Integer(n) => (PROP_NUMBER, Some(n.to_string()), Some(*n as f64)),
+        PropertyValue::Float(n) => (
+            PROP_NUMBER,
+            Some(n.to_string()),
+            n.is_finite().then_some(*n),
+        ),
+        PropertyValue::String(s) => (PROP_TEXT, Some(s.clone()), None),
+        PropertyValue::List(_) | PropertyValue::Map(_) => (PROP_OBJECT, None, None),
+    };
+    vec![
+        Cell::text(name),
+        Cell::Text(text_key(name)),
+        Cell::Int(kind),
+        Cell::opt(text.as_deref()),
+        text.as_deref().map_or(Cell::Null, |t| Cell::Text(loose(t))),
+        num.map_or(Cell::Null, |n| Cell::Real(n.to_bits())),
+    ]
+}
+
+/// The rows of the frontmatter's properties: one per scalar, one per item of a list, and
+/// one for an empty value.
+fn prop_rows(meta: &NoteMetadata) -> Vec<Row> {
+    let Some(fm) = &meta.frontmatter else {
+        return Vec::new();
+    };
+    let mut rows = Vec::new();
+    for (name, value) in &fm.properties {
+        match value {
+            PropertyValue::List(items) if items.is_empty() => {
+                rows.push(prop_row(name, &PropertyValue::Null));
+            }
+            PropertyValue::List(items) => {
+                rows.extend(items.iter().map(|item| prop_row(name, item)));
+            }
+            other => rows.push(prop_row(name, other)),
+        }
+    }
+    rows
 }
 
 /// The stored rows of one note in `table`, with their rowids.

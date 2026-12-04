@@ -108,6 +108,10 @@ describe("CoreClient", () => {
     await expect(ask(client.kanbanBoard(id), { type: "kanbanBoard", id }, { type: "kanbanBoard", value: null })).resolves.toBeNull();
     const op = { type: "setChecked", lane: 0, card: 1, checked: true } as const;
     await expect(ask(client.kanbanEdit(id, "abc", op), { type: "kanbanEdit", id, rev: "abc", op }, { type: "kanbanBoard", value: board })).resolves.toEqual(board);
+    const props = { hasFrontmatter: false, error: null, properties: [] };
+    await expect(ask(client.properties(id), { type: "properties", id }, { type: "noteProperties", value: props })).resolves.toEqual(props);
+    const pop = { type: "delete", name: "a" } as const;
+    await expect(ask(client.propertyEdit(id, pop), { type: "propertyEdit", id, op: pop }, { type: "noteProperties", value: props })).resolves.toEqual(props);
     const pid = "6f1c0b9f-6a2e-4d0e-9a51-2c7f3e8b1d44";
     const edit = { id: pid, fileId: id, path: "A.md", created: 1, summary: null, hunks: [], closed: false };
     const change = { edits: [{ old: "a", new: "b" }], append: null, summary: null };

@@ -9,6 +9,16 @@ pub fn text_key(s: &str) -> String {
     crate::api::fold(s)
 }
 
+/// `s` made loose: NFD, combining marks removed, lower case, NFC. How the query language
+/// compares names and property values.
+#[must_use]
+pub(crate) fn loose(s: &str) -> String {
+    use unicode_normalization::UnicodeNormalization;
+    use unicode_normalization::char::is_combining_mark;
+    let stripped: String = s.nfd().filter(|c| !is_combining_mark(*c)).collect();
+    stripped.to_lowercase().nfc().collect()
+}
+
 fn strip_md(key: &str) -> &str {
     key.strip_suffix(".md").unwrap_or(key)
 }

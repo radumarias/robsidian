@@ -15,6 +15,7 @@ mod event;
 mod ids;
 mod kanban;
 mod path;
+mod properties;
 mod proposal;
 pub mod protocol;
 mod query;
@@ -30,6 +31,7 @@ pub use ids::{
 pub use kanban::{KanbanBoard, KanbanCard, KanbanLane, KanbanOp};
 pub(crate) use path::fold;
 pub use path::{PathKey, PathWarning, VaultPath};
+pub use properties::{NoteProperties, PropertyEntry, PropertyKind, PropertyOp};
 pub use proposal::{EditHunk, EditRequest, HunkState, ProposedEdit, TextEdit};
 pub use protocol::{
     ClientMessage, ControlMessage, FileList, ListedFile, Outcome, PROTOCOL_VERSION, Reply, Request,

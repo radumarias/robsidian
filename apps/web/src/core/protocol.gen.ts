@@ -1138,6 +1138,81 @@ from: number,
 to: number, };
 
 /**
+ * The properties of a note: the answer to `properties` and `propertyEdit`.
+ */
+export type NoteProperties = { 
+/**
+ * Whether the note starts with a `---` block.
+ */
+hasFrontmatter: boolean, 
+/**
+ * Why the block is not valid YAML, when it is not. Such a note's properties cannot be
+ * edited.
+ */
+error: string | null, 
+/**
+ * The properties, in file order. Empty when `error` is set.
+ */
+properties: Array<PropertyEntry>, };
+
+/**
+ * One property of a note, in the order of the frontmatter.
+ */
+export type PropertyEntry = { 
+/**
+ * The key as written.
+ */
+name: string, 
+/**
+ * The type of the value.
+ */
+kind: PropertyKind, 
+/**
+ * The value.
+ */
+value: PropertyValue, };
+
+/**
+ * The type of a property, as Obsidian's property editor has them. The core infers it from
+ * the value (a property's type is not stored in the note).
+ */
+export type PropertyKind = "text" | "list" | "number" | "checkbox" | "date" | "datetime" | "object";
+
+/**
+ * One edit of a note's properties. Only the frontmatter's lines that the edit needs are
+ * rewritten: key order, comments and every other line stay as they are.
+ */
+export type PropertyOp = { "type": "set", 
+/**
+ * The key.
+ */
+name: string, 
+/**
+ * The new value.
+ */
+value: PropertyValue, } | { "type": "rename", 
+/**
+ * The key now.
+ */
+from: string, 
+/**
+ * The key after; it must not be in use.
+ */
+to: string, } | { "type": "delete", 
+/**
+ * The key.
+ */
+name: string, } | { "type": "setType", 
+/**
+ * The key.
+ */
+name: string, 
+/**
+ * The type it gets.
+ */
+kind: PropertyKind, };
+
+/**
  * One error of a query.
  */
 export type QueryError = { 
@@ -1905,7 +1980,7 @@ detail: string | null, };
  * |---|---|
  * | `notFound` | `file`, `folder`, `session`, `subscription`, `vault`, `upload`, `proposal` |
  * | `alreadyExists` | `file`, `folder`, `vault` |
- * | `invalid` | `pathEmpty`, `pathSegment`, `pathNotUtf8`, `idMalformed`, `notANote`, `updateMalformed`, `badMessage`, `vaultMismatch`, `notADirectory`, `isADirectory`, `notEmpty`, `pathRejected`, `nameTooLong`, `nameCollision`, `notABoard`, `badBoardEdit`, `editNotFound`, `editAmbiguous`, `editOverlap`, `editNoChange`, `editTooLarge`, `keyReused` |
+ * | `invalid` | `pathEmpty`, `pathSegment`, `pathNotUtf8`, `idMalformed`, `notANote`, `updateMalformed`, `badMessage`, `vaultMismatch`, `notADirectory`, `isADirectory`, `notEmpty`, `pathRejected`, `nameTooLong`, `nameCollision`, `notABoard`, `badBoardEdit`, `badPropertyEdit`, `editNotFound`, `editAmbiguous`, `editOverlap`, `editNoChange`, `editTooLarge`, `keyReused` |
  * | `conflict` | `changedInStorage`, `lineageChanged`, `boardChanged`, `taskChanged`, `proposalStale`, `conflictCopy`, `collisionRenamed`, `resurrected`, `massDeleteHeld` |
  * | `unsupported` | `unknownRequest`, `capability`, `protocolVersion` |
  * | `denied` | `readOnlyVault`, `permissionLost`, `permissionDenied`, `notEditable`, `outOfReach`, `tooManyProposals` |
@@ -1920,7 +1995,7 @@ detail: string | null, };
  * `conflictCopy`, `collisionRenamed`, `resurrected` and `massDeleteHeld` only ride on a
  * `Warning` event: no request fails with them.
  */
-export type ErrorCode = "file" | "folder" | "session" | "subscription" | "vault" | "upload" | "proposal" | "pathEmpty" | "pathSegment" | "pathNotUtf8" | "idMalformed" | "notANote" | "updateMalformed" | "badMessage" | "vaultMismatch" | "notADirectory" | "isADirectory" | "notEmpty" | "pathRejected" | "nameTooLong" | "nameCollision" | "notABoard" | "badBoardEdit" | "editNotFound" | "editAmbiguous" | "editOverlap" | "editNoChange" | "editTooLarge" | "keyReused" | "changedInStorage" | "lineageChanged" | "boardChanged" | "taskChanged" | "proposalStale" | "conflictCopy" | "collisionRenamed" | "resurrected" | "massDeleteHeld" | "unknownRequest" | "capability" | "protocolVersion" | "readOnlyVault" | "permissionLost" | "permissionDenied" | "notEditable" | "outOfReach" | "tooManyProposals" | "vaultClosed" | "vaultInUse" | "leaderChanged" | "cancelled" | "io" | "quotaExceeded" | "noSpace" | "locked" | "yjsUpdate" | "pathMap" | "stateStore" | "bug" | "panic" | "other";
+export type ErrorCode = "file" | "folder" | "session" | "subscription" | "vault" | "upload" | "proposal" | "pathEmpty" | "pathSegment" | "pathNotUtf8" | "idMalformed" | "notANote" | "updateMalformed" | "badMessage" | "vaultMismatch" | "notADirectory" | "isADirectory" | "notEmpty" | "pathRejected" | "nameTooLong" | "nameCollision" | "notABoard" | "badBoardEdit" | "badPropertyEdit" | "editNotFound" | "editAmbiguous" | "editOverlap" | "editNoChange" | "editTooLarge" | "keyReused" | "changedInStorage" | "lineageChanged" | "boardChanged" | "taskChanged" | "proposalStale" | "conflictCopy" | "collisionRenamed" | "resurrected" | "massDeleteHeld" | "unknownRequest" | "capability" | "protocolVersion" | "readOnlyVault" | "permissionLost" | "permissionDenied" | "notEditable" | "outOfReach" | "tooManyProposals" | "vaultClosed" | "vaultInUse" | "leaderChanged" | "cancelled" | "io" | "quotaExceeded" | "noSpace" | "locked" | "yjsUpdate" | "pathMap" | "stateStore" | "bug" | "panic" | "other";
 
 /**
  * The kind of an error. A client treats a kind it does not know as `internal`.
@@ -2074,7 +2149,11 @@ value: Array<TaskRow>, } | { "type": "kanbanBoard",
 /**
  * The board.
  */
-value: KanbanBoard | null, } | { "type": "proposedEdit", 
+value: KanbanBoard | null, } | { "type": "noteProperties", 
+/**
+ * The properties.
+ */
+value: NoteProperties, } | { "type": "proposedEdit", 
 /**
  * The proposal.
  */
@@ -2345,7 +2424,19 @@ rev: string,
 /**
  * The operation.
  */
-op: KanbanOp, } | { "type": "proposeEdit", 
+op: KanbanOp, } | { "type": "properties", 
+/**
+ * The note.
+ */
+id: FileId, } | { "type": "propertyEdit", 
+/**
+ * The note.
+ */
+id: FileId, 
+/**
+ * The operation.
+ */
+op: PropertyOp, } | { "type": "proposeEdit", 
 /**
  * The note.
  */
@@ -2583,6 +2674,8 @@ export const REQUESTS = {
   graph: { reply: "graph", class: "read", editorHost: false },
   kanbanBoard: { reply: "kanbanBoard", class: "read", editorHost: false },
   kanbanEdit: { reply: "kanbanBoard", class: "write", editorHost: false },
+  properties: { reply: "noteProperties", class: "read", editorHost: false },
+  propertyEdit: { reply: "noteProperties", class: "write", editorHost: false },
   proposeEdit: { reply: "proposedEdit", class: "write", editorHost: false },
   proposal: { reply: "proposedEdit", class: "read", editorHost: false },
   proposals: { reply: "proposedEdits", class: "read", editorHost: false },

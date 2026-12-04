@@ -26,6 +26,11 @@ struct Expected {
 }
 
 #[derive(Deserialize)]
+struct PropertyQueries {
+    property_queries: Expected,
+}
+
+#[derive(Deserialize)]
 struct Search {
     search: Vec<Row>,
 }
@@ -37,8 +42,12 @@ fn read_json<T: serde::de::DeserializeOwned>(name: &str) -> T {
 
 /// The sample vault with the files of `query-extra` added at their own paths.
 fn vault_files() -> Vec<SourceFile> {
+    vault_files_with("query-extra")
+}
+
+fn vault_files_with(extra: &str) -> Vec<SourceFile> {
     let mut found = Vec::new();
-    for root in [fixture_root(), fixture_root().join("../query-extra")] {
+    for root in [fixture_root(), fixture_root().join("..").join(extra)] {
         walk_into(&root, &root, &mut found);
     }
     found.sort();
@@ -129,6 +138,24 @@ fn the_twenty_examples_return_the_fixtures_results_on_every_backend() {
 }
 
 #[test]
+fn property_queries_return_the_fixtures_results_on_every_backend() {
+    let expected: PropertyQueries = read_json("expected-query-language.json");
+    let expected = expected.property_queries;
+    assert!(expected.queries.len() >= 25);
+    let files = vault_files_with("query-props");
+    for backend in BACKENDS {
+        let opened = open_with(backend, &files);
+        for row in &expected.queries {
+            let by_path = opened.query_paths(request(&row.query, QueryOrder::Path));
+            assert_eq!(by_path, row.notes, "{backend:?} {:?}", row.query);
+            let mut best = opened.query_paths(request(&row.query, QueryOrder::Best));
+            best.sort();
+            assert_eq!(best, row.notes, "{backend:?} {:?} best", row.query);
+        }
+    }
+}
+
+#[test]
 fn p1_04b_search_queries_give_the_same_notes_through_the_executor() {
     let expected: Search = read_json("expected-queries.json");
     assert_eq!(expected.search.len(), 23);
@@ -187,12 +214,6 @@ fn bad_and_unsupported_queries_come_back_as_errors() {
             crate::query::QueryErrorKind::Unsupported,
             0,
             5,
-        ),
-        (
-            "[status:draft]",
-            crate::query::QueryErrorKind::Unsupported,
-            0,
-            14,
         ),
         (
             "meeting (work",

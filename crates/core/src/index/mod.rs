@@ -27,6 +27,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
+pub(crate) use keys::loose;
 pub use keys::{link_key, name_key, tag_key, text_key};
 pub use resolve::{LinkResolver, ObsidianResolver};
 

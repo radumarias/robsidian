@@ -311,6 +311,14 @@ impl Run<'_> {
                     None => false,
                 }
             }
+            Eval::PropRe { key, re } => {
+                let values: Vec<Option<String>> = self
+                    .conn
+                    .prepare_cached("SELECT value FROM prop WHERE note = ?1 AND key = ?2")?
+                    .query_map(params![ctx.row.id, key], |r| r.get(0))?
+                    .collect::<Res<_>>()?;
+                values.iter().flatten().any(|v| re.is_match(v))
+            }
             Eval::Unit {
                 kind,
                 arg,

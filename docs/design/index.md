@@ -118,6 +118,7 @@ CREATE TABLE link (
 );
 CREATE TABLE tag     (note, name, key, inline, line, start, end); -- inline 0: from `tags`
 CREATE TABLE alias   (note, name, key);
+CREATE TABLE prop    (note, name, key, kind, value, vkey, num);  -- P5-05: one row per value or list item
 CREATE TABLE heading (note, level, text, line, start, end);
 CREATE TABLE task    (note, status, checked, text, depth, line, start, end);
 CREATE VIRTUAL TABLE fts     USING fts5 (title, body, tokenize = 'unicode61 remove_diacritics 2');
@@ -135,8 +136,10 @@ The exact text, with types and indexes, is `crates/core/src/index/schema.rs`. In
   file name, a note's without `.md`; `link_key` is the target's last segment, a trailing
   `.md` removed. A link can resolve only to a file whose `name_key` equals its `key`.
 - Attachments are `file` rows without `hash`, so embeds and links resolve to them.
-- Rows the row did not ask for and P0-04 already parses (block ids, callouts, all
-  properties) are not indexed yet; a later row adds a table when a query needs it.
+- `prop` (P5-05) holds the frontmatter's properties, one row per value or list item, for
+  `[property]` search ([properties.md](properties.md)). Rows the row did not ask for and
+  P0-04 already parses (block ids, callouts) are not indexed yet; a later row adds a table when
+  a query needs it.
 
 ## Full text and its tokenizers
 

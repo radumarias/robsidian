@@ -80,6 +80,17 @@ fn convert_map(map: serde_yaml_ng::Mapping) -> IndexMap<String, PropertyValue> {
         .collect()
 }
 
+/// Reads the YAML between the fences: the properties in source order, or why it is not a
+/// mapping of properties.
+pub(crate) fn parse_yaml(yaml: &str) -> Result<IndexMap<String, PropertyValue>, String> {
+    match serde_yaml_ng::from_str::<Value>(yaml) {
+        Ok(Value::Mapping(m)) => Ok(convert_map(m)),
+        Ok(Value::Null) => Ok(IndexMap::new()),
+        Ok(_) => Err("frontmatter is not a mapping of properties".to_string()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
 /// Reads the YAML of a block.
 pub(crate) fn parse(map: &SourceMap<'_>, block: &Block) -> Frontmatter {
     let yaml = &map.text()[block.yaml.0..block.yaml.1];

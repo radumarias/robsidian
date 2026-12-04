@@ -14,14 +14,15 @@ use crate::api::{
     DocSnapshot, EditHunk, EditRequest, EntryKind, Epoch, ErrorCode, ErrorKind, Event, FileEntry,
     FileId, FileKind, FileList, FileRef, Fragment, GraphEdge, GraphNode, GraphNodeKind,
     GraphOptions, HunkState, KanbanBoard, KanbanCard, KanbanLane, KanbanOp, LineageId, LinkKind,
-    LinkOrigin, LinkRef, LinkSuggestion, LinkTarget, ListedFile, Mention, Origin, Outcome,
-    PROTOCOL_VERSION, ProposalId, ProposedEdit, QueryError, QueryErrorKind, QueryOrder, QueryReply,
-    QueryRequest, RenameOptions, Reply, Request, RequestId, Resolution, ResolvedTarget, Role,
-    SearchHit, ServerMessage, SessionId, Snippet, SnippetMark, Span, StorageCaps, StorageSpec,
-    SubscriptionId, SuggestionKind, TabMessage, TagCount, TaskRef, TaskRow, TextEdit, Timestamp,
-    UploadId, VaultGraph, VaultId, VaultInfo, VaultOptions, VaultPath, VaultState, VaultSummary,
+    LinkOrigin, LinkRef, LinkSuggestion, LinkTarget, ListedFile, Mention, NoteProperties, Origin,
+    Outcome, PROTOCOL_VERSION, PropertyEntry, PropertyKind, PropertyOp, ProposalId, ProposedEdit,
+    QueryError, QueryErrorKind, QueryOrder, QueryReply, QueryRequest, RenameOptions, Reply,
+    Request, RequestId, Resolution, ResolvedTarget, Role, SearchHit, ServerMessage, SessionId,
+    Snippet, SnippetMark, Span, StorageCaps, StorageSpec, SubscriptionId, SuggestionKind,
+    TabMessage, TagCount, TaskRef, TaskRow, TextEdit, Timestamp, UploadId, VaultGraph, VaultId,
+    VaultInfo, VaultOptions, VaultPath, VaultState, VaultSummary,
 };
-use crate::markdown::{NoteMetadata, StatusType, parse_note, parse_task_text};
+use crate::markdown::{NoteMetadata, PropertyValue, StatusType, parse_note, parse_task_text};
 
 /// A note that fills every part of [`NoteMetadata`]: properties of every value kind
 /// (a nested map, a list, an integer, a fraction, a boolean, a null, a date), tags, links,
@@ -408,6 +409,14 @@ pub fn requests() -> Vec<Request> {
                 to_card: 0,
             },
         },
+        Request::Properties { id: file_id() },
+        Request::PropertyEdit {
+            id: file_id(),
+            op: PropertyOp::SetType {
+                name: "due".to_owned(),
+                kind: PropertyKind::Date,
+            },
+        },
         Request::ProposeEdit {
             id: file_id(),
             request: EditRequest {
@@ -647,6 +656,17 @@ pub fn replies() -> Vec<Reply> {
             }),
         },
         Reply::KanbanBoard { value: None },
+        Reply::NoteProperties {
+            value: NoteProperties {
+                has_frontmatter: true,
+                error: None,
+                properties: vec![PropertyEntry {
+                    name: "due".to_owned(),
+                    kind: PropertyKind::Date,
+                    value: PropertyValue::String("2026-12-10".to_owned()),
+                }],
+            },
+        },
         Reply::ProposedEdit {
             value: proposed_edit(),
         },
