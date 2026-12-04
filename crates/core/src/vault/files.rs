@@ -6,6 +6,7 @@
 //! difference the next pass retries, with a `Warning`. A target held by a file the core
 //! does not track is imported, and the caller computes the view again.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use super::VaultInner;
@@ -16,6 +17,7 @@ use super::persist::{FileOp, Row, Source};
 use crate::api::{DeleteMode, FileId, FileKind, VaultPath};
 use crate::error::Result;
 use crate::model::FolderId;
+use crate::model::incview;
 use crate::model::view::{CaseMode, free_name, name_key};
 use crate::storage::StorageErrorKind;
 
@@ -64,12 +66,174 @@ pub(crate) async fn follow(cx: &Arc<VaultInner>, m: &mut Model) -> Result<bool> 
     again |= moves(cx, m).await?;
     again |= writes(cx, m).await?;
     remove_folders(cx, m).await?;
+    settle(m);
     Ok(again)
+}
+
+/// Every file id a step could look at: those of the records and of the view.
+fn every_file(m: &Model) -> BTreeSet<FileId> {
+    m.files
+        .keys()
+        .chain(m.vault.view.files.keys())
+        .copied()
+        .collect()
+}
+
+/// Every folder id a step could look at: those of the records and of the view.
+fn every_folder(m: &Model) -> BTreeSet<FolderId> {
+    m.folders
+        .keys()
+        .chain(m.vault.view.folders.keys())
+        .copied()
+        .collect()
+}
+
+/// The files a step works on: those `test` picks, in id order. Only the pending ids are
+/// looked at (P1-02f): an id leaves them only once no step picks it, and every change to
+/// the view, a record or a document puts it back. Debug and test builds check the list
+/// against one made from every id.
+pub(crate) fn pick_files(m: &Model, test: impl Fn(&Model, FileId) -> bool) -> Vec<FileId> {
+    let ids: Vec<FileId> = if m.track.follow.all {
+        every_file(m)
+            .into_iter()
+            .filter(|id| test(m, *id))
+            .collect()
+    } else {
+        m.track
+            .follow
+            .files
+            .iter()
+            .copied()
+            .filter(|id| test(m, *id))
+            .collect()
+    };
+    if incview::checks() {
+        let whole: Vec<FileId> = every_file(m)
+            .into_iter()
+            .filter(|id| test(m, *id))
+            .collect();
+        assert!(
+            ids == whole,
+            "pending files missed some: picked {ids:?}, whole {whole:?}"
+        );
+    }
+    ids
+}
+
+/// The folders a step works on, as [`pick_files`] picks files.
+fn pick_folders(m: &Model, test: impl Fn(&Model, FolderId) -> bool) -> Vec<FolderId> {
+    let ids: Vec<FolderId> = if m.track.follow.all {
+        every_folder(m)
+            .into_iter()
+            .filter(|id| test(m, *id))
+            .collect()
+    } else {
+        m.track
+            .follow
+            .folders
+            .iter()
+            .copied()
+            .filter(|id| test(m, *id))
+            .collect()
+    };
+    if incview::checks() {
+        let whole: Vec<FolderId> = every_folder(m)
+            .into_iter()
+            .filter(|id| test(m, *id))
+            .collect();
+        assert!(
+            ids == whole,
+            "pending folders missed some: picked {ids:?}, whole {whole:?}"
+        );
+    }
+    ids
+}
+
+/// A file that has left the view and still has a file here (step 2).
+fn left(m: &Model, id: FileId) -> bool {
+    m.files.get(&id).is_some_and(|r| r.path.is_some()) && !m.vault.view.files.contains_key(&id)
+}
+
+/// A file in `.trash/` whose entry is back in the view (step 3).
+fn restorable(m: &Model, id: FileId) -> bool {
+    m.files
+        .get(&id)
+        .is_some_and(|r| r.path.is_none() && r.trash_path.is_some())
+        && m.vault.view.files.contains_key(&id)
+}
+
+/// A visible file whose path here is not its path in the view (step 4).
+fn misplaced(m: &Model, id: FileId) -> bool {
+    match (
+        m.vault.view.files.get(&id),
+        m.files.get(&id).and_then(|r| r.path.as_ref()),
+    ) {
+        (Some(want), Some(current)) => current != want,
+        _ => false,
+    }
+}
+
+/// A visible note with a document here and no file (step 5).
+fn unwritten(m: &Model, id: FileId) -> bool {
+    m.vault.view.files.contains_key(&id) && !m.files.contains_key(&id) && has_doc(m, id)
+}
+
+/// A visible folder whose path here is not its path in the view (step 1).
+fn folder_misplaced(m: &Model, id: FolderId) -> bool {
+    m.vault
+        .view
+        .folders
+        .get(&id)
+        .is_some_and(|want| m.folders.get(&id) != Some(want))
+}
+
+/// A folder that has left the view and still has a record here (step 6).
+fn folder_left(m: &Model, id: FolderId) -> bool {
+    m.folders.contains_key(&id) && !m.vault.view.folders.contains_key(&id)
+}
+
+/// Keeps pending only the ids a step would still pick: those it could not finish, or
+/// that wait for something else.
+fn settle(m: &mut Model) {
+    let files = if m.track.follow.all {
+        every_file(m)
+    } else {
+        core::mem::take(&mut m.track.follow.files)
+    };
+    let folders = if m.track.follow.all {
+        every_folder(m)
+    } else {
+        core::mem::take(&mut m.track.follow.folders)
+    };
+    let files = files
+        .into_iter()
+        .filter(|id| {
+            left(m, *id)
+                || restorable(m, *id)
+                || misplaced(m, *id)
+                || unwritten(m, *id)
+                || super::attachments::loses(m, *id)
+        })
+        .collect();
+    let folders = folders
+        .into_iter()
+        .filter(|id| folder_misplaced(m, *id) || folder_left(m, *id))
+        .collect();
+    m.track.follow = super::model::Pending {
+        all: false,
+        files,
+        folders,
+    };
 }
 
 /// Step 1: folders in target order, shallowest first. A folder with a local path moves
 /// there with `RenameDir`; one without is created.
 async fn folders(cx: &Arc<VaultInner>, m: &mut Model) -> Result<()> {
+    // Folders that move may move others with them: once one is out of place, every
+    // folder is looked at.
+    if pick_folders(m, folder_misplaced).is_empty() {
+        return Ok(());
+    }
     let mut want: Vec<(FolderId, VaultPath)> = m
         .vault
         .view
@@ -259,12 +423,7 @@ async fn confirm(cx: &Arc<VaultInner>, m: &mut Model, id: FileId) -> Result<bool
 /// one's is removed, a merge loser's goes to its keeper or is removed once the keeper
 /// holds its text; a loser waiting for the keeper's document keeps its file (E5).
 async fn left_view(cx: &Arc<VaultInner>, m: &mut Model) -> Result<bool> {
-    let ids: Vec<FileId> = m
-        .files
-        .iter()
-        .filter(|(id, r)| r.path.is_some() && !m.vault.view.files.contains_key(*id))
-        .map(|(id, _)| *id)
-        .collect();
+    let ids = pick_files(m, left);
     let mut again = false;
     for id in ids {
         match leave(cx, m, id).await {
@@ -692,15 +851,13 @@ async fn taken(cx: &Arc<VaultInner>, m: &mut Model, to: &VaultPath) -> Result<bo
 /// back when it still has the recorded bytes (envelope kept); otherwise the record goes
 /// and the file is written from the document.
 async fn restores(cx: &Arc<VaultInner>, m: &mut Model) -> Result<bool> {
-    let back: Vec<(FileId, VaultPath, VaultPath)> = m
-        .files
-        .iter()
-        .filter(|(_, r)| r.path.is_none())
-        .filter_map(|(id, r)| {
+    let back: Vec<(FileId, VaultPath, VaultPath)> = pick_files(m, restorable)
+        .into_iter()
+        .filter_map(|id| {
             Some((
-                *id,
-                r.trash_path.clone()?,
-                m.vault.view.files.get(id)?.clone(),
+                id,
+                m.files.get(&id)?.trash_path.clone()?,
+                m.vault.view.files.get(&id)?.clone(),
             ))
         })
         .collect();
@@ -746,15 +903,9 @@ async fn restore_one(
 /// file that moves too holds its target; a cycle is broken by moving one file to a
 /// hidden temporary name in its folder first.
 async fn moves(cx: &Arc<VaultInner>, m: &mut Model) -> Result<bool> {
-    let mut todo: Vec<(FileId, VaultPath)> = m
-        .vault
-        .view
-        .files
-        .iter()
-        .filter_map(|(id, want)| {
-            let current = m.files.get(id)?.path.as_ref()?;
-            (current != want).then(|| (*id, want.clone()))
-        })
+    let mut todo: Vec<(FileId, VaultPath)> = pick_files(m, misplaced)
+        .into_iter()
+        .filter_map(|id| Some((id, m.vault.view.files.get(&id)?.clone())))
         .collect();
     let mut again = false;
     let mut rounds = todo.len() * 3 + 4;
@@ -802,14 +953,7 @@ async fn moves(cx: &Arc<VaultInner>, m: &mut Model) -> Result<bool> {
 
 /// Step 5: visible notes with a document here and no file record are written.
 async fn writes(cx: &Arc<VaultInner>, m: &mut Model) -> Result<bool> {
-    let ids: Vec<FileId> = m
-        .vault
-        .view
-        .files
-        .keys()
-        .filter(|id| !m.files.contains_key(id) && has_doc(m, **id))
-        .copied()
-        .collect();
+    let ids = pick_files(m, unwritten);
     let mut again = false;
     for id in ids {
         match flush::write_note(cx, m, id).await {
@@ -831,11 +975,9 @@ async fn writes(cx: &Arc<VaultInner>, m: &mut Model) -> Result<bool> {
 /// Step 6: folders that left the view are removed when empty, deepest first; a record
 /// another visible folder now has the path of gives way.
 async fn remove_folders(cx: &Arc<VaultInner>, m: &mut Model) -> Result<()> {
-    let mut gone: Vec<(FolderId, VaultPath)> = m
-        .folders
-        .iter()
-        .filter(|(id, _)| !m.vault.view.folders.contains_key(*id))
-        .map(|(id, p)| (*id, p.clone()))
+    let mut gone: Vec<(FolderId, VaultPath)> = pick_folders(m, folder_left)
+        .into_iter()
+        .filter_map(|id| Some((id, m.folders.get(&id)?.clone())))
         .collect();
     gone.sort_by_key(|(_, p)| core::cmp::Reverse(depth(p)));
     for (id, path) in gone {
@@ -852,7 +994,7 @@ async fn remove_folder(
     id: FolderId,
     path: &VaultPath,
 ) -> Result<()> {
-    if let Some(other) = m.vault.view.folder_at(path) {
+    if let Some(other) = m.vault.folder_at(path) {
         let mut rows = vec![Row::DeleteFolder(id)];
         if !m.folders.contains_key(&other) {
             rows.push(Row::PutFolder(other, path.clone()));

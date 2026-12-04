@@ -47,7 +47,7 @@ fn copy_rows(m: &mut Model, id: FileId, beside: FileId) -> Result<Option<(VaultP
         let dir = at.parent();
         let parent = dir
             .as_ref()
-            .and_then(|d| m.vault.view.folder_at(d))
+            .and_then(|d| m.vault.folder_at(d))
             .map_or(Parent::Root, Parent::Folder);
         (parent, dir, at.file_name().to_owned())
     } else {
@@ -109,6 +109,19 @@ fn copy_rows(m: &mut Model, id: FileId, beside: FileId) -> Result<Option<(VaultP
     Ok(Some((path, rows)))
 }
 
+/// Whether `id` is a visible file held as bytes here whose bytes lost.
+pub(crate) fn loses(m: &Model, id: FileId) -> bool {
+    let blob = m
+        .vault
+        .snapshot
+        .files
+        .get(&id)
+        .and_then(|r| r.blob.as_ref());
+    m.vault.view.files.contains_key(&id)
+        && !has_doc(m, id)
+        && m.files.get(&id).is_some_and(|r| lost(r, blob))
+}
+
 /// Makes `id`'s file a copy beside `beside`, with its `conflictCopy` warning (sent after
 /// the step's events). Returns whether it did.
 pub(crate) async fn copy(m: &mut Model, id: FileId, beside: FileId) -> Result<bool> {
@@ -129,17 +142,7 @@ pub(crate) async fn copies(cx: &Arc<VaultInner>, m: &mut Model) -> Result<bool> 
     if cx.check_writable(m).is_err() {
         return Ok(false);
     }
-    let ids: Vec<FileId> = m
-        .vault
-        .view
-        .files
-        .keys()
-        .filter(|id| {
-            let blob = m.vault.snapshot.files.get(id).and_then(|r| r.blob.as_ref());
-            !has_doc(m, **id) && m.files.get(id).is_some_and(|r| lost(r, blob))
-        })
-        .copied()
-        .collect();
+    let ids = super::files::pick_files(m, loses);
     let mut any = false;
     for id in ids {
         any |= copy(m, id, id).await?;

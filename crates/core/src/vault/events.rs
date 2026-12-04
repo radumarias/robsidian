@@ -7,7 +7,9 @@
 use std::collections::BTreeSet;
 
 use super::model::Model;
-use crate::api::{Event, Origin, VaultPath};
+use crate::api::{Event, FileId, Origin, VaultPath};
+use crate::model::FolderId;
+use crate::model::incview::Delta;
 use crate::model::view::View;
 
 fn under(path: &VaultPath, dir: &VaultPath) -> bool {
@@ -36,18 +38,55 @@ fn rebased(path: &VaultPath, renames: &[(VaultPath, VaultPath)]) -> VaultPath {
 }
 
 /// The events from `old` to the model's view, in order: folders created (shallowest
-/// first), folders renamed, entries, folders deleted.
-pub(crate) fn diff(m: &Model, old: &View, origin: &Origin) -> Vec<Event> {
+/// first), folders renamed, entries, folders deleted. `old` and the view differ only at
+/// the ids in `delta` (P1-02f), so only those are looked at; the list is the one
+/// [`diff_whole`] gives.
+pub(crate) fn diff(m: &Model, old: &View, delta: &Delta, origin: &Origin) -> Vec<Event> {
+    if delta.all {
+        return diff_whole(m, old, origin);
+    }
+    let files: Vec<FileId> = delta.files.iter().copied().collect();
+    let folders: Vec<FolderId> = delta.folders.iter().copied().collect();
+    events_of(m, old, Some((&files, &folders)), origin)
+}
+
+/// The events from `old` to the model's view, every entry looked at.
+pub(crate) fn diff_whole(m: &Model, old: &View, origin: &Origin) -> Vec<Event> {
+    events_of(m, old, None, origin)
+}
+
+/// [`diff`] over the ids `only` names, or over every id.
+fn events_of(
+    m: &Model,
+    old: &View,
+    only: Option<(&[FileId], &[FolderId])>,
+    origin: &Origin,
+) -> Vec<Event> {
     let new = &m.vault.view;
     let mut events = Vec::new();
+    let folder_ids: Vec<FolderId> = match only {
+        Some((_, folders)) => folders.to_vec(),
+        None => old
+            .folders
+            .keys()
+            .chain(new.folders.keys())
+            .copied()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect(),
+    };
+    if folder_ids.is_empty() && only.is_some() {
+        entry_events(m, old, only.map(|(f, _)| f), origin, &[], &[], &mut events);
+        return events;
+    }
     let old_paths: BTreeSet<&VaultPath> = old.folders.values().collect();
     let new_paths: BTreeSet<&VaultPath> = new.folders.values().collect();
-    let outer = folder_renames(old, new);
+    let outer = folder_renames(old, new, &folder_ids);
 
     // Folders created, shallowest first.
-    let mut created: Vec<&VaultPath> = new
-        .folders
+    let mut created: Vec<&VaultPath> = folder_ids
         .iter()
+        .filter_map(|id| Some((id, new.folders.get(id)?)))
         .filter(|(id, path)| !old.folders.contains_key(id) && !old_paths.contains(path))
         .map(|(_, p)| p)
         .collect();
@@ -67,9 +106,9 @@ pub(crate) fn diff(m: &Model, old: &View, origin: &Origin) -> Vec<Event> {
     }
 
     // Folders deleted, outermost only.
-    let mut deleted: Vec<&VaultPath> = old
-        .folders
+    let mut deleted: Vec<&VaultPath> = folder_ids
         .iter()
+        .filter_map(|id| Some((id, old.folders.get(id)?)))
         .filter(|(id, path)| !new.folders.contains_key(id) && !new_paths.contains(path))
         .map(|(_, p)| p)
         .collect();
@@ -81,7 +120,15 @@ pub(crate) fn diff(m: &Model, old: &View, origin: &Origin) -> Vec<Event> {
         }
     }
 
-    entry_events(m, old, origin, &outer, &gone_dirs, &mut events);
+    entry_events(
+        m,
+        old,
+        only.map(|(f, _)| f),
+        origin,
+        &outer,
+        &gone_dirs,
+        &mut events,
+    );
     for path in gone_dirs {
         events.push(Event::FolderDeleted {
             path: rebased(path, &outer),
@@ -91,13 +138,13 @@ pub(crate) fn diff(m: &Model, old: &View, origin: &Origin) -> Vec<Event> {
     events
 }
 
-/// The folders renamed from `old` to `new`, outermost only: a rename a parent's rename
-/// implies is left out.
-fn folder_renames(old: &View, new: &View) -> Vec<(VaultPath, VaultPath)> {
-    let mut renames: Vec<(VaultPath, VaultPath)> = old
-        .folders
+/// The folders among `ids` renamed from `old` to `new`, outermost only: a rename a
+/// parent's rename implies is left out.
+fn folder_renames(old: &View, new: &View, ids: &[FolderId]) -> Vec<(VaultPath, VaultPath)> {
+    let mut renames: Vec<(VaultPath, VaultPath)> = ids
         .iter()
-        .filter_map(|(id, from)| {
+        .filter_map(|id| {
+            let from = old.folders.get(id)?;
             let to = new.folders.get(id)?;
             (to != from).then(|| (from.clone(), to.clone()))
         })
@@ -120,12 +167,33 @@ fn folder_renames(old: &View, new: &View) -> Vec<(VaultPath, VaultPath)> {
 fn entry_events(
     m: &Model,
     old: &View,
+    only: Option<&[FileId]>,
     origin: &Origin,
     outer: &[(VaultPath, VaultPath)],
     gone_dirs: &[&VaultPath],
     events: &mut Vec<Event>,
 ) {
     let new = &m.vault.view;
+    // The ids looked at, in id order: those `only` names, or every id of either view.
+    let ids: Vec<FileId> = match only {
+        Some(ids) => ids.to_vec(),
+        None => old
+            .files
+            .keys()
+            .chain(new.files.keys())
+            .copied()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect(),
+    };
+    let olds: Vec<(&FileId, &VaultPath)> = ids
+        .iter()
+        .filter_map(|id| old.files.get_key_value(id))
+        .collect();
+    let news: Vec<(&FileId, &VaultPath)> = ids
+        .iter()
+        .filter_map(|id| new.files.get_key_value(id))
+        .collect();
     let implied_by_rename = |from: &VaultPath, to: &VaultPath| {
         outer
             .iter()
@@ -133,25 +201,25 @@ fn entry_events(
     };
     // An id resolves through its local alias first (the join), then its twin group.
     let resolve = |id: crate::api::FileId| new.resolve(m.unalias(id));
-    for id in old.files.keys() {
-        let keeper = resolve(*id);
-        if !new.files.contains_key(id) && keeper != *id && new.files.contains_key(&keeper) {
+    for (id, _) in &olds {
+        let keeper = resolve(**id);
+        if !new.files.contains_key(*id) && keeper != **id && new.files.contains_key(&keeper) {
             events.push(Event::FileIdReplaced {
-                old: *id,
+                old: **id,
                 new: keeper,
             });
         }
     }
-    for (id, path) in &new.files {
+    for (id, path) in &news {
+        let (id, path) = (*id, *path);
         let Ok(entry) = super::ops::entry(m, *id) else {
             continue;
         };
         // A keeper that takes a merged loser's place is sent as a replacement.
         let from = old.files.get(id).or_else(|| {
-            old.files
-                .iter()
+            olds.iter()
                 .find(|(l, _)| !new.files.contains_key(l) && resolve(**l) == *id)
-                .map(|(_, from)| from)
+                .map(|(_, from)| *from)
         });
         match from {
             Some(from) if from == path => {}
@@ -170,7 +238,8 @@ fn entry_events(
             }),
         }
     }
-    for (id, path) in &old.files {
+    for (id, path) in &olds {
+        let (id, path) = (*id, *path);
         if new.files.contains_key(id) {
             continue;
         }

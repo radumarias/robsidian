@@ -186,7 +186,8 @@ fn a_five_thousand_note_vault_reopens_within_the_budget() {
 
 /// P1-16b (docs/design/performance.md): `create_note` one note at a time, as the app's
 /// `createNote` request does, into a vault that grows to 5,000 notes. Reports the time per
-/// call by thousands, to show whether it grows with the vault. A measurement: run alone,
+/// call by thousands, to show whether it grows with the vault. P1-02f: the last thousand
+/// take under 5 ms a call, with the checks against a full recompute turned off. Run alone,
 /// optimized (`cargo test --release -p robsidian-core --lib -- --test-threads=1
 /// five_thousand --nocapture`).
 #[cfg(not(target_family = "wasm"))]
@@ -195,6 +196,8 @@ fn a_five_thousand_note_vault_reopens_within_the_budget() {
 fn five_thousand_notes_created_one_by_one() {
     use std::time::Instant;
 
+    // A test build checks every step against a full recompute; the timing is without it.
+    crate::model::incview::set_checks(false);
     let env = env(44);
     let d = Device::new(&env, Backend::Colocated);
     let vault = synthetic_vault(
@@ -220,4 +223,11 @@ fn five_thousand_notes_created_one_by_one() {
     }
     d.settle();
     eprintln!("vault: create_note, us per call for each thousand notes: {per_thousand:?}");
+    if per_thousand.len() == 5 {
+        assert!(
+            per_thousand[4] < 5_000,
+            "create_note at 5,000 notes took {} us a call",
+            per_thousand[4]
+        );
+    }
 }

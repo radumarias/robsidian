@@ -336,6 +336,7 @@ async fn join(cx: &Arc<VaultInner>, m: &mut Model, items: Vec<SyncItem>) -> Resu
     m.commit(rows).await?;
     m.vault = model::VaultDocState {
         view: core::mem::take(&mut m.vault.view),
+        index: core::mem::take(&mut m.vault.index),
         ..vault
     };
     // A folder the join paired keeps its place in the last events' view under the shared

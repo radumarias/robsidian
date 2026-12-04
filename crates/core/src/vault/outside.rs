@@ -335,8 +335,7 @@ async fn conflict_copy(
         Some(_) => cx.files().read(&copy).await.is_ok_and(|b| b == bytes),
     };
     if !same {
-        if cx.files().stat(&copy).await?.is_some() || m.vault.view.file_at(&copy, m.case).is_some()
-        {
+        if cx.files().stat(&copy).await?.is_some() || m.vault.file_at(&copy, m.case).is_some() {
             let taken = m
                 .vault
                 .view

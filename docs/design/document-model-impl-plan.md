@@ -2157,3 +2157,201 @@ first (Q2); step 2 again matches notes of one name whatever their first paths (Q
 `rw` (Q5); the random joins extended, with a folder at the old name (Q6). The advisor's
 second review, of the finished diff, found nothing blocking; its five points are the
 table's "Review 2" row.
+
+## Incremental vault view (P1-02f)
+
+Row P1-02f ([#205](https://github.com/radumarias/robsidian/issues/205)), opened by the
+P1-17 gate (B7). It needs P1-02e, merged.
+
+> **Done when** (docs/plan/tasks-v1.md): `create_note` at 5,000 notes takes under 5 ms
+> natively (40 ms now), and P1-02c's random runs pass with the view checked against a
+> full recompute after every step.
+
+This section was written before the code. The note's [The view](document-model.md#the-view)
+is unchanged: the view is the same function of the vault document and this device's
+facts. Only how it is computed changes.
+
+### Where the time goes
+
+P1-16b measured 40 ms a call at 5,000 notes. On this container,
+`five_thousand_notes_created_one_by_one` gives 51.6 ms a call for notes 4,000 to 5,000.
+Timers around each part, at 2,000 to 3,000 notes, give per call:
+
+| Part | ms |
+|---|---|
+| `read_vault`: the whole snapshot decoded again from the vault document | 8.3 |
+| `view::compute`: the whole view and its fixed point | 6.5 |
+| Files following the view: every record and every view entry looked at | 1.6 |
+| Events: every view entry diffed, `ops::entry` built for each | 1.4 |
+| The index brought up to date (`Index::apply`) | 1.1 |
+| Conflict copies (E34): every view entry looked at | 0.5 |
+| Warnings (`report`), index pending, two clones of the view | 1.4 |
+| `check_free`: every view entry looked at | 0.2 |
+| The commit, and everything else | 0.4 |
+
+Each part but the commit and the index grows with the vault. So the view alone being
+incremental is not enough: every step after a change has to look at what changed only.
+
+### The rule
+
+Every step after a vault-document change works from what the change touched, and gives
+exactly what a full recompute gives. The full recompute stays, unchanged, as the oracle.
+
+1. **Touched entries.** Deep observers on the `files` and `folders` maps collect the key
+   of every entry a transaction changed: a local write, a repair, a received update, and
+   updates that were pending and integrate later. `read_vault` decodes only those entries
+   again, with the same remembered-register rule (P1-02p): an untouched entry reads as it
+   did, since none of its keys changed. `meta.format` is read every time. A document
+   loaded whole (open, a reload after a failed commit, the join) is read whole.
+2. **Facts.** `past_gone` is kept, per note and delete key. It is computed again only for
+   a note whose entry was touched, whose document changed (any commit, reload, rekey or
+   drop of it), whose written group changed, or whose `rw` ranges changed (an entry
+   touched whose `rw` named it before or after, or a member of its group). A trashed
+   note's document is not read otherwise.
+3. **The view's parts.** The view is kept with what it was computed from:
+
+   | Part | Reads | Kept as |
+   |---|---|---|
+   | Written groups | the marks of the files that carry one; which entries are here | the member-to-keeper map, from a union-find over the carriers only |
+   | Deletes (each delete read on its own) | the entry's deletes and `blob`, its facts, whether it is a written member | per file with deletes: settled keys, applies or not, the mode |
+   | Candidates | here, no delete that applies, not a written member | a set, and per folder the number of candidates directly in it |
+   | Folder level | every folder entry; which folders hold a candidate | per folder: its node (merges followed), its chain, its prefix (the names above joined), whether it shows, its path; whether a cycle or a folder clash exists |
+   | Sibling sets | the folder level; each candidate's parent and name | per set: its members by clash key, and the keys held by two or more |
+   | A set's clashes | its members' names, `rev`, kind, genesis, `blob`, `base`; the written groups; the repair `rev` | only for a set with a clash: its repairs by pass, its renames, its merges decided and not written |
+   | A file's path | its set, the set's prefix, its name or its rename | the view |
+   | `merged_into` | written groups and every set's decided merges | a union-find over those marks only |
+
+4. **What a change invalidates.**
+
+   | Change | Invalidates |
+   |---|---|
+   | A file entry touched | its index rows (parent, name key, marks, `rw`), its deletes part and facts, its old and new sibling set, the candidate counts of its old and new parent |
+   | A mark added, or an entry a mark names arriving | the written groups, computed again over the carriers. Every file whose keeper changed: its deletes part, candidacy and set. Written groups only grow; when a mark joins two groups whose keeper is another member, every member's keeper changes at once, so the whole group moves (a keeper switch). A mark whose entry has not arrived joins nothing; the carrier is indexed under the entry it names, so the entry's arrival invalidates the carrier |
+   | A note's document changed | its facts; its deletes part when they changed |
+   | `rw` ranges changed | the facts of the notes they name, and of those notes' keepers |
+   | A folder entry touched, or a folder's candidate count going from 0 to 1 or back | the folder level, computed again over the folders only. Every folder whose node, chain or prefix changed invalidates the files directly in it; every folder whose showing changed invalidates the set it is a member of |
+   | The repair `rev` (one more than the highest `rev`) | the sets whose clashes rename something |
+   | A set invalidated | its members' clash keys. A set with no key held twice has no clash: its candidates show at their own names. Otherwise its clashes are computed again, over its members only. Its files whose path changed are invalidated |
+   | A set's decided merges changed | `merged_into`, computed again. A merge decided and not written dissolves when a twin is renamed: the set no longer decides it, and the loser shows again. So the view's groups shrink, and only by merges that moved no text |
+
+5. **Why a set alone gives the fixed point's result.** In the full fixed point, a pass
+   resolves every set against the state at its start. A file's rename or merge changes
+   only its own set: a rename takes a name free in the set, and a merge hides the loser
+   while its keeper, in the same set and the same folder, still shows. So while no folder
+   is repaired, each set reaches its own fixed point in the passes the full loop gives it,
+   and its repairs are those the full loop makes in that set. Folder repairs (a cycle
+   broken, two folders merged) change which set a file is in between passes, and a merge
+   whose group keeper is not its clash keeper shows a member that was hidden. The
+   incremental path does not model these.
+6. **When the view is computed whole.** When the folder level finds a cycle or two
+   visible folders that clash, when a set's merge has a group keeper other than its clash
+   keeper, and at the step after either. Also the first time after the vault document is
+   loaded whole. The parts of point 3 are kept up to date in these steps too, so the step
+   after returns to the incremental path. These states last until the repair task writes
+   the repair (0 to 2 seconds), or in a read-only vault until the user acts.
+7. **The repairs** are put together in the order the full recompute makes them: the
+   settled deletes by file, then each pass, by set.
+8. **The steps after the view.** Each compute returns the ids whose view entries it may
+   have changed (the delta). The ids are kept until the step's events go out.
+   - Events, the `collisionRenamed` and `resurrected` warnings, and the index's pending
+     files look at the delta only. The last events' view (`track.emitted`) is updated in
+     place for the delta, and no longer cloned whole.
+   - Files following the view, and E34's conflict copies, look at a set of pending ids:
+     the delta, the touched entries, every record put or dropped, every note document
+     stored, rekeyed or dropped, and every id still not at its target after the last
+     run. Each step builds its list from them, in id order, with the same filter as
+     before, so its list is the one a full scan gives.
+   - `check_free`, `file_at` and `folder_at` read an index of the view by parent path and
+     name key, kept with the delta.
+9. **The oracle.** In debug and test builds, after every step, unless a test turns it off
+   (the timing test does):
+   - the snapshot and the remembered registers equal a whole read;
+   - the facts equal a full computation, made without loading documents into memory and
+     without drawing from `Env`;
+   - the view and the repairs equal `view::compute`;
+   - the events equal the full diff, and the last events' view equals the view;
+   - every list of files following the view and of E34 equals the full scan's;
+   - the view's index equals one built from the view.
+
+   A mismatch panics, which fails the random run and lets the shrinker cut it down.
+
+### In the code
+
+| Where | Change |
+|---|---|
+| `model/incview.rs` (new, pure) | `Inc`: the indexes and parts of point 3, `absorb` (touched entries in), `set_facts`, `compute` (the view updated in place, the repairs, the delta), the folder level and the set fixed point. `ViewIndex` |
+| `model/vaultdoc.rs` | `VaultDoc::observe` (the deep observers), `read_entries` (touched entries decoded again) |
+| `model/view.rs` | `compute` and `groups` unchanged, the oracle. `free_name`, `merge_kind` and `order` shared with `incview` |
+| `vault/model.rs` | `VaultDocState.inc`, `.index`, `.touched`. `read_vault` decodes touched entries and checks the whole read. The commit's hook marks changed note documents for the facts, and records and documents for files following the view |
+| `vault/after.rs` | `compute_view` from `Inc`, the facts kept, the oracle. `twin_merges` reads the written groups from `Inc`. `after_change` passes the delta on |
+| `vault/events.rs` | `diff` over the delta; the full diff stays for the oracle and for a whole compute |
+| `vault/files.rs`, `vault/attachments.rs` | Lists built from the pending ids; the full lists for the oracle |
+| `vault/indexing.rs` | `view_changed` over the delta |
+| `vault/ops.rs` | `check_free` and `ensure_folders` through the index |
+
+### Tests
+
+| Test | Checks |
+|---|---|
+| `random_runs_converge` (P1-02c) | The oracle runs after every step. Strict, runs 0 to 19,999 |
+| `join_random_runs`, `twin_groups_random_three_devices` and the rest of the lib tests | The same oracle, after every step |
+| `model::incview` unit tests | Each row of point 4's table, one change at a time against `view::compute`: a note created, renamed, moved, trashed, restored; a folder created, renamed, moved, deleted with a live child; a clash and its repair written; a merge decided and dissolved by a rename; a mark naming an entry that arrives later; a keeper switch; a cycle and a folder clash (whole compute). Added with the code: `random_changes_match_a_full_recompute`, 400 runs of 40 random changes to a small vault, each checked with its delta and the view's index |
+| `five_thousand_notes_created_one_by_one` | The timing, by thousands, with the oracle off. It asserts under 5 ms a call for the last thousand |
+
+### Changes to other files
+
+| File | Change |
+|---|---|
+| `docs/design/document-model.md` | A paragraph in [The view](document-model.md#the-view); [Changes made by P1-02f](document-model.md#changes-made-by-p1-02f) |
+| `docs/design/performance.md` | The new `create_note` timings |
+| `docs/plan/tasks-v1.md` | Nothing: the row's work and check are as written |
+
+### Checks
+
+```sh
+cargo fmt --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test -p robsidian-core --lib
+cargo test --release -p robsidian-core --lib -- --test-threads=1 five_thousand_notes_created_one_by_one --nocapture
+ROBSIDIAN_PROP_STRICT=1 ROBSIDIAN_PROP_RUNS=20000 ROBSIDIAN_PROP_START=0 cargo test --release -p robsidian-core --lib random_runs_converge
+ROBSIDIAN_JOIN_RUNS=2000 cargo test --release -p robsidian-core --lib join_random_runs
+cargo build -p robsidian-core -p robsidian-core-wasm --target wasm32-unknown-unknown
+```
+
+### Results
+
+`five_thousand_notes_created_one_by_one`, release build, checks off. Time a call, by
+thousands of notes. The container moved to another machine during the row, so both
+columns were measured again on the new one: main (ef34179) once, this branch three
+times.
+
+| Notes | Before | After |
+|---|---|---|
+| 1 to 1,000 | 4.0 ms | 0.74 to 0.93 ms |
+| 1,001 to 2,000 | 10.6 ms | 0.88 to 1.10 ms |
+| 2,001 to 3,000 | 21.5 ms | 0.93 to 1.29 ms |
+| 3,001 to 4,000 | 30.3 ms | 1.02 to 1.47 ms |
+| 4,001 to 5,000 | 39.1 ms | 1.28 to 1.65 ms |
+
+- The row asks for under 5 ms at 5,000 notes. The test asserts it.
+- The cost still grows a little with the vault. A few steps outside the view still pass
+  over every entry once a change, such as finding the highest `rev`.
+- In the strict random runs, 947,262 computes were each checked against a full
+  recompute. 41,289 of them (4.4 percent) were computed whole: 30,185 for a folder that
+  needs a repair or a merge whose group keeper is not its clash keeper, 11,104 for the
+  step after. Those states come from concurrent changes and last until the repair is
+  written.
+- The unit test `random_changes_match_a_full_recompute` found one bug before the code was
+  committed. After a whole compute, the folders' delta was taken against the folder level
+  and not against the view, so a folder whose path the whole compute had set could miss
+  its event. The delta is now taken against the view.
+
+| Check | Result |
+|---|---|
+| `cargo fmt --check` | passes |
+| `cargo clippy --workspace --all-targets -- -D warnings` | passes |
+| `cargo test -p robsidian-core --lib` | 484 passed, 4 ignored (measurements) |
+| The timing test | passes, numbers above |
+| Strict `random_runs_converge`, runs 0 to 19,999 | 20,000 runs in 340 s, none failed, every compute checked |
+| `join_random_runs`, 2,000 runs | passes, 37 s |
+| `wasm32-unknown-unknown` build of `robsidian-core` and `robsidian-core-wasm` | builds |

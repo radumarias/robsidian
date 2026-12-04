@@ -10,10 +10,11 @@
 //! was created at, inserted with the entry and never written again (P1-02s).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use yrs::any::Number;
-use yrs::{Any, Doc, Map, MapPrelim, MapRef, Out, ReadTxn, TransactionMut};
+use yrs::types::{Event, PathSegment};
+use yrs::{Any, DeepObservable, Doc, Map, MapPrelim, MapRef, Out, ReadTxn, TransactionMut};
 
 use super::{FolderId, Hash};
 use crate::api::{FileId, FileKind, VaultPath};
@@ -1068,7 +1069,160 @@ fn decode_folder<T: ReadTxn>(map: &MapRef, txn: &T, regs: &Regs) -> Option<Folde
     })
 }
 
+/// The keys of the entries the vault document's transactions changed since they were last
+/// read (P1-02f): local writes, repairs, received updates, and pending updates that
+/// integrate later.
+#[derive(Default, Debug)]
+pub(crate) struct Touched {
+    pub(crate) files: BTreeSet<String>,
+    pub(crate) folders: BTreeSet<String>,
+}
+
+/// What reading one entry again found.
+enum Read<R> {
+    Rec(R),
+    LeftOut,
+    Bad,
+    Gone,
+}
+
 impl VaultDoc {
+    /// Collects into `sink` the key of every entry a transaction changes, from now on.
+    pub(crate) fn observe(&self, sink: &Arc<Mutex<Touched>>) {
+        for (root, files) in [(&self.files, true), (&self.folders, false)] {
+            let sink = Arc::clone(sink);
+            root.observe_deep("touched", move |txn, events| {
+                let mut touched = sink.lock().unwrap_or_else(PoisonError::into_inner);
+                let keys = if files {
+                    &mut touched.files
+                } else {
+                    &mut touched.folders
+                };
+                for event in events.iter() {
+                    match event.path().front() {
+                        Some(PathSegment::Key(key)) => {
+                            keys.insert(key.to_string());
+                        }
+                        Some(PathSegment::Index(_)) => {}
+                        None => {
+                            if let Event::Map(e) = event {
+                                keys.extend(e.keys(txn).keys().map(ToString::to_string));
+                            }
+                        }
+                    }
+                }
+            });
+        }
+    }
+
+    /// Reads again the entries `touched` names into `snapshot` and `remembered`, as
+    /// [`Self::snapshot_remembering`] reads them, an absent `name` or `parent` as the
+    /// register remembered for it, else as the snapshot holds it. Every other entry reads
+    /// as it did, since none of its keys changed. Returns the ids read.
+    pub(crate) fn read_entries<T: ReadTxn>(
+        &self,
+        txn: &T,
+        snapshot: &mut Snapshot,
+        remembered: &mut Remembered,
+        touched: &Touched,
+    ) -> (Vec<FileId>, Vec<FolderId>) {
+        let mut files = Vec::new();
+        for key in &touched.files {
+            let id = FileId::parse(key).ok();
+            let (read, kept) = {
+                let last = |entry, field| {
+                    remembered
+                        .get(&(entry, field))
+                        .cloned()
+                        .or_else(|| snapshot.register_any(entry, field))
+                };
+                let mut kept = Remembered::new();
+                let read = match (self.files.get(txn, key), id) {
+                    (None, _) => Read::Gone,
+                    (Some(Out::YMap(map)), Some(id)) => {
+                        match registers(&map, txn, Entry::File(id), &last, &mut kept) {
+                            Ok(regs) => decode_file(&map, txn, &regs).map_or(Read::Bad, Read::Rec),
+                            Err(Skip::LeftOut) => Read::LeftOut,
+                            Err(Skip::Bad) => Read::Bad,
+                        }
+                    }
+                    _ => Read::Bad,
+                };
+                (read, kept)
+            };
+            snapshot.bad.retain(|k| k != key);
+            if let Some(id) = id {
+                snapshot.files.remove(&id);
+                snapshot.left_out.remove(&Entry::File(id));
+                remembered.remove(&(Entry::File(id), Field::Name));
+                remembered.remove(&(Entry::File(id), Field::Parent));
+                files.push(id);
+            }
+            match (read, id) {
+                (Read::Rec(rec), Some(id)) => {
+                    snapshot.files.insert(id, rec);
+                }
+                (Read::LeftOut, Some(id)) => {
+                    snapshot.left_out.insert(Entry::File(id));
+                }
+                (Read::Bad, _) => snapshot.bad.push(key.clone()),
+                _ => {}
+            }
+            remembered.extend(kept);
+        }
+        let mut folders = Vec::new();
+        for key in &touched.folders {
+            let id = FolderId::parse(key);
+            let (read, kept) = {
+                let last = |entry, field| {
+                    remembered
+                        .get(&(entry, field))
+                        .cloned()
+                        .or_else(|| snapshot.register_any(entry, field))
+                };
+                let mut kept = Remembered::new();
+                let read = match (self.folders.get(txn, key), id) {
+                    (None, _) => Read::Gone,
+                    (Some(Out::YMap(map)), Some(id)) => {
+                        match registers(&map, txn, Entry::Folder(id), &last, &mut kept) {
+                            Ok(regs) => {
+                                decode_folder(&map, txn, &regs).map_or(Read::Bad, Read::Rec)
+                            }
+                            Err(Skip::LeftOut) => Read::LeftOut,
+                            Err(Skip::Bad) => Read::Bad,
+                        }
+                    }
+                    _ => Read::Bad,
+                };
+                (read, kept)
+            };
+            snapshot.bad.retain(|k| k != key);
+            if let Some(id) = id {
+                snapshot.folders.remove(&id);
+                snapshot.left_out.remove(&Entry::Folder(id));
+                remembered.remove(&(Entry::Folder(id), Field::Name));
+                remembered.remove(&(Entry::Folder(id), Field::Parent));
+                folders.push(id);
+            }
+            match (read, id) {
+                (Read::Rec(rec), Some(id)) => {
+                    snapshot.folders.insert(id, rec);
+                }
+                (Read::LeftOut, Some(id)) => {
+                    snapshot.left_out.insert(Entry::Folder(id));
+                }
+                (Read::Bad, _) => snapshot.bad.push(key.clone()),
+                _ => {}
+            }
+            remembered.extend(kept);
+        }
+        snapshot.format = get_any(&self.meta, txn, "format").and_then(|a| match a {
+            Any::Number(n) => n.as_i64(),
+            _ => None,
+        });
+        (files, folders)
+    }
+
     pub(crate) fn new(doc: &Doc) -> Self {
         Self {
             files: doc.get_or_insert_map(FILES),
