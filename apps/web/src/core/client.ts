@@ -13,11 +13,14 @@ import {
   type GraphOptions,
   type Heading,
   type KanbanBoard,
+  type EditRequest,
   type KanbanOp,
   type LinkRef,
   type LinkSuggestion,
   type LinkTarget,
   type Mention,
+  type ProposalId,
+  type ProposedEdit,
   type QueryReply,
   type QueryRequest,
   type ReplyFor,
@@ -257,6 +260,41 @@ export class CoreClient {
     const board = (await this.request<"kanbanEdit">({ type: "kanbanEdit", id, rev, op }, request)).value;
     if (board === null) throw new CoreRequestError(internalError("kanbanEdit answered with no board"));
     return board;
+  }
+
+  // Review of agent edits (row P3-09, docs/design/agent-tools.md).
+
+  /**
+   * Proposes an edit of a note, with the checks of the agent's tool. The agent loop proposes in
+   * the core directly; this is for the app's own tools and tests. The note is unchanged until
+   * `acceptEdit`.
+   */
+  async proposeEdit(id: FileId, edit: EditRequest, request?: RequestOptions): Promise<ProposedEdit> {
+    return (await this.request<"proposeEdit">({ type: "proposeEdit", id, request: edit }, request)).value;
+  }
+
+  /** One proposal, with its stale hunks worked out against the note as it is. */
+  async proposal(id: ProposalId, request?: RequestOptions): Promise<ProposedEdit> {
+    return (await this.request<"proposal">({ type: "proposal", id }, request)).value;
+  }
+
+  /** The proposals of one note, or of the whole vault when `file` is `null`, oldest first. */
+  async proposals(file: FileId | null, request?: RequestOptions): Promise<ProposedEdit[]> {
+    return (await this.request<"proposals">({ type: "proposals", file }, request)).value;
+  }
+
+  /**
+   * Accepts the hunks of a proposal in `hunks`, or every open one when `hunks` is `null`. All or
+   * nothing: a note that changed where a chosen hunk applies rejects with `conflict`/`proposalStale`
+   * and the stale hunks' indexes in `detail`.
+   */
+  async acceptEdit(id: ProposalId, hunks: number[] | null, request?: RequestOptions): Promise<ProposedEdit> {
+    return (await this.request<"acceptEdit">({ type: "acceptEdit", id, hunks }, request)).value;
+  }
+
+  /** Rejects every open hunk of a proposal and closes it. The note is not touched. */
+  async rejectEdit(id: ProposalId, request?: RequestOptions): Promise<ProposedEdit> {
+    return (await this.request<"rejectEdit">({ type: "rejectEdit", id }, request)).value;
   }
 
   // The editor's link queries (docs/design/live-preview.md, "Wikilinks and embeds").

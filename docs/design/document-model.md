@@ -1648,7 +1648,7 @@ the linking notes. Nothing is rewritten twice.
    with `yjs` 13.6.33: when another tab's text arrives with `CORE`, undo removes only the
    editor's own text; when it arrives with `null`, undo removes the other tab's text too.
 3. Everything the core sends is therefore off the stack: other tabs, outside changes,
-   sync, repairs, link rewrites, accepted agent edits. Undo removes only text this editor
+   sync, repairs, link rewrites. The exception is an accepted agent edit (point 6). Undo removes only text this editor
    inserted and puts back only text this editor deleted (E40). Undoing a delete inserts new
    items with the old text, so the core's GC of deleted text does not affect undo.
 4. A `Reset` with the same lineage keeps the editor's `Y.Doc`, so its undo stack survives.
@@ -1656,9 +1656,13 @@ the linking notes. Nothing is rewritten twice.
 5. The core runs no `yrs::UndoManager` in v1. A rename is undone by renaming back. If a
    later row needs one (P3-06a, P3-09), it passes `undo::Options { timestamp, .. }` from
    `Env`: `UndoManager::new` and `Options::default` are not built for `wasm32`.
-6. An accepted agent edit (`Vault::accept_edit`, P3-06a), applied by the core with API
-   origin `Agent` and `yrs` tag `"local"`, cannot be undone with the editor's undo. P3-09
-   decides whether accepted edits go through the editor instead.
+6. An accepted agent edit (`Vault::accept_edit`, P3-06a, or `accept_edit_hunks`, P3-09),
+   applied by the core with API origin `Agent` and `yrs` tag `"local"`, can be undone with
+   the editor's undo (P3-09). The editor applies an update with origin `Agent` with
+   `ACCEPTED`, an origin its `Y.UndoManager` tracks, after `stopCapturing()` and followed by
+   another, so one accept is one undo step. The undo is a local edit that goes to the core
+   with `applyUpdate`; the accepted update itself is never sent back. The core still runs no
+   undo manager. See agent-tools.md, "Origin and undo".
 7. As built (P1-05a, `apps/web/src/editor/yjs/`): the editor's `Y.UndoManager` starts with
    `trackedOrigins` empty and `yCollab` adds its own sync origin, so not even a `null`
    origin is tracked. `Y.UndoManager` groups only by time, so a new undo step also starts

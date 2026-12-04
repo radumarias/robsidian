@@ -238,6 +238,24 @@ impl Vaults {
             R::KanbanEdit { id, rev, op } => Reply::KanbanBoard {
                 value: Some(vault.kanban_edit(id, rev, op).await?),
             },
+            R::ProposeEdit { id, request } => Reply::ProposedEdit {
+                value: vault.propose_edit(id, request, None).await?,
+            },
+            R::Proposal { id } => Reply::ProposedEdit {
+                value: vault.proposal(id).await?,
+            },
+            R::Proposals { file } => Reply::ProposedEdits {
+                value: vault.proposals(file).await?,
+            },
+            R::AcceptEdit { id, hunks } => Reply::ProposedEdit {
+                value: match hunks {
+                    Some(hunks) => vault.accept_edit_hunks(id, hunks).await?,
+                    None => vault.accept_edit(id).await?,
+                },
+            },
+            R::RejectEdit { id } => Reply::ProposedEdit {
+                value: vault.reject_edit(id).await?,
+            },
             R::ResolveLinks { from, targets } => Reply::ResolvedTargets {
                 value: vault.resolve_targets(from, &targets).await?,
             },

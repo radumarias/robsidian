@@ -1405,6 +1405,174 @@ input {
 .ix-where {
   font-size: 0.85em;
 }
+/* Review of agent edits (P3-09). Everything in a proposal is drawn as plain text. */
+.rv-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.rv-proposal {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-primary);
+}
+.rv-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 0.85em;
+}
+.rv-from {
+  font-weight: 600;
+}
+.rv-time {
+  font-size: 0.85em;
+}
+.rv-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 4px 8px;
+  border-left: 3px solid var(--border);
+  background: var(--bg-secondary);
+  font-size: 0.9em;
+}
+.rv-summary-label {
+  font-size: 0.8em;
+  color: var(--text-muted);
+}
+.rv-summary-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.rv-alert {
+  margin: 0;
+  padding: 6px 8px;
+  border-radius: 5px;
+  background: var(--accent-soft);
+  font-size: 0.9em;
+}
+.rv-hunks {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+}
+.rv-hunk-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 0.85em;
+}
+.rv-pick {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.rv-state {
+  padding: 0 6px;
+  border-radius: 8px;
+  background: var(--bg-tertiary);
+  color: var(--text-muted);
+  font-size: 0.8em;
+}
+.rv-state-open {
+  background: var(--accent-soft);
+  color: var(--text);
+}
+.rv-state-stale {
+  outline: 1px solid var(--accent);
+  color: var(--text);
+}
+.rv-hunk[data-state="accepted"],
+.rv-hunk[data-state="rejected"] {
+  opacity: 0.65;
+}
+.rv-diff {
+  display: flex;
+  flex-direction: column;
+  margin-top: 4px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  font-family: var(--font-mono);
+  font-size: 0.82em;
+  overflow-x: auto;
+}
+.rv-line {
+  display: flex;
+  gap: 6px;
+  padding: 0 6px;
+  min-height: 1.4em;
+  /* A bidi character cannot reorder a line against its neighbours. */
+  unicode-bidi: isolate;
+}
+.rv-removed {
+  background: rgba(220, 60, 60, 0.12);
+}
+.rv-added {
+  background: rgba(50, 170, 90, 0.14);
+}
+.rv-sign {
+  flex: none;
+  user-select: none;
+  color: var(--text-muted);
+}
+.rv-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.rv-changed {
+  text-decoration: none;
+  border-radius: 2px;
+}
+.rv-changed-removed {
+  background: rgba(220, 60, 60, 0.3);
+}
+.rv-changed-added {
+  background: rgba(50, 170, 90, 0.34);
+}
+.rv-mark {
+  padding: 0 3px;
+  border: 1px solid var(--accent);
+  border-radius: 3px;
+  background: var(--bg-primary);
+  color: var(--text);
+  font-size: 0.85em;
+  white-space: nowrap;
+}
+.rv-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.rv-button {
+  padding: 3px 8px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--bg-secondary);
+  color: inherit;
+  cursor: pointer;
+}
+.rv-button:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+.rv-button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.rv-primary {
+  border-color: var(--accent);
+}
 /* Daily notes and templates settings */
 .settings-group {
   margin: 0 0 12px;

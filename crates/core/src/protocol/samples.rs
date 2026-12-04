@@ -11,15 +11,15 @@
 
 use crate::api::{
     AliasRef, ClientId, ClientMessage, ControlMessage, CoreError, DeleteMode, DirListing, DocEvent,
-    DocSnapshot, EntryKind, Epoch, ErrorCode, ErrorKind, Event, FileEntry, FileId, FileKind,
-    FileList, FileRef, Fragment, GraphEdge, GraphNode, GraphNodeKind, GraphOptions, KanbanBoard,
-    KanbanCard, KanbanLane, KanbanOp, LineageId, LinkKind, LinkOrigin, LinkRef, LinkSuggestion,
-    LinkTarget, ListedFile, Mention, Origin, Outcome, PROTOCOL_VERSION, QueryError, QueryErrorKind,
-    QueryOrder, QueryReply, QueryRequest, RenameOptions, Reply, Request, RequestId, Resolution,
-    ResolvedTarget, Role, SearchHit, ServerMessage, SessionId, Snippet, SnippetMark, Span,
-    StorageCaps, StorageSpec, SubscriptionId, SuggestionKind, TabMessage, TagCount, TaskRef,
-    Timestamp, UploadId, VaultGraph, VaultId, VaultInfo, VaultOptions, VaultPath, VaultState,
-    VaultSummary,
+    DocSnapshot, EditHunk, EditRequest, EntryKind, Epoch, ErrorCode, ErrorKind, Event, FileEntry,
+    FileId, FileKind, FileList, FileRef, Fragment, GraphEdge, GraphNode, GraphNodeKind,
+    GraphOptions, HunkState, KanbanBoard, KanbanCard, KanbanLane, KanbanOp, LineageId, LinkKind,
+    LinkOrigin, LinkRef, LinkSuggestion, LinkTarget, ListedFile, Mention, Origin, Outcome,
+    PROTOCOL_VERSION, ProposalId, ProposedEdit, QueryError, QueryErrorKind, QueryOrder, QueryReply,
+    QueryRequest, RenameOptions, Reply, Request, RequestId, Resolution, ResolvedTarget, Role,
+    SearchHit, ServerMessage, SessionId, Snippet, SnippetMark, Span, StorageCaps, StorageSpec,
+    SubscriptionId, SuggestionKind, TabMessage, TagCount, TaskRef, TextEdit, Timestamp, UploadId,
+    VaultGraph, VaultId, VaultInfo, VaultOptions, VaultPath, VaultState, VaultSummary,
 };
 use crate::markdown::{NoteMetadata, parse_note};
 
@@ -57,6 +57,49 @@ A line with a block id. ^block-1\n\
 #[must_use]
 pub fn file_id() -> FileId {
     FileId::parse("0b9f6a2e-6f1c-4d0e-9a51-2c7f3e8b1d44").expect("canonical")
+}
+
+/// A proposal id.
+#[must_use]
+pub fn proposal_id() -> ProposalId {
+    ProposalId::parse("6f1c0b9f-6a2e-4d0e-9a51-2c7f3e8b1d44").expect("canonical")
+}
+
+/// A proposed edit with an open hunk and an accepted one.
+#[must_use]
+pub fn proposed_edit() -> ProposedEdit {
+    ProposedEdit {
+        id: proposal_id(),
+        file_id: file_id(),
+        path: path("Plan.md"),
+        created: timestamp(),
+        summary: Some("Make it today".to_owned()),
+        hunks: vec![
+            EditHunk {
+                index: 0,
+                line: 2,
+                start: 9,
+                end: 17,
+                removed: "call Ana".to_owned(),
+                inserted: "call Ana today".to_owned(),
+                lead: "- [ ] ".to_owned(),
+                trail: String::new(),
+                state: HunkState::Open,
+            },
+            EditHunk {
+                index: 1,
+                line: 4,
+                start: 40,
+                end: 40,
+                removed: String::new(),
+                inserted: "Done.\n".to_owned(),
+                lead: String::new(),
+                trail: "Notes go here.".to_owned(),
+                state: HunkState::Accepted,
+            },
+        ],
+        closed: false,
+    }
 }
 
 /// A second file id.
@@ -358,6 +401,26 @@ pub fn requests() -> Vec<Request> {
                 to_card: 0,
             },
         },
+        Request::ProposeEdit {
+            id: file_id(),
+            request: EditRequest {
+                edits: vec![TextEdit {
+                    old: "call Ana".to_owned(),
+                    new: "call Ana today".to_owned(),
+                }],
+                append: Some("Done.".to_owned()),
+                summary: Some("Make it today".to_owned()),
+            },
+        },
+        Request::Proposal { id: proposal_id() },
+        Request::Proposals {
+            file: Some(file_id()),
+        },
+        Request::AcceptEdit {
+            id: proposal_id(),
+            hunks: Some(vec![0, 2]),
+        },
+        Request::RejectEdit { id: proposal_id() },
         Request::ResolveLinks {
             from: file_id(),
             targets: vec![LinkTarget {
@@ -564,6 +627,12 @@ pub fn replies() -> Vec<Reply> {
             }),
         },
         Reply::KanbanBoard { value: None },
+        Reply::ProposedEdit {
+            value: proposed_edit(),
+        },
+        Reply::ProposedEdits {
+            value: vec![proposed_edit()],
+        },
         Reply::ResolvedTargets {
             value: vec![
                 ResolvedTarget {
@@ -646,6 +715,10 @@ pub fn events() -> Vec<Event> {
         Event::FileIdReplaced {
             old: file_id(),
             new: other_file_id(),
+        },
+        Event::ProposalChanged {
+            id: proposal_id(),
+            file_id: file_id(),
         },
         Event::IndexUpdated {
             ids: vec![file_id(), other_file_id()],

@@ -772,7 +772,7 @@ impl Vault {
     /// Accepts every open hunk of a proposal: merges them into the note as it is now, with
     /// origin [`Origin::Agent`](crate::api::Origin::Agent). All or nothing: when the note changed where a hunk
     /// applies, nothing is written. Accepting a closed proposal returns it as it is.
-    /// (Accepting part of a proposal is P3-09's, on the same flow.)
+    /// [`Vault::accept_edit_hunks`] accepts only some of the hunks.
     ///
     /// # Errors
     ///
@@ -786,6 +786,28 @@ impl Vault {
         self.inner.check_open()?;
         self.inner
             .run(move |cx| async move { propose::accept(&cx, id, None).await })
+            .await
+    }
+
+    /// Accepts only the hunks in `hunks` (their `index`es) of a proposal, on the same flow as
+    /// [`Vault::accept_edit`] (docs/design/agent-tools.md, "Accept part, for P3-09"): the
+    /// note gets the base text with the hunks accepted before and these applied, merged with
+    /// what the user typed since; only these hunks are marked accepted, and the proposal
+    /// closes when no hunk is left open. All or nothing: one stale hunk refuses the call.
+    /// Hunks already closed are skipped, so an empty list changes nothing.
+    ///
+    /// # Errors
+    ///
+    /// As [`Vault::accept_edit`], and [`Error::Invalid`] (`badMessage`) for an index the
+    /// proposal has no hunk for.
+    pub async fn accept_edit_hunks(
+        &self,
+        id: crate::api::ProposalId,
+        hunks: Vec<u32>,
+    ) -> Result<crate::api::ProposedEdit> {
+        self.inner.check_open()?;
+        self.inner
+            .run(move |cx| async move { propose::accept(&cx, id, Some(hunks)).await })
             .await
     }
 
@@ -976,6 +998,7 @@ mod send_tests {
                 assert_send(&v.proposal(proposal));
                 assert_send(&v.proposals(Some(id)));
                 assert_send(&v.accept_edit(proposal));
+                assert_send(&v.accept_edit_hunks(proposal, Vec::new()));
                 assert_send(&v.reject_edit(proposal));
             }
             assert_send(&sub.next());

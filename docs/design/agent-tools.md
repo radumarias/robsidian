@@ -361,6 +361,16 @@ A proposal is the one thing a prompt-injected model can put in front of the user
 - The full `removed` and `inserted` are shown, never cut short.
 - `summary` is marked as the model's words, not the app's.
 
+As built (P3-09, `apps/web/src/review/`): the "Review edits" panel in the right sidebar lists the
+open proposals of the active note, and on request those of other notes (each costs a diff).
+Hunks are chosen with a checkbox, none by default; "Accept selected", "Accept all" and "Reject"
+(or "Reject the rest" once a hunk was accepted). Every text goes through `visible()`: bidi
+controls, zero-width and other format characters, control characters, odd spaces and the blank
+Hangul letters become `<U+202E>`-style markers and never reach the page as themselves; the
+diff lines are drawn as text in isolated left-to-right lines. A stale hunk shows as stale and
+cannot be ticked; "Accept all" still goes to the core, so `proposalStale` shows which hunks
+were refused (from `detail`), says nothing was written, and the list is read again.
+
 ## Where proposals live
 
 Two new private-state tables, migration version 4 (`SCHEMA_VERSION` 4). The migration is
@@ -479,9 +489,13 @@ only happens after a real edit by the user.
 
 ### Accept part, for P3-09
 
-This row makes only whole accept public. P3-09 adds accepting part of a proposal, and
-its protocol requests, on the same core function. That function and its merge are built
-and tested here (the advisor's B3 of review 2). The design it extends:
+P3-06a made only whole accept public. P3-09 adds accepting part of a proposal, and its
+protocol requests, on the same core function. That function and its merge were built and
+tested in P3-06a (the advisor's B3 of review 2). As built in P3-09: `Vault::accept_edit_hunks(id,
+hunks)` and the request `acceptEdit { id, hunks }` (`hunks: null` is every open hunk), `proposal`,
+`proposals`, `rejectEdit`, and an event `ProposalChanged { id, fileId }` after every call that
+made or changed a proposal, so a second tab and a review panel opened before the proposal was
+made refetch. The design it extends:
 
 - The core function already takes a list of chosen hunks; `Vault::accept_edit` passes
   "every open one". P3-09 adds the public form with a list.
@@ -506,9 +520,19 @@ refuses it.
 
 The edit is the agent's text, accepted by the user, so it is applied with `Source::Agent`
 and reported as `Origin::Agent`. Its `yrs` transaction tag stays `"local"`; nothing reads
-the tag. The editor's undo does not undo it (document-model.md, Undo, point 6). Whether
-accepted edits should go through the editor so that Ctrl-Z undoes them is P3-09's
-question.
+the tag.
+
+**Undo, decided in P3-09.** The core stays as it is: it commits an accept like a local
+edit (the note's document, sessions, index, file and sync outbox see a normal change) and
+runs no undo manager. The editor decides what its Ctrl-Z does: an update that comes with
+origin `Agent` is applied to the editor's `Y.Doc` with its own origin, which its
+`Y.UndoManager` tracks, as a step of its own. Ctrl-Z then takes back everything one
+accept wrote, and the undo goes to the core as an ordinary local update, so other tabs
+and sync see a normal edit. The proposal still says its hunks are accepted; an undo does
+not reopen them. An editor that is not open when the user accepts has nothing to undo
+with, and later undo is a normal edit by the user. Only `Agent` updates are treated this
+way: the origin is made only here, when the user accepts (document-model.md, Undo, points 3
+and 6).
 
 ### Why texts and not a Yjs update
 
@@ -677,8 +701,14 @@ tests turn on); the hunk layer's are in `model/proposal.rs`.
 23. fmt, clippy with `-D warnings` on every target, the core's lib tests, and the
     `wasm32-unknown-unknown` build with and without `agent`.
 
-Test 7 of the first draft (accept part through the API) moves to P3-09 with the public
-form; 13a to 13c test the core of it here.
+Test 7 of the first draft (accept part through the API) is P3-09's, with the public form;
+13a to 13c test the core of it in P3-06a. P3-09 adds: `accept_part_writes_only_that_part`
+(three hunks: the middle one, then another after an edit elsewhere, then reject the rest; the
+note is the base plus exactly what was accepted, the file follows, the session hears
+`Agent`), `an_accepted_part_is_undone_by_an_ordinary_editor_update`, the dispatcher test for
+the five requests, the editor's undo test in `coreSource.test.ts`, and `e2e/review-edits.mjs`
+(the same flow in a browser, with the stale refusal and the hostile-text rules). Test 1's "no
+vault event" is now "no event about the note": the proposal's own `ProposalChanged` is sent.
 
 ## Open questions
 

@@ -1224,6 +1224,25 @@ trail: string,
 state: HunkState, };
 
 /**
+ * What an agent tool asks to change in one note. The agent's tools make it through the
+ * tool boundary; the `proposeEdit` request carries the same shape for the app's own
+ * tests and tools (docs/design/agent-tools.md, "Accept part, for P3-09").
+ */
+export type EditRequest = { 
+/**
+ * Exact replacements, applied to the note's text as it is.
+ */
+edits: Array<TextEdit>, 
+/**
+ * Text added at the end, after a line break when the text does not end with one.
+ */
+append: string | null, 
+/**
+ * The model's own words about the edit, shown to the user as untrusted text.
+ */
+summary: string | null, };
+
+/**
  * Where a hunk stands. `Stale` is worked out when the proposal is read: the note changed
  * where the hunk applies since it was proposed.
  */
@@ -1262,6 +1281,19 @@ hunks: Array<EditHunk>,
  * Every hunk accepted or rejected.
  */
 closed: boolean, };
+
+/**
+ * One exact replacement in a note's text: `old` must occur exactly once.
+ */
+export type TextEdit = { 
+/**
+ * The text to replace, as the note has it.
+ */
+old: string, 
+/**
+ * The text that takes its place.
+ */
+new: string, };
 
 /**
  * A change to an open document from any origin other than the session's own editor.
@@ -1412,7 +1444,15 @@ old: FileId,
 /**
  * The id to use from now on.
  */
-new: FileId, } | { "type": "indexUpdated", 
+new: FileId, } | { "type": "proposalChanged", 
+/**
+ * The proposal.
+ */
+id: ProposalId, 
+/**
+ * The note it edits.
+ */
+fileId: FileId, } | { "type": "indexUpdated", 
 /**
  * At most [`INDEX_UPDATED_MAX_IDS`] ids; empty when `all` is true.
  */
@@ -1926,7 +1966,15 @@ value: VaultGraph, } | { "type": "kanbanBoard",
 /**
  * The board.
  */
-value: KanbanBoard | null, } | { "type": "resolvedTargets", 
+value: KanbanBoard | null, } | { "type": "proposedEdit", 
+/**
+ * The proposal.
+ */
+value: ProposedEdit, } | { "type": "proposedEdits", 
+/**
+ * The proposals.
+ */
+value: Array<ProposedEdit>, } | { "type": "resolvedTargets", 
 /**
  * One per target asked about, in order.
  */
@@ -2173,7 +2221,35 @@ rev: string,
 /**
  * The operation.
  */
-op: KanbanOp, } | { "type": "resolveLinks", 
+op: KanbanOp, } | { "type": "proposeEdit", 
+/**
+ * The note.
+ */
+id: FileId, 
+/**
+ * The replacements, the text to append and the summary.
+ */
+request: EditRequest, } | { "type": "proposal", 
+/**
+ * The proposal.
+ */
+id: ProposalId, } | { "type": "proposals", 
+/**
+ * The note; `null` for the whole vault.
+ */
+file: FileId | null, } | { "type": "acceptEdit", 
+/**
+ * The proposal.
+ */
+id: ProposalId, 
+/**
+ * The hunk indexes to accept; `null` for every open hunk.
+ */
+hunks: Array<number> | null, } | { "type": "rejectEdit", 
+/**
+ * The proposal.
+ */
+id: ProposalId, } | { "type": "resolveLinks", 
 /**
  * The note the links are written in; the rules prefer its own folder.
  */
@@ -2381,6 +2457,11 @@ export const REQUESTS = {
   graph: { reply: "graph", class: "read", editorHost: false },
   kanbanBoard: { reply: "kanbanBoard", class: "read", editorHost: false },
   kanbanEdit: { reply: "kanbanBoard", class: "write", editorHost: false },
+  proposeEdit: { reply: "proposedEdit", class: "write", editorHost: false },
+  proposal: { reply: "proposedEdit", class: "read", editorHost: false },
+  proposals: { reply: "proposedEdits", class: "read", editorHost: false },
+  acceptEdit: { reply: "proposedEdit", class: "write", editorHost: false },
+  rejectEdit: { reply: "proposedEdit", class: "write", editorHost: false },
   resolveLinks: { reply: "resolvedTargets", class: "read", editorHost: true },
   suggestLinks: { reply: "linkSuggestions", class: "read", editorHost: true },
   openDoc: { reply: "docSnapshot", class: "session", editorHost: true },

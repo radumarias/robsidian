@@ -12,6 +12,13 @@ between lanes changes only its own lines in the note, and the file still parses 
 back through the core). It also drags a card into the Complete lane and a lane, checks a card, adds one,
 and compares the Markdown source with the board's text.
 
+`review-edits.mjs` is P3-09's check: a proposal with three hunks (made through the worker protocol's
+`proposeEdit`, since the agent loop is not built) is reviewed in the "Review edits" panel. One hunk is
+ticked and accepted and the note is the base plus exactly that hunk; Ctrl-Z in the editor takes it back
+and Ctrl-Y restores it; after a typed edit elsewhere a second hunk is accepted and the rest rejected.
+Hostile text (Markdown, HTML, bidi and zero-width characters, an image) is drawn as plain text with
+visible markers and nothing is loaded; a stale hunk is shown as stale and a refused accept writes nothing.
+
 `two-tabs.mjs` is P1-01d's check: two browser tabs edit one note in one OPFS vault and
 converge, and when the leader tab closes the other takes over. It prints the takeover time
 and fails above 250 ms plus the open (`E2E_TAKEOVER_MS` changes the bound).

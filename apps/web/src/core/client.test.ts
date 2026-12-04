@@ -108,6 +108,15 @@ describe("CoreClient", () => {
     await expect(ask(client.kanbanBoard(id), { type: "kanbanBoard", id }, { type: "kanbanBoard", value: null })).resolves.toBeNull();
     const op = { type: "setChecked", lane: 0, card: 1, checked: true } as const;
     await expect(ask(client.kanbanEdit(id, "abc", op), { type: "kanbanEdit", id, rev: "abc", op }, { type: "kanbanBoard", value: board })).resolves.toEqual(board);
+    const pid = "6f1c0b9f-6a2e-4d0e-9a51-2c7f3e8b1d44";
+    const edit = { id: pid, fileId: id, path: "A.md", created: 1, summary: null, hunks: [], closed: false };
+    const change = { edits: [{ old: "a", new: "b" }], append: null, summary: null };
+    await expect(ask(client.proposeEdit(id, change), { type: "proposeEdit", id, request: change }, { type: "proposedEdit", value: edit })).resolves.toEqual(edit);
+    await expect(ask(client.proposal(pid), { type: "proposal", id: pid }, { type: "proposedEdit", value: edit })).resolves.toEqual(edit);
+    await expect(ask(client.proposals(null), { type: "proposals", file: null }, { type: "proposedEdits", value: [edit] })).resolves.toEqual([edit]);
+    await expect(ask(client.acceptEdit(pid, [0, 2]), { type: "acceptEdit", id: pid, hunks: [0, 2] }, { type: "proposedEdit", value: edit })).resolves.toEqual(edit);
+    await expect(ask(client.acceptEdit(pid, null), { type: "acceptEdit", id: pid, hunks: null }, { type: "proposedEdit", value: edit })).resolves.toEqual(edit);
+    await expect(ask(client.rejectEdit(pid), { type: "rejectEdit", id: pid }, { type: "proposedEdit", value: edit })).resolves.toEqual(edit);
     const target = { path: "Note", heading: null, block: null };
     await expect(ask(client.resolveLinks(id, [target]), { type: "resolveLinks", from: id, targets: [target] }, { type: "resolvedTargets", value: [] })).resolves.toEqual([]);
     await expect(ask(client.suggestLinks(id, "Pl"), { type: "suggestLinks", from: id, query: "Pl", limit: 50 }, { type: "linkSuggestions", value: [] })).resolves.toEqual([]);

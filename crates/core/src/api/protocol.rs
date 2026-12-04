@@ -13,11 +13,12 @@
 use serde::{Deserialize, Serialize};
 
 use super::{
-    AliasRef, ClientId, CoreError, DeleteMode, DirListing, DocEvent, DocSnapshot, Epoch, Event,
-    FileEntry, FileId, FileRef, GraphOptions, Heading, KanbanBoard, KanbanOp, LineageId, LinkRef,
-    LinkSuggestion, LinkTarget, Mention, NoteMetadata, QueryReply, QueryRequest, RenameOptions,
-    RequestId, ResolvedTarget, SearchHit, SessionId, StorageSpec, SubscriptionId, TagCount,
-    TaskRef, Timestamp, UploadId, VaultGraph, VaultId, VaultInfo, VaultOptions, VaultPath,
+    AliasRef, ClientId, CoreError, DeleteMode, DirListing, DocEvent, DocSnapshot, EditRequest,
+    Epoch, Event, FileEntry, FileId, FileRef, GraphOptions, Heading, KanbanBoard, KanbanOp,
+    LineageId, LinkRef, LinkSuggestion, LinkTarget, Mention, NoteMetadata, ProposalId,
+    ProposedEdit, QueryReply, QueryRequest, RenameOptions, RequestId, ResolvedTarget, SearchHit,
+    SessionId, StorageSpec, SubscriptionId, TagCount, TaskRef, Timestamp, UploadId, VaultGraph,
+    VaultId, VaultInfo, VaultOptions, VaultPath,
 };
 use crate::storage::EntryKind;
 
@@ -481,6 +482,52 @@ pub enum Request {
         op: KanbanOp,
     },
 
+    // Review of agent edits (P3-09, docs/design/agent-tools.md).
+    /// Proposes an edit of a note, with the checks of the agent's `vault_propose_edit` tool.
+    /// The agent loop calls the core directly, not through this request; it is for the app's
+    /// own tools and tests. The note is not changed until `acceptEdit`. Reply `proposedEdit`.
+    ///
+    /// Fails with `invalid` (`editNotFound`, `editAmbiguous`, `editOverlap`, `editNoChange`,
+    /// `editTooLarge`) for edits that do not fit the note, and `denied`/`tooManyProposals`
+    /// past the caps.
+    ProposeEdit {
+        /// The note.
+        id: FileId,
+        /// The replacements, the text to append and the summary.
+        request: EditRequest,
+    },
+    /// One proposed edit, with its stale hunks worked out against the note as it is. Reply
+    /// `proposedEdit`.
+    Proposal {
+        /// The proposal.
+        id: ProposalId,
+    },
+    /// The proposed edits of one note or of the whole vault, oldest first, closed ones
+    /// included until they are pruned. Reply `proposedEdits`.
+    Proposals {
+        /// The note; `null` for the whole vault.
+        file: Option<FileId>,
+    },
+    /// Accepts hunks of a proposal into the note: the ones in `hunks`, or every open one
+    /// when `hunks` is `null`. All or nothing: when the note changed where a chosen hunk
+    /// applies, nothing is written and the request fails with `conflict`/`proposalStale`,
+    /// the stale hunks' indexes in `detail`. The text is written as an edit by the agent,
+    /// accepted by the user: sessions on the note receive it with origin `agent`. Hunks
+    /// already closed are skipped; an index out of range is `invalid`/`badMessage`. Reply
+    /// `proposedEdit`, the proposal after the accept.
+    AcceptEdit {
+        /// The proposal.
+        id: ProposalId,
+        /// The hunk indexes to accept; `null` for every open hunk.
+        hunks: Option<Vec<u32>>,
+    },
+    /// Rejects every open hunk and closes the proposal. The note is not touched. Reply
+    /// `proposedEdit`.
+    RejectEdit {
+        /// The proposal.
+        id: ProposalId,
+    },
+
     // The editor's link queries (P1-06c).
     /// Where link targets written in a note point, and which part of the target note a
     /// heading or block link names. Reply `resolvedTargets`, one per target, in order.
@@ -614,6 +661,11 @@ impl Request {
         RequestSpec::new("graph", "graph", Read, false),
         RequestSpec::new("kanbanBoard", "kanbanBoard", Read, false),
         RequestSpec::new("kanbanEdit", "kanbanBoard", Write, false),
+        RequestSpec::new("proposeEdit", "proposedEdit", Write, false),
+        RequestSpec::new("proposal", "proposedEdit", Read, false),
+        RequestSpec::new("proposals", "proposedEdits", Read, false),
+        RequestSpec::new("acceptEdit", "proposedEdit", Write, false),
+        RequestSpec::new("rejectEdit", "proposedEdit", Write, false),
         RequestSpec::new("resolveLinks", "resolvedTargets", Read, true),
         RequestSpec::new("suggestLinks", "linkSuggestions", Read, true),
         RequestSpec::new("openDoc", "docSnapshot", Session, true),
@@ -682,6 +734,13 @@ impl Request {
             Self::Graph { .. } => RequestSpec::new("graph", "graph", Read, false),
             Self::KanbanBoard { .. } => RequestSpec::new("kanbanBoard", "kanbanBoard", Read, false),
             Self::KanbanEdit { .. } => RequestSpec::new("kanbanEdit", "kanbanBoard", Write, false),
+            Self::ProposeEdit { .. } => {
+                RequestSpec::new("proposeEdit", "proposedEdit", Write, false)
+            }
+            Self::Proposal { .. } => RequestSpec::new("proposal", "proposedEdit", Read, false),
+            Self::Proposals { .. } => RequestSpec::new("proposals", "proposedEdits", Read, false),
+            Self::AcceptEdit { .. } => RequestSpec::new("acceptEdit", "proposedEdit", Write, false),
+            Self::RejectEdit { .. } => RequestSpec::new("rejectEdit", "proposedEdit", Write, false),
             Self::ResolveLinks { .. } => {
                 RequestSpec::new("resolveLinks", "resolvedTargets", Read, true)
             }
@@ -853,6 +912,16 @@ pub enum Reply {
         /// The board.
         value: Option<KanbanBoard>,
     },
+    /// A proposed edit.
+    ProposedEdit {
+        /// The proposal.
+        value: ProposedEdit,
+    },
+    /// Proposed edits, oldest first.
+    ProposedEdits {
+        /// The proposals.
+        value: Vec<ProposedEdit>,
+    },
     /// Where link targets point.
     ResolvedTargets {
         /// One per target asked about, in order.
@@ -903,6 +972,8 @@ impl Reply {
             Self::QueryResult { .. } => "queryResult",
             Self::Graph { .. } => "graph",
             Self::KanbanBoard { .. } => "kanbanBoard",
+            Self::ProposedEdit { .. } => "proposedEdit",
+            Self::ProposedEdits { .. } => "proposedEdits",
             Self::ResolvedTargets { .. } => "resolvedTargets",
             Self::LinkSuggestions { .. } => "linkSuggestions",
             Self::DocSnapshot { .. } => "docSnapshot",

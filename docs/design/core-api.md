@@ -375,6 +375,8 @@ impl Vault {
     pub async fn proposal(&self, id: ProposalId) -> Result<ProposedEdit>;
     pub async fn proposals(&self, file: Option<FileId>) -> Result<Vec<ProposedEdit>>;
     pub async fn accept_edit(&self, id: ProposalId) -> Result<ProposedEdit>;
+    /// Accepts only these hunks (P3-09): the same flow, all or nothing.
+    pub async fn accept_edit_hunks(&self, id: ProposalId, hunks: Vec<u32>) -> Result<ProposedEdit>;
     pub async fn reject_edit(&self, id: ProposalId) -> Result<ProposedEdit>;
 
     // Added by later rows in the same style:
@@ -771,6 +773,9 @@ pub enum Event {
     /// The files whose index rows changed and those whose backlinks changed (P1-04a).
     /// At most 256 ids. Above that, `ids` is empty and `all` is true: refetch everything.
     IndexUpdated { ids: Vec<FileId>, all: bool },
+    /// A proposed edit was made, accepted (in whole or part) or rejected (P3-09). The review
+    /// refetches it. One per call that changed the proposal, after the commit.
+    ProposalChanged { id: ProposalId, file_id: FileId },
     /// A background failure no request is waiting for.
     Warning { error: CoreError },
     /// This many events were dropped. Refetch what is on screen.
@@ -1237,7 +1242,7 @@ The protocol requests that carry them are P3-09's.
 
 | Rust type | Serialized shape (TypeScript) | U | Crosses |
 |---|---|---|---|
-| `Event` | `{ type: "vaultState", state } \| { type: "scanProgress", done, total } \| { type: "entryCreated", entry, origin } \| { type: "entryRenamed", entry, from, origin } \| { type: "entryDeleted", id, path, origin } \| { type: "folderCreated", path, origin } \| { type: "folderRenamed", from, to, origin } \| { type: "folderDeleted", path, origin } \| { type: "fileChanged", id, origin } \| { type: "fileIdReplaced", old, new } \| { type: "indexUpdated", ids: FileId[], all: boolean } \| { type: "warning", error: CoreError } \| { type: "lagged", missed }` | enum | W T U |
+| `Event` | `{ type: "vaultState", state } \| { type: "scanProgress", done, total } \| { type: "entryCreated", entry, origin } \| { type: "entryRenamed", entry, from, origin } \| { type: "entryDeleted", id, path, origin } \| { type: "folderCreated", path, origin } \| { type: "folderRenamed", from, to, origin } \| { type: "folderDeleted", path, origin } \| { type: "fileChanged", id, origin } \| { type: "fileIdReplaced", old, new } \| { type: "proposalChanged", id, fileId } \| { type: "indexUpdated", ids: FileId[], all: boolean } \| { type: "warning", error: CoreError } \| { type: "lagged", missed }` | enum | W T U |
 
 ### Errors
 

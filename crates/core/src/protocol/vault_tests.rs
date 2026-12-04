@@ -954,6 +954,117 @@ fn kanban_boards_are_read_and_edited_through_the_dispatcher() {
 }
 
 #[test]
+fn proposals_are_made_listed_accepted_in_part_and_rejected_through_the_dispatcher() {
+    use crate::api::{EditRequest, HunkState, ProposedEdit, TextEdit};
+    let mut f = Fixture::new();
+    let vault = f.create("V");
+    f.open(vault.vault_id).unwrap();
+    let base = "one\ntwo\nthree\nfour\n";
+    let note = f.entry(Request::CreateNote {
+        path: path("Plan.md"),
+        text: base.to_owned(),
+    });
+    let edit = |old: &str, new: &str| TextEdit {
+        old: old.to_owned(),
+        new: new.to_owned(),
+    };
+    let proposed = |f: &mut Fixture, request: Request| match f.ok(request) {
+        Reply::ProposedEdit { value } => value,
+        other => panic!("{other:?}"),
+    };
+    let listed = |f: &mut Fixture, file| match f.ok(Request::Proposals { file }) {
+        Reply::ProposedEdits { value } => value,
+        other => panic!("{other:?}"),
+    };
+    let p = proposed(
+        &mut f,
+        Request::ProposeEdit {
+            id: note.id,
+            request: EditRequest {
+                edits: vec![edit("one", "ONE"), edit("two", "TWO"), edit("four", "FOUR")],
+                append: None,
+                summary: Some("Shout".to_owned()),
+            },
+        },
+    );
+    assert_eq!(p.hunks.len(), 3);
+    assert_eq!(f.text(note.id), base, "a proposal leaves the note alone");
+    assert_eq!(listed(&mut f, None), core::slice::from_ref(&p));
+    assert_eq!(listed(&mut f, Some(note.id)), core::slice::from_ref(&p));
+    assert_eq!(proposed(&mut f, Request::Proposal { id: p.id }), p);
+
+    // Part of it: hunk 1 only.
+    let q = proposed(
+        &mut f,
+        Request::AcceptEdit {
+            id: p.id,
+            hunks: Some(vec![1]),
+        },
+    );
+    let states = |q: &ProposedEdit| q.hunks.iter().map(|h| h.state).collect::<Vec<_>>();
+    assert_eq!(
+        states(&q),
+        [HunkState::Open, HunkState::Accepted, HunkState::Open]
+    );
+    assert_eq!(f.text(note.id), "one\nTWO\nthree\nfour\n");
+
+    // An index the proposal has no hunk for is invalid; the note is as it was.
+    assert_eq!(
+        f.err(Request::AcceptEdit {
+            id: p.id,
+            hunks: Some(vec![9]),
+        }),
+        (ErrorKind::Invalid, ErrorCode::BadMessage)
+    );
+    // The user's edit on hunk 2's line makes it stale: the error names it, nothing is
+    // written, and the proposal reads it as stale.
+    f.ok(Request::WriteFile {
+        path: path("Plan.md"),
+        bytes: b"one\nTWO\nthree\nfour!\n".to_vec(),
+        overwrite: true,
+        modified: None,
+    });
+    let error = f
+        .send(Request::AcceptEdit {
+            id: p.id,
+            hunks: Some(vec![0, 2]),
+        })
+        .unwrap_err();
+    assert_eq!(
+        (error.kind(), error.fields().code),
+        (ErrorKind::Conflict, ErrorCode::ProposalStale)
+    );
+    assert_eq!(error.fields().detail, Some("2"));
+    assert_eq!(f.text(note.id), "one\nTWO\nthree\nfour!\n");
+    let q = proposed(&mut f, Request::Proposal { id: p.id });
+    assert_eq!(
+        states(&q),
+        [HunkState::Open, HunkState::Accepted, HunkState::Stale]
+    );
+
+    // Hunk 0 alone is fine; then the rest is rejected.
+    proposed(
+        &mut f,
+        Request::AcceptEdit {
+            id: p.id,
+            hunks: Some(vec![0]),
+        },
+    );
+    assert_eq!(f.text(note.id), "ONE\nTWO\nthree\nfour!\n");
+    let q = proposed(&mut f, Request::RejectEdit { id: p.id });
+    assert!(q.closed);
+    assert_eq!(
+        states(&q),
+        [
+            HunkState::Accepted,
+            HunkState::Accepted,
+            HunkState::Rejected
+        ]
+    );
+    assert_eq!(f.text(note.id), "ONE\nTWO\nthree\nfour!\n");
+}
+
+#[test]
 #[allow(clippy::too_many_lines, reason = "one request per index query")]
 fn index_queries_are_served_through_the_dispatcher() {
     let mut f = Fixture::new();
