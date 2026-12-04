@@ -351,11 +351,12 @@ Decisions:
 
 `search` follows the plan of [Full text and its tokenizers](#full-text-and-its-tokenizers):
 
-- The query language is deliberately small, P5-01 owns the real one: words separated by
-  spaces, all of which must match, each as the **start of a word** (`gra` finds `Grace`),
-  and `"quoted phrases"` that match as written. A query with no word in it finds nothing.
-  Operators (`tag:`, `-word`, `OR`, regular expressions) are P5-01's:
-  [query-language.md](query-language.md).
+- Words separated by spaces, all of which must match, each as the **start of a word**
+  (`gra` finds `Grace`), and `"quoted phrases"` that match as written. A query with no word
+  in it finds nothing. Since P5-01c `search` is the query language's executor with case
+  ignored and the best match first ([query-language.md](query-language.md)), so the
+  operators (`tag:`, `-word`, `OR`, regular expressions) work too, and a query that does not
+  parse finds nothing; `query` returns its errors.
 - Text is split into runs of scripts without spaces and the rest. The rest becomes an FTS5
   query on `fts` (the name and the whole text; case and diacritics do not matter: `cafe`
   finds `Café`). Each run goes to `fts_cjk`: `MATCH` from three characters, `LIKE` below.

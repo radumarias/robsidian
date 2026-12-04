@@ -11,6 +11,7 @@ use crate::api::Span;
 
 /// What is wrong with a query.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub enum QueryErrorKind {
     /// A phrase with no closing `"`.
@@ -51,6 +52,7 @@ pub enum QueryErrorKind {
 
 /// One error of a query.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct QueryError {
     /// What is wrong.
     pub kind: QueryErrorKind,

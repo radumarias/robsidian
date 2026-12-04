@@ -1,0 +1,252 @@
+{
+ "vaults": [
+  "sample",
+  "query-extra"
+ ],
+ "about": "The twenty example queries of docs/design/query-language.md on the sample vault with fixtures/vaults/query-extra added (its files keep their paths, under Query/). Written by reading the notes, not off the executor: each row says why. notes are sorted by path; order: path gives them in this order.",
+ "queries": [
+  {
+   "query": "meeting work",
+   "notes": [
+    "Daily/2026-12-01.md",
+    "Meetings/2026-11-28 Team Sync.md",
+    "Query/Offsite.md",
+    "Query/Standup.md"
+   ],
+   "why": "meeting* and work* in the name or text. Worked counts (a word start); Meeting Template has no work, Retro neither."
+  },
+  {
+   "query": "meeting work OR meetup personal",
+   "notes": [
+    "Daily/2026-12-01.md",
+    "Meetings/2026-11-28 Team Sync.md",
+    "Query/Meetup.md",
+    "Query/Offsite.md",
+    "Query/Standup.md"
+   ],
+   "why": "Example 1, and Meetup (meetup and personal). Offsite has meetup but not personal; it is a hit through the first branch."
+  },
+  {
+   "query": "meeting -work",
+   "notes": [
+    "Query/Retro.md",
+    "Templates/Meeting Template.md"
+   ],
+   "why": "The meeting notes without work."
+  },
+  {
+   "query": "meeting -(work meetup)",
+   "notes": [
+    "Daily/2026-12-01.md",
+    "Meetings/2026-11-28 Team Sync.md",
+    "Query/Retro.md",
+    "Query/Standup.md",
+    "Templates/Meeting Template.md"
+   ],
+   "why": "The meeting notes except Offsite, the only one with both work and meetup."
+  },
+  {
+   "query": "\"release plan\"",
+   "notes": [
+    "Meetings/2026-11-28 Team Sync.md"
+   ],
+   "why": "Release plan for #v1. Planning has release planning, which the phrase (no prefix) does not match."
+  },
+  {
+   "query": "\"they said \\\"hello\\\" to each other\"",
+   "notes": [
+    "Query/Quotes.md"
+   ],
+   "why": "The quotes inside the phrase are not words."
+  },
+  {
+   "query": "ノート welcome",
+   "notes": [
+    "Reference/Embeds.md",
+    "Welcome.md"
+   ],
+   "why": "As P1-04b's fixture."
+  },
+  {
+   "query": "content:\"deep work\"",
+   "notes": [
+    "Books/Deep Work.md",
+    "Inbox.md",
+    "Meetings/2026-11-28 Team Sync.md",
+    "Query/Focus.md",
+    "Reference/Links Showcase.md",
+    "Reference/Properties Showcase.md"
+   ],
+   "why": "The phrase in the text. Deep Work Club has it in its name only, so it is not a hit."
+  },
+  {
+   "query": "file:2026-12",
+   "notes": [
+    "Daily/2026-12-01.md",
+    "Query/Scan 2026-12-03.png"
+   ],
+   "why": "The file name with its extension, attachments included. Query/2026-12 Archive/Summary.md has it in its folder only."
+  },
+  {
+   "query": "file:.png OR tag:#reference",
+   "notes": [
+    "Attachments/pixel.png",
+    "Query/Scan 2026-12-03.png",
+    "Reference/Block References.md",
+    "Reference/Callouts Showcase.md",
+    "Reference/Code and Edge Cases.md",
+    "Reference/Embeds.md",
+    "Reference/Markdown Syntax Tour.md",
+    "Reference/Tags Showcase.md",
+    "Reference/Tasks Showcase.md",
+    "Resolution/Beta/Deep/diagram.png",
+    "Resolution/Chart.PNG"
+   ],
+   "why": "Every .png (Chart.PNG too: case is ignored) and every note tagged reference."
+  },
+  {
+   "query": "path:Projects -path:Archive",
+   "notes": [
+    "Projects/Kanban Board.md",
+    "Projects/Robsidian Roadmap.md",
+    "Projects/Website Redesign.md",
+    "Query/Side projects.md"
+   ],
+   "why": "Projects anywhere in the path, case ignored; Projects/Archive/Old Project.md is left out."
+  },
+  {
+   "query": "path:/\\d{4}-\\d{2}-\\d{2}/",
+   "notes": [
+    "Daily/2026-11-30.md",
+    "Daily/2026-12-01.md",
+    "Meetings/2026-11-28 Team Sync.md",
+    "Query/Scan 2026-12-03.png"
+   ],
+   "why": "A full date in the path. 2026-12 Archive is not one."
+  },
+  {
+   "query": "tag:#meeting -tag:#meeting/weekly",
+   "notes": [
+    "Daily/2026-12-01.md",
+    "Query/Standup.md",
+    "Templates/Meeting Template.md"
+   ],
+   "why": "meeting and its children (meeting/standup), without the notes tagged meeting/weekly (Team Sync)."
+  },
+  {
+   "query": "task-todo:(priority OR recurring)",
+   "notes": [
+    "Reference/Tasks Showcase.md"
+   ],
+   "why": "An open task with priority or recurring. The Roadmap has priority in its properties only; Chores has recurring in a done task."
+  },
+  {
+   "query": "/\\d{4}-\\d{2}-\\d{2}/",
+   "notes": [
+    "Books/Deep Work.md",
+    "Daily/2026-11-30.md",
+    "Daily/2026-12-01.md",
+    "Inbox.md",
+    "Meetings/2026-11-28 Team Sync.md",
+    "Notes/Ünïcode Café.md",
+    "Notes/日本語のノート.md",
+    "People/Ada Lovelace.md",
+    "Projects/Archive/Old Project.md",
+    "Projects/Kanban Board.md",
+    "Projects/Robsidian Roadmap.md",
+    "Projects/Website Redesign.md",
+    "Reference/Properties Showcase.md",
+    "Reference/Tasks Showcase.md",
+    "Welcome.md"
+   ],
+   "why": "Notes whose name or text holds a full date (properties, task dates, @{2026-12-02}, the link to Daily/2026-12-01). Attachments are not searched: no file: or path: in the query."
+  },
+  {
+   "query": "line:(mix flour)",
+   "notes": [
+    "Query/Bread.md"
+   ],
+   "why": "Cake has mix and flour on different lines."
+  },
+  {
+   "query": "-line:(grace compiler)",
+   "notes": [
+    "Books/Deep Work.md",
+    "Daily/2026-11-30.md",
+    "Daily/2026-12-01.md",
+    "Meetings/2026-11-28 Team Sync.md",
+    "Notes/Empty.md",
+    "Notes/Ünïcode Café.md",
+    "Notes/Заметки.md",
+    "Notes/日本語のノート.md",
+    "People/Ada Lovelace.md",
+    "People/Grace Hopper.md",
+    "Projects/Archive/Old Project.md",
+    "Projects/Kanban Board.md",
+    "Projects/Robsidian Roadmap.md",
+    "Projects/Website Redesign.md",
+    "Query/2026-12 Archive/Summary.md",
+    "Query/Bread.md",
+    "Query/Cake.md",
+    "Query/Chores.md",
+    "Query/Deep Work Club.md",
+    "Query/Focus.md",
+    "Query/Meetup.md",
+    "Query/Offsite.md",
+    "Query/Planning.md",
+    "Query/Quotes.md",
+    "Query/Retro.md",
+    "Query/Side projects.md",
+    "Query/Standup.md",
+    "Reference/Block References.md",
+    "Reference/Broken Frontmatter.md",
+    "Reference/Callouts Showcase.md",
+    "Reference/Code and Edge Cases.md",
+    "Reference/Embeds.md",
+    "Reference/Links Showcase.md",
+    "Reference/Markdown Syntax Tour.md",
+    "Reference/Properties Showcase.md",
+    "Reference/Tags Showcase.md",
+    "Reference/Tasks Showcase.md",
+    "Resolution/Alpha/Name with spaces.md",
+    "Resolution/Alpha/Sibling.md",
+    "Resolution/Alpha/Twin.md",
+    "Resolution/Beta/Deep/Twin.md",
+    "Resolution/Index.md",
+    "Resolution/Version 1.2 notes.md",
+    "Templates/Daily Template.md",
+    "Templates/Meeting Template.md",
+    "Welcome.md"
+   ],
+   "why": "Every note with text (Notes/Empty.md too) except Inbox.md, whose line 9 holds Grace and compiler. Grace Hopper has the two words on different lines. No attachment."
+  },
+  {
+   "query": "section:(agenda release)",
+   "notes": [
+    "Meetings/2026-11-28 Team Sync.md",
+    "Query/Standup.md"
+   ],
+   "why": "The Agenda section holds a release line. Planning has agenda and release in different sections; Meeting Template's Agenda is empty."
+  },
+  {
+   "query": "match-case:Deep ignore-case:WORK",
+   "notes": [
+    "Books/Deep Work.md",
+    "Inbox.md",
+    "Meetings/2026-11-28 Team Sync.md",
+    "Query/Deep Work Club.md",
+    "Reference/Links Showcase.md",
+    "Reference/Properties Showcase.md"
+   ],
+   "why": "Deep with a capital D at a word start in the name or text, and work in any case. Focus has deep work in lower case; Resolution/Index has Deep but no work."
+  },
+  {
+   "query": "meeting /v\\d+/",
+   "notes": [
+    "Meetings/2026-11-28 Team Sync.md",
+    "Query/Standup.md"
+   ],
+   "why": "The meeting notes with v and a digit: #v1, Release v2."
+  }
+ ]
+}

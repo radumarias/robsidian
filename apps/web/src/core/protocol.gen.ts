@@ -890,6 +890,73 @@ nodes: Array<GraphNode>,
 edges: Array<GraphEdge>, };
 
 /**
+ * One error of a query.
+ */
+export type QueryError = { 
+/**
+ * What is wrong.
+ */
+kind: QueryErrorKind, 
+/**
+ * Where, in UTF-16 code units of the query text, with the 1-based line of `start`.
+ */
+span: Span, 
+/**
+ * The text at fault and how to fix it, for a person or for a model that retries.
+ */
+message: string, };
+
+/**
+ * What is wrong with a query.
+ */
+export type QueryErrorKind = "unclosedQuote" | "unclosedRegex" | "unclosedGroup" | "unexpectedClose" | "emptyGroup" | "danglingOr" | "doubleNegation" | "missingValue" | "notAllowedHere" | "badTag" | "badRegex" | "regexTooBig" | "unclosedProperty" | "unsupported" | "tooLong" | "tooDeep" | "tooManyTerms";
+
+/**
+ * The order of a query's hits.
+ */
+export type QueryOrder = "best" | "path";
+
+/**
+ * What a query gives.
+ */
+export type QueryReply = { "type": "hits", 
+/**
+ * The notes and files that match, in the order asked for, at most `limit`.
+ */
+hits: Array<SearchHit>, 
+/**
+ * The query read more note text than a query may (64 MiB, or 16 MiB of lines,
+ * sections and tasks): `hits` are the first hits, and there may be more. The same
+ * query on the same index is cut at the same place.
+ */
+truncated: boolean, } | { "type": "invalid", 
+/**
+ * What is wrong and where, in order of position.
+ */
+errors: Array<QueryError>, };
+
+/**
+ * A query to run on a vault's index.
+ */
+export type QueryRequest = { 
+/**
+ * The query text, in Obsidian's search syntax.
+ */
+query: string, 
+/**
+ * The panel's Match case toggle: a `match-case:` around the whole query.
+ */
+matchCase: boolean, 
+/**
+ * The order of the hits.
+ */
+order: QueryOrder, 
+/**
+ * The most hits to return; at most 500.
+ */
+limit: number, };
+
+/**
  * What became of the `#heading` or `#^block` part of a link.
  */
 export type Fragment = "none" | "heading" | "block" | "missingHeading" | "missingBlock" | "ignored";
@@ -1620,7 +1687,11 @@ value: Array<TaskRef>, } | { "type": "searchHits",
 /**
  * The hits.
  */
-value: Array<SearchHit>, } | { "type": "graph", 
+value: Array<SearchHit>, } | { "type": "queryResult", 
+/**
+ * The hits, or the errors.
+ */
+value: QueryReply, } | { "type": "graph", 
 /**
  * The graph.
  */
@@ -1847,7 +1918,11 @@ query: string,
 /**
  * Most hits to return (500 at most).
  */
-limit: number, } | { "type": "graph", 
+limit: number, } | { "type": "query", 
+/**
+ * The query, its case rule, order and limit.
+ */
+request: QueryRequest, } | { "type": "graph", 
 /**
  * What to show and hide.
  */
@@ -2055,6 +2130,7 @@ export const REQUESTS = {
   outline: { reply: "headings", class: "read", editorHost: false },
   tasks: { reply: "taskRefs", class: "read", editorHost: false },
   search: { reply: "searchHits", class: "read", editorHost: false },
+  query: { reply: "queryResult", class: "read", editorHost: false },
   graph: { reply: "graph", class: "read", editorHost: false },
   resolveLinks: { reply: "resolvedTargets", class: "read", editorHost: true },
   suggestLinks: { reply: "linkSuggestions", class: "read", editorHost: true },

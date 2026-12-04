@@ -10,7 +10,7 @@
 //! The queries (P1-04b) are in [`query`]; `Vault`'s public methods run them on the
 //! connection through `Vault::query_index`.
 
-mod cjk;
+pub(crate) mod cjk;
 pub(crate) mod graph;
 mod keys;
 pub(crate) mod query;

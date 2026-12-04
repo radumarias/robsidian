@@ -374,6 +374,7 @@ impl Vault {
     //   files_with_tag, aliases, outline, tasks, search (index.md, "Queries")
     // P1-06c: resolve_targets, suggest_links (link-resolution.md, "For the editor")
     // P5-06: graph (index.md, "The graph")
+    // P5-01c: query (query-language.md); search is the same executor, case ignored, best first
     // P1-07, P1-09:   get_vault_data, set_vault_data
 }
 
@@ -1190,6 +1191,11 @@ Row P1-04b ([index.md](index.md#queries)). Positions are UTF-16 code units, `lin
 | `GraphNode` | `{ kind: GraphNodeKind, id: FileId \| null, path: VaultPath \| null, label: string }` | record | W T U |
 | `GraphEdge` | `{ source: number, target: number, links: number, embeds: number }` (indexes into `nodes`) | record | W T U |
 | `VaultGraph` | `{ nodes: GraphNode[], edges: GraphEdge[] }` | record | W T U |
+| `QueryRequest` | `{ query: string, matchCase: boolean, order: QueryOrder, limit: number }` (P5-01c) | record | W T U |
+| `QueryOrder` | `"best" \| "path"` | enum | W T U |
+| `QueryReply` | `{ type: "hits", hits: SearchHit[], truncated: boolean } \| { type: "invalid", errors: QueryError[] }` | tagged | W T U |
+| `QueryError` | `{ kind: QueryErrorKind, span: Span, message: string }` (`span` in UTF-16 units of the query text) | record | W T U |
+| `QueryErrorKind` | `"unclosedQuote" \| "unclosedRegex" \| ... \| "tooManyTerms"` (query-language.md, "Errors and their positions") | enum | W T U |
 
 The outline is `Heading[]`.
 

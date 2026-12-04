@@ -226,6 +226,9 @@ impl Vaults {
             R::Search { query, limit } => Reply::SearchHits {
                 value: vault.search(query, limit).await?,
             },
+            R::Query { request } => Reply::QueryResult {
+                value: vault.query(request).await?,
+            },
             R::Graph { options } => Reply::Graph {
                 value: vault.graph(options).await?,
             },
