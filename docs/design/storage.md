@@ -196,12 +196,13 @@ impl SqliteVault {
   note owns the `fs_` tables ([Schema](#schema)), the `op_log` table's operations and
   recovery rules, and `fs_meta` with the schema version (`PRAGMA user_version`). A core
   refuses state whose schema version is newer than its own.
-- **Migrations.** `SCHEMA_VERSION` is 2. A new database starts at version 1 (the `fs_`
+- **Migrations.** `SCHEMA_VERSION` is 3. A new database starts at version 1 (the `fs_`
   schema); the vault brings it up at open with `StateStore::migrate(list)`, which runs
   each migration the database has not had, each in one transaction with its
   `user_version` bump. The list is the vault's (`vault::persist::MIGRATIONS`): version 2
-  is the document model's tables, op log included (P1-02b); the index adds none. The
-  storage layer is handed the list, so it does not depend on the vault's tables.
+  is the document model's tables, op log included (P1-02b); version 3 is the link-rewrite
+  journal (P1-08c); the index adds none. The storage layer is handed the list, so it does
+  not depend on the vault's tables.
 
 ### The op log: ordered writes and recovery
 

@@ -1539,36 +1539,80 @@ text edit from being made by two devices:
    trashed or deleted are skipped. The register written by the rename records the
    rewrites in `rw`: for each rewritten note, the core's client id in that note's
    document and the clock range the rewrite used. The device also keeps a private
-   journal: the path its rename produced, and for each rewritten span, the ids of the
-   characters it inserted. L1 needs the renaming device to hold every live note's
+   journal (P1-08c): the registers its rename wrote, and for each rewritten span, the ids
+   of the characters it inserted, the file the link names, the path it named and the
+   link's path as written. L1 needs the renaming device to hold every live note's
    document, which P4-02 guarantees for an attached vault; until the first download is
    complete, a rename with link updates is refused like a delete (`syncPending`).
+   Two more rules come with L3 (P1-08c). **Carry-forward**: a rename with link updates
+   also rewrites this device's own journal spans for the moved file that stand in a link
+   the rename leaves alone and that does not name the file (a rewrite still waiting for
+   L3, or one whose loser's mend has not come): it rewrites the link as that span wrote
+   it. **Guard**: a link that holds characters this device's journal lists for another
+   visible file, or a rewrite a clash repair's register lists, and that names some other
+   file now (for a repair's, a file of the name the repair moved its file away from), is
+   left alone: a concurrent rename or the repair moved one of the two, and L3 mends it.
+   A rename that replaces a repair's name register keeps the rewrites it lists in the
+   rename's journal entry, and the guard goes on reading them there; a new rename of the
+   file takes them into its own entry. A register's own `rw` guards nothing else: it
+   also lists links to other files the rename rewrote so that they keep naming them.
+   **Wait**: a rename that would edit a note in which a register lists a rewrite that has
+   not arrived here yet is refused as `busy`, retryable: it could read a link as it was
+   before that rewrite. **Inherit**: the register a rename with link updates writes lists
+   its own rewrites, and, for each note it did not rewrite, the range the registers it
+   replaces list there: those characters were written for this entry. A rename without
+   link updates lists none. A new rename of an entry drops this device's older journal
+   entries for it: it read every link anew.
 2. **L2.** A device never rewrites links because of a rename it received. If it did, two
    devices would insert the same new name and the link would read `[[BarBar]]`.
-3. **L3.** When the path the view gives the entry differs from the path in the journal,
-   the device looks at its own spans, and only those whose inserted characters all still
-   stand:
-   - **Lost to a concurrent rename** (the register holds another `by: "user"` value whose
-     `base` is lower than its own `rev`: the winner had not seen its rename): it waits
-     until each note listed in the winner's `rw` has reached the end of the range given
-     there, so that it can see the winner's rewrites. Then, in each span: if the span
-     also holds the winner's segment, it deletes its own characters; if not, it replaces
-     them with the winner's segment (E37).
-   - **Renamed by a repair** (`by: "repair"`, a clash suffix): repairs never rewrite
-     links, so it replaces its own characters with the repaired segment (E38).
-   - **Renamed later by a user who saw its rename**, or moved under a renamed folder:
-     nothing. That device rewrote its own segment in every note.
+3. **L3.** After every change of the vault document, the device reads each journal
+   entry whose context changed (its registers, its twin group's keeper, the documents
+   and paths its spans read). A rename **holds** while every register it wrote still
+   holds that write and its file is its group's keeper; otherwise it is **displaced**.
+   It is **lost** when a user's write whose `base` is lower than its `rev` displaced it
+   (that write had not seen it), or when its file is a member of a group whose keeper is
+   another entry (Known limit 10). Each span is read in the document of its note's
+   written group keeper (a member's characters are the same items there), and only spans
+   whose inserted characters all still stand, side by side, inside one link's path:
+   - **Twins** (Known limit 12 before P1-08c): two spans of one rename from two notes in
+     one link, written in two twins before the mark that joins them. All but one are
+     deleted: the span of the keeper's own document first, else the smallest note's.
+   - A displaced rename first waits until each note listed in the `rw` of the registers
+     that stand has reached the end of the range given there, so that it sees those
+     rewrites. Then, in each span whose link does not name the file:
+     - **A register that replaced its write lists its own range for the note**: a repair
+       (E38), or a later rename that inherited the range because it could not rewrite
+       those characters. That register stands for its rename, so it rewrites its own
+       characters from the link as it wrote it to the file's path now (`Roadmap` to
+       `Roadmap 1`).
+     - **The link holds a rewrite listed by a user's write that stands** (E37): it
+       replaces its own characters with what makes the link name the file with the
+       winner's characters (nothing at all first), else deletes them.
+     - **The link holds a rewrite a repair carries for another rename**: it deletes its
+       own; that rename mends the rest.
+     - **Other characters came into the link** since it wrote it (another rewrite whose
+       write no register lists any more, or the user's): only a fill that makes the link
+       name the file is made.
+     - **The link is as it wrote it**: when lost, it replaces its own characters with the
+       file's segment now (E37's `Z`, E5a's dropped rename); otherwise nothing. A later
+       write may have seen the rename, and that device chose what its links say.
    - A span whose text is no longer exactly its own inserted characters (the user edited
-     the link) is left alone.
+     the link, or another rewrite replaced it) is left alone and leaves the journal.
+
+   L3's edits are made with origin `sync`, like a repair's, one transaction per note,
+   committed with the journal entry as it becomes (decision 16); the characters they
+   insert are spans of the same entry. A note not visible, not here yet or suspended is
+   skipped until that changes.
 4. **L4.** A link written to the old name on another device while the rename happened is
    not rewritten by anyone. It shows as unresolved, as it would in Obsidian, and the index
    (P1-04a) reports it (E39). There is no redirect from old names in v1.
 
 The journal is kept for 90 days after the rename reached the server (P4-02 can say when).
-Three or more concurrent renames of one note, each rewriting the same link, are fixed only
-on a best-effort basis: the link can end with two names or none, and the index reports it
-as unresolved. The review accepted this; link rewrites are not held until the rename has
-reached the server.
+Until P4-02, an entry is dropped when none of its spans stands any more and it keeps no
+repair's rewrites, its entry leaves the vault document, or a join replaces the vault. Three or more concurrent renames
+of one note, each rewriting the same link, are fixed only on a best-effort basis: the link
+can end with two names or none, and the index reports it as unresolved. The review
+accepted this; link rewrites are not held until the rename has reached the server.
 
 A rename with link rewrites touches several documents, which no single Yjs transaction
 covers. P1-08a writes the plan of the rename to private state before the first write, and
@@ -1580,6 +1624,11 @@ private-state transaction, which gives the same guarantee without a plan row: a 
 leaves the rename with all its rewrites or none. L1, L2, L4, `rw` and the E7a rule are
 built; the journal and L3 (E37, E38) are not, and are row P1-08c, before sync is
 switched on (link-resolution.md, "Rewriting links", "Not done here").
+
+As built (P1-08c): the journal, L3, the carry-forward and the guard, as above. The rename
+writes its journal entry in its own transaction. A repair carries the `rw` of the register
+it replaces. [Changes made by P1-08c](#changes-made-by-p1-08c) lists what differs from the
+first version of L3.
 
 Obsidian running on the same folder (desktop) rewrites links for renames made in
 Obsidian. The core sees those as outside changes: a move matched by identity, and edits to
@@ -1628,7 +1677,8 @@ the linking notes. Nothing is rewritten twice.
 | Per note: lineage, base, tail, candidate (while a write is pending), first text (provisional vaults) | Private state | the updates are | History and merging |
 | Per file: local path, disk record (stat, version token, identity, SHA-256, envelope) | Private state | no | What this device last read or wrote |
 | Remembered registers: the `name` or `parent` this device read last for an entry whose key is absent (P1-02p) | Private state, one `dm_meta` row, stored with the vault update that made them absent | no | Where the entry is on this device until the write that replaced the key arrives |
-| Local aliases, the link-rewrite journal, pending multi-document operations, join progress, the op log | Private state | no | |
+| The link-rewrite journal: for each rename or move with link rewrites, the registers it wrote, its spans, and the rewrites of a repair it replaced (P1-08c) | Private state, one `dm_journal` row per rename, stored in the rename's transaction and with each L3 mend | no | What L3 may mend: the characters this device's renames wrote |
+| Local aliases, pending multi-document operations, join progress, the op log | Private state | no | |
 | Loaded documents, sessions, the view | Memory | no | |
 
 Nothing is written into the vault folder but the user's files: no `.robsidian/`, no id in
@@ -2322,26 +2372,28 @@ After: in `X`'s document, one transaction: `remove_range(6, 3)`, `insert(6, "Bar
 by A's client 11 at clocks 0 to 2. In the vault document: `f:n name ["Bar.md", 5, 4,
 user, {X: [11, 0, 3]}]`. A's journal: path `Bar.md`; span in `X` = ids `11:0..3`.
 
-**E37. Concurrent renames that both rewrote one link.** [P1-08a]
+**E37. Concurrent renames that both rewrote one link.** [P1-08c]
 Before: as in E36. Note `Z` also holds `[[Foo]]`, but B has not received `Z` yet.
 Operations: A renames to `Bar.md` and rewrites `X` and `Z`. B renames to `Baz.md` and
 rewrites `X` (`name ["Baz.md", 5, 4, user, {X: [22, 0, 3]}]`).
 After the exchange: the register holds `Baz.md`; `X` reads `See [[BarBaz]].\n` (checked);
-`Z` reads `[[Bar]]`. A's path is now `Baz.md`, not the `Bar.md` in its journal, and the
-winner's `base` 4 is lower than A's `rev` 5: lost to a concurrent rename. A waits until
+`Z` reads `[[Bar]]`. A's register no longer holds A's write, and the winner's `base` 4
+is lower than A's `rev` 5: lost to a concurrent rename. A waits until
 `X` has client 22 at clock 3, then: in `X` the span also holds `Baz`, so A deletes its own
 `Bar` (`See [[Baz]].\n`, checked); in `Z` the span holds only A's text, so A replaces it
 with `Baz`. B does nothing. Without L3, `X` would stay broken; without L2, both devices
 would rewrite again.
 
-**E38. A clash repair moves a renamed note.** [P1-08a]
+**E38. A clash repair moves a renamed note.** [P1-08c]
 Before: `f:b {name ["Draft.md", 6, 0, user]}`; note `Y` holds `[[Draft]]`.
 Operations: A creates `Roadmap.md` (`f:r`, `rev` 7). B renames `f:b` to `Roadmap.md`
 (`name ["Roadmap.md", 9, 6, user]`) and rewrites `Y` to `[[Roadmap]]`.
 After: the keeper is `f:r` (rev 7); a repair writes `f:b name ["Roadmap 1.md", 10, 9,
-repair]`. B's path differs from its journal, and the register says `repair`, so B replaces
-its own `Roadmap` in `Y` with `Roadmap 1`: `[[Roadmap 1]]`. Without this, `Y` would link to
-A's new note.
+repair, {Y: B's range}]`, carrying the `rw` of the write it replaces. B's register no
+longer holds B's write, and the repair carries B's `rw`, so B replaces its own `Roadmap`
+in `Y` with `Roadmap 1`: `[[Roadmap 1]]` (checked). Without this, `Y` would link to A's
+new note. Until B's mend arrives, a rename of `f:r` with link updates on A leaves `Y`'s
+link alone: B's characters in it are listed for `f:b` (the guard).
 
 **E39. A link to the old name, written during a rename.** [P1-08a]
 Before: `f:n {name ["Foo.md", ...]}`.
@@ -2385,7 +2437,19 @@ change reached T1 from the core with the `CORE` origin. Undo deletes `x`. Both t
    scratch merge.
 3. An edit that only deletes text does not bring a deleted note back.
 4. Three or more concurrent renames of one note with link rewrites are best effort (L3);
-   links written to an old name during a rename stay unresolved (L4).
+   links written to an old name during a rename stay unresolved (L4). So is a link whose
+   rename lost or was displaced, when L3 does not know the write that displaced it was
+   concurrent (a later write with a `base` not lower than its `rev`) and no other rewrite
+   is in the link: it keeps the rename's name, a single name that may not resolve. A
+   rename made again without link updates, before the first rename's mend, can leave the
+   two names of the first concurrent renames in a link: neither write that stands lists
+   them. So can a link that a rename rewrote for one file while, on another device, a
+   second file took that file's old name and was renamed with link updates: each device
+   rewrote the link for its own file, and both renames stand. The same holds for a link
+   that names no file, such as a lost rename's name kept as above, once another file
+   takes that name: a rename of that file rewrites the link, and so can the device whose
+   rename wrote it (P1-08c; the random test gives no device a name it has seen, as a
+   file's or in a link).
 5. Two different first texts of one note with the same 53-bit genesis id corrupt that
    note: about 1 in 9 * 10^15 per pair.
 6. A provisional vault keeps the first text of every note edited in the app, until it is
@@ -2408,15 +2472,17 @@ not reused.
 
 10. A rename or move of a twin made on a device that had not seen the merge, when the
     twin is not its group's keeper, is dropped: the group has its keeper's name (E5a).
+    The links the rename rewrote are mended by L3 to name the group again (P1-08c).
 11. A delete of a twin made before twins decided apart met is dropped when that twin is
     not its group's keeper, and the note comes back although no edit competed with the
     delete: the group errs toward keeping. Made on the keeper, it stands only when no
     other member holds an item past its `gone`.
-12. Before the mark that joins two twins arrives (E5a), a device can show them as two
-    notes. A rename of a link target there rewrites the same genesis link in both
-    documents: the same items are deleted, and two different items are inserted. Once
-    the group forms, the link reads both new names run together (`[[yy]]`). P1-08c
-    decides whether L3 mends it.
+
+Known limit 12 (a link rewritten in two twins before the mark that joins them read both
+new names run together once the group formed, `[[yy]]`) was fixed by P1-08c: L3 deletes
+all but one of the rename's spans in the link ([Links and renames](#links-and-renames-p1-08a)
+and [Changes made by P1-08c](#changes-made-by-p1-08c)); the number is not reused.
+
 13. On a device where a twin group's keeper is trashed and has no file, a member's file
     stands for nothing: it is removed, not moved into `.trash/`, as before P1-02e. Its
     text is in the keeper's document, and a restore writes the keeper's file from it. A
@@ -2621,8 +2687,8 @@ P1-02r ([Deletion and tombstones](#deletion-and-tombstones) and
 | P1-01a, P1-01b, P2-04 | `WriteCondition::Unchanged`; case-only renames on storage that ignores case; `StorageCaps::case_insensitive`; `FileStat` version token and file identity; a move matched by identity or content written to the entry's `name` and `parent` registers, as a rename in the app is, keeping the entry and its `first`, since step 3 of [Matching](#matching) reads them (P1-02i, P1-02s); watch coalescing; streamed SHA-256 for large attachments; cloud placeholders reported as present; the `Write` op-log rules above; on the web, files and private state in one SQLite transaction; device-local substitute names for names the OS cannot hold |
 | P1-04a | Link resolution through the view, case-insensitive as in Obsidian; unresolved links reported, including links left by L4 and by three-way renames |
 | P1-05a | Apply core updates with the `CORE` symbol origin, never `null`; leave CodeMirror's `history()` out; handle `Reset` by lineage; keep the `Y.Text` free of `\r` |
-| P1-08a | L1 to L4: segment-only rewrites replaced whole, `rw` ranges in the register, trashed and deleted notes skipped, the journal with the produced path, the L3 trigger on a changed path, each note's rewrite committed with its progress mark. Built: L1, L2, L4, `rw`, E7a, one commit for the rename and its rewrites; the journal and L3 (E37, E38) are left to P1-08c |
-| P1-08c | The journal and L3 (E37, E38). L3 also covers two cases of twin groups (E5a, after P1-02e): a renamed entry that became a member of a group whose keeper is another entry, whose rename is dropped, so that its own spans take the keeper's segment, as after a repair (Known limit 10); and a link rewritten in two twins before the mark that joins them arrived, which reads both new names run together once the group forms (Known limit 12) |
+| P1-08a | L1 to L4: segment-only rewrites replaced whole, `rw` ranges in the register, trashed and deleted notes skipped, the journal with the produced path, the L3 trigger on a changed path, each note's rewrite committed with its progress mark. Built: L1, L2, L4, `rw`, E7a, one commit for the rename and its rewrites; the journal and L3 (E37, E38) are left to P1-08c, which built them |
+| P1-08c | The journal and L3 (E37, E38). L3 also covers two cases of twin groups (E5a, after P1-02e): a renamed entry that became a member of a group whose keeper is another entry, whose rename is dropped, so that its own spans take the keeper's segment, as after a repair (Known limit 10); and a link rewritten in two twins before the mark that joins them arrived, which reads both new names run together once the group forms (Known limit 12). Built: the journal in private state, L3 with both twin cases, the carry-forward and the guard; a repair carries the replaced register's `rw` ([Changes made by P1-08c](#changes-made-by-p1-08c)) |
 | P1-02d | Built: the join as a function and its application in one transaction, local aliases, attachment conflict copies and merges (E17's alias half, E27 to E35), as in [Changes made by P1-02d](#changes-made-by-p1-02d). E35's merge is a mark. A local alias resolves first to its entry, then through that entry's twin group. An attachment twin whose bytes a device changed after the merge, before it saw the merge, is hidden with its member, and that device writes its bytes as a conflict copy, as in E34 |
 | P1-02f | Twin groups are part of the view. Written groups only grow, but the view's groups also hold merges decided and not written, which dissolve when a twin is renamed before its mark: an incremental view handles both, a mark that names an entry not arrived yet (it joins nothing until the entry comes), and a keeper switch, which gives a whole group a new path and id at once. It leaves members out of the trashed notes it looks at, and counts every member's `rw` ranges for the keeper. Built, as in [Changes made by P1-02f](#changes-made-by-p1-02f) |
 | P1-02c | Random edits, renames, moves, folder operations, deletes, outside changes, imports and (once P1-02d is merged) joins across several replicas, checking I1 to I7. Outside changes are events of one device; a folder-sync tool between devices is not modelled, since E26a (d) is a known limit. Each random insert carries a unique marker token, and I2 is checked as "every marker appears at most once". With P1-02h, attachments are created and changed in the app and outside it, twins included, and deleted to the trash and for good. Every version a device wrote is in one of that device's files at the end (its entry's, or a conflict copy's), unless the same device replaced it later, a change that saw it replaced it (its device's register of its entry, its keeper or its copy named it in the `seen` of another hash after the write), a permanent delete named it as `gone`, or a delete to the trash named it and its bytes are in that device's `.trash/` (for twins, Known limit 19). A delete counts only when the writing device saw it after the write: bytes written on an entry the device already held as deleted must stay. A write that failed but whose bytes the register names was committed, and counts. No version written once is the `blob` of two visible entries, every conflict copy holds bytes its device wrote, and every attachment shown has its bytes in a visible file of some device, unless the entry was restored while a delete for good of it named them (P4-09 fetches them), or they were removed outside the app. With P1-02l the oracle reads every delete each device holds, and a run of 10,000 must reach the resurrection, written and not, the copies of a deleted entry and of a twin member, a settled delete taken away while another hides the entry, a delete of an entry brought back, and (P1-02k) a `state` read while the write that replaced it has not arrived ([Absent registers](#absent-registers)). With P1-02p a strict run of 20,000 must also reach a `name` or `parent` read as remembered, and once every update is exchanged no device remembers a register |
@@ -3388,6 +3454,61 @@ says which inputs change which parts, and what each change invalidates.
 | 3 | The steps after the view (events, warnings, files following the view, conflict copies, the index's pending files) looked at the whole view | They look at the ids the change may have changed, and at the ids still not at their target | The same lists, in the same order |
 
 The view itself, its repairs, the vault document and the API do not change.
+
+## Changes made by P1-08c
+
+P1-08c ([#204](https://github.com/radumarias/robsidian/issues/204)) builds the journal and
+L3 ([Links and renames](#links-and-renames-p1-08a)) on the `rw` ranges P1-08a writes, with
+the two twin cases of E5a: Known limit 10's dropped rename has its links mended, and Known
+limit 12 is fixed. The row has no advisor step. The decisions the note did not make are
+below, with what was considered.
+
+| # | Was | Now | Why |
+|---|---|---|---|
+| 1 | A journal with the path the rename produced and the ids of each span | One `dm_journal` row per rename or move with rewrites (state schema version 3), keyed `file:<id>:<rev>` or `folder:<id>:<rev>`. It holds the registers the rename wrote, as written, and for each span: its note, the ids of its characters (client, clock range), the file the link names, the path it named, and the link's path as written with the span's place in it. It also holds the rewrites a repair's register listed when the rename replaced it (the guard, point 9). Written in the rename's transaction, loaded at open, dropped when no span stands and it keeps no repair's rewrites, cleared by a join | L3 compares registers (point 2). Rewriting from the link as written (point 5) needs the link and the path |
+| 2 | L3 runs when the path the view gives the entry differs from the journal's | When a register the rename wrote no longer holds its write, or its file is a member of a group whose keeper is another entry | Two concurrent renames to one name leave the path as it was, with `[[BarBar]]` in the link. A path also changes when a folder above is renamed, with nothing of this rename's to mend |
+| 3 | "Renamed later by a user who saw its rename: nothing" | A link as the rename wrote it is changed only when the rename is lost: a user's write with a `base` lower than its `rev`, or Known limit 10. A link with other rewrites in it is mended whatever displaced the rename, but only by deleting the rename's own characters or by a fill that leaves the link naming the file | Concurrent writes often have one `rev`, so a later write of the winner, which never saw the loser, has a `base` equal to the loser's `rev`. Nothing in the registers tells it from a write that saw the loser. Two names in one link always mean concurrent rewrites |
+| 4 | In E37, "if the span also holds the winner's segment, it deletes its own characters" | It replaces its own characters with what makes the link name the file with the winner's: nothing first, then each way the link's form writes the file's path whose other characters fit. If none does, it deletes them. The wait is per document, and L3 looks again at each change while it waits | The same result in E37. It also covers a link where the two rewrites are not one segment, such as a rename and a concurrent move |
+| 5 | In E38, "replaces its own characters with the repaired segment" | A repair carries the `rw` of the register it replaces. A rename whose range for a note a register that replaced it lists (a repair, or a rename that inherited it, point 9b) rewrites its own characters there from the link as it wrote it: the relinker runs on the vault as the rename left it, with the file moved to its path now. The edit must lie inside its own characters | Without it, a device cannot tell a repair of its own write from a repair of a concurrent winner's. The carried `rw` also keeps E7a for a repaired register. No format change |
+| 6 | Known limit 12 | Fixed. Spans of one rename from two notes in one link (the notes now one written group) keep one: the keeper's own document's, else the smallest note's | Both twins' rewrites are this device's, so it knows them both |
+| 7 | Known limit 10 dropped the rename and its links' meaning | The rename is still dropped. Its spans are read as lost, and take the group's name | As after a repair: no other device rewrote those links |
+| 8 | - | **Carry-forward** in L1 (rule 1 above) | Found by the random runs: the winner renames again before the loser's mend arrives, and its new rename cannot read the link that holds both names; or the loser renames while it waits. Without it, the link keeps two names |
+| 9 | - | **Guard** in L1 (rule 1 above) | Found by the random runs: after a clash repair moved one file, a rename of the clash's keeper on the other device read the repaired file's link as its own and rewrote it, before the mend arrived. The same with this device's own displaced spans. A guard from every register's `rw` broke P1-08a's property test: a rename also rewrites links to other files that its new name would take, and those are listed in its `rw` too. Guarding only the repair's register still left links of two names in the random runs: a rename of the repaired file replaced that register before the mend arrived. That rename's journal entry now keeps the repair's rewrites |
+| 9a | - | **Wait** in L1: a rename that would edit a note in which a register lists a rewrite not arrived here is refused as `busy` | Found by the random runs: a device that had the registers but not the note updates read another rename's old characters as a link to the file it moved. P1-08a already refused a rename while a live note's document had not arrived; this refuses it while a rewrite the registers list has not. The window is short once P4-08 uploads a commit's vault update with its note updates |
+| 9b | - | **Inherit** in L1, and a new rename drops this device's older entries for its entry | So that a range waiting for its rename's mend stays listed (the guard and the wait read it) after another rename replaces the register, and the rename that wrote it sees that the later rename could not rewrite it (rule "a register lists its own range"). It also keeps E7a for those characters (link-resolution.md, "Not done here"). Without link updates nothing is inherited: the user chose not to have links follow |
+| 10 | - | L3's edits have origin `sync`, like a repair's. They skip a note not visible, not here or suspended, and run when that changes | They are derived, and run on every device that made a rename. A trashed note is not edited, as L1 does not |
+| 11 | - | What each entry was last looked at with is kept in memory only: a restart looks at every entry once | A stored context would need a write after each look. The look is cheap for a rename that holds |
+
+The vault document is unchanged: no key, no field, and `meta.format` stays 4. The state
+schema becomes version 3, which adds the `dm_journal` table.
+
+Considered and not used:
+
+- **One `dm_meta` row for the whole journal**: every rename and every mend would rewrite
+  it whole. A row per entry is written alone.
+- **A row per span**: an entry's spans change together, one document at a time, and its
+  key would need the span's ids.
+- **Recording in the entry the write it lost to**, so that a lost rename stays lost after
+  a later write: a change of the journal for the case of Known limit 4 that only a rename
+  without link updates reaches.
+- **Reading the order of two register writes from the Yjs map items** (which item a write
+  replaced): `yrs` keeps an item's origin private.
+- **Looking again whenever a note's text changes**: a leftover span would have the note's
+  document read again at each edit. The wait covers the rewrites the registers list.
+
+Tests (`vault::tests::mend`): `e37_concurrent_renames_that_both_rewrote_one_link`,
+`e38_a_clash_repair_moves_a_renamed_note`,
+`a_rename_of_a_repaired_note_keeps_the_repairs_rewrite_guarded`,
+`e05a_a_dropped_renames_links_take_the_keepers_name`,
+`a_link_rewritten_in_two_twins_before_their_mark_holds_one_name`,
+`a_second_rename_carries_the_first_ones_rewrite_forward`,
+`a_rename_while_waiting_carries_the_lost_rewrite_forward`,
+`the_journal_survives_a_restart`, and
+`random_concurrent_renames_leave_no_link_with_two_names` (two devices rename three linked
+notes to new names, or to names the other device used that this one has not seen, so
+renames meet and clash, and exchange at random, whole or the vault documents alone; 200
+runs by default, `ROBSIDIAN_MEND_RUNS` and `ROBSIDIAN_MEND_START` set the runs; runs 0 to
+29,999 pass).
 
 ## Advisor review
 

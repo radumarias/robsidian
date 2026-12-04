@@ -223,7 +223,9 @@ the rename is written:
 
 1. **Every live note's document must be here** (L1). A note whose document has not arrived
    (an attached vault before its first download) makes the rename fail with `busy`,
-   retryable, as a delete does. Notes held as bytes have no text and are skipped.
+   retryable, as a delete does. Notes held as bytes have no text and are skipped. So does
+   a note to edit in which a register lists a rewrite that has not arrived yet (P1-08c):
+   the note could still hold the characters that rewrite replaced.
 2. **Candidates come from the index** (P1-04a): the notes with a `link` row whose `key` is
    the old or new name key of a moved file (or `.`/`..`), the notes whose index rows are
    still pending, and the moved notes. Before the first index build, or if the query
@@ -263,14 +265,14 @@ A device that receives a rename never rewrites (L2): rewriting happens only in t
 
 ### Not done here
 
-- **The journal and the L3 fixes** (document-model.md, E37, E38): when this device's rename
-  loses to a concurrent rename or is moved by a clash repair, its own inserted characters
-  should be replaced with the winner's segment. Both need sync to happen at all (P4); the
-  `rw` ranges they rely on are written from now on, so the journal and L3 can be added
-  without a format change. Until then, after two concurrent renames that both rewrote one
-  link, that link can read `[[BarBaz]]` and show as unresolved (the case the note's E37
-  describes before L3). Row P1-08c, before P4's sync is switched on (P4-08 needs it).
+- **The journal and the L3 fixes** (document-model.md, E37, E38) were added by P1-08c:
+  when this device's rename loses to a concurrent rename or is moved by a clash repair,
+  its own inserted characters are mended (document-model.md, "Links and renames" and
+  "Changes made by P1-08c"). With them come two rules for the rename itself: it carries
+  this device's waiting rewrites of the moved file forward, and it leaves alone a link
+  that holds a rewrite made for another visible file.
 - **Reference-style Markdown links** are stranded, as above.
 - `rw` keeps only the last rename's ranges on a register: a note rewritten by an earlier
   rename of the same file, and deleted concurrently with it, can still come back after a
-  second rename overwrote that register. Rare, and it only brings a note back.
+  second rename overwrote that register. Rare, and it only brings a note back. A clash
+  repair keeps the `rw` of the register it replaces (P1-08c).
