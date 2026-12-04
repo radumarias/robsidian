@@ -46,12 +46,10 @@ export interface PickerProps<T> {
 export function Picker<T>({ label, placeholder, testId, query, onQuery, items, itemKey, render, onChoose, onClose, empty, footer }: PickerProps<T>) {
   const [index, setIndex] = useState(0);
   const list = useRef<HTMLUListElement>(null);
-  const before = useRef<Element | null>(null);
+  // Read while rendering: the input's `autoFocus` has moved the focus by the time an effect runs.
+  const [before] = useState<{ current: Element | null }>(() => ({ current: typeof document === "undefined" ? null : document.activeElement }));
   const id = useId();
 
-  useEffect(() => {
-    before.current = document.activeElement;
-  }, []);
   const current = Math.min(index, Math.max(0, items.length - 1));
   useEffect(() => {
     list.current?.children[current]?.scrollIntoView?.({ block: "nearest" });

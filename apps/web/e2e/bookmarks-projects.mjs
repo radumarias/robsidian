@@ -40,8 +40,8 @@ try {
     await left.getByRole("button", { name: `Bookmark ${title}`, exact: true }).click();
   }
   await openFromTree(page, "Projects/Robsidian.md"); // opens a tab
-  await page.getByRole("tablist").getByRole("button", { name: "Bookmark Robsidian" }).click();
-  await page.getByRole("tablist").getByRole("button", { name: "Remove bookmark Robsidian" }).waitFor();
+  await page.getByRole("tablist").getByRole("button", { name: "Bookmark Robsidian", includeHidden: true }).click();
+  await page.getByRole("tablist").getByRole("button", { name: "Remove bookmark Robsidian", includeHidden: true }).waitFor();
 
   // The Bookmarks panel lists them, favourites at the top level.
   await page.getByRole("button", { name: "Bookmarks", exact: true }).click();
@@ -131,7 +131,7 @@ try {
   await page.getByRole("button", { name: "Files", exact: true }).click();
   assert.equal(await left.getByTestId("project-scope").textContent(), "Project: Journal");
   assert.deepEqual(await rowPaths(page), ["Daily", "Daily/2026-12-02.md"]);
-  assert.equal(await page.getByRole("tablist").getByRole("button", { name: "Remove bookmark Welcome" }).count(), 1, "tab star is on after reload");
+  assert.equal(await page.getByRole("tablist").getByRole("button", { name: "Remove bookmark Welcome", includeHidden: true }).count(), 1, "tab star is on after reload");
 
   // Deactivate, then delete the project.
   await page.getByRole("button", { name: "Projects", exact: true }).click();

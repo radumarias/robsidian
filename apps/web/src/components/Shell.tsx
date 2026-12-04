@@ -7,6 +7,7 @@ import { anyDirty, installDropTarget, installSingleFileSource } from "../singlef
 import { installFileTree } from "../filetree/index.ts";
 import { listPanes } from "../layout/model.ts";
 import { isSingleFilePath } from "../singlefile/files.ts";
+import { ErrorReportNotice } from "../errors/ErrorReports.tsx";
 import { PaneTree } from "./PaneTree.tsx";
 import { SettingsDialog } from "./SettingsDialog.tsx";
 import { Sidebar } from "./Sidebar.tsx";
@@ -92,6 +93,7 @@ export function Shell() {
         </main>
         <Sidebar side="right" />
       </div>
+      <ErrorReportNotice onView={() => void runCommand("app:open-settings")} />
       {overlay === "settings" && <SettingsDialog onClose={closeOverlay} />}
       {overlay === "palette" && <CommandPalette />}
       {overlay === "switcher" && <QuickSwitcher />}

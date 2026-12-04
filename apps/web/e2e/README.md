@@ -46,6 +46,16 @@ node e2e/passkey-lock.mjs`. Preview hosts of pull requests do not offer passkeys
 script fails there. The lock is an access gate, not encryption: notes stay unencrypted at
 rest until Phase 4.
 
+`a11y-audit.mjs` is P5-09a's check ([docs/design/hardening.md](../../../docs/design/hardening.md)): axe-core
+(`@axe-core/playwright`) runs the WCAG 2.1 A and AA rules over the first-run vault picker, the open vault with a
+note in the editor, every built-in panel of both sidebars, the command palette, the quick switcher, settings and the
+error notice, in light and in dark and in each colour palette, and fails on any violation. It also drives the
+panels and dialogs with the keyboard (focus lands in a dialog and returns when it closes).
+
+`error-report.mjs` is P5-09a's other check: with a note of a distinctive title, path and text open, errors that
+quote all three are thrown; the report in Settings holds none of it, has only the allow-listed fields, is not stored
+and nothing leaves the origin.
+
 ## Locally
 
 ```sh
