@@ -21,10 +21,12 @@ use robsidian_core::api::{
     PROTOCOL_VERSION, PropertyEntry, PropertyKind, PropertyLink, PropertyOp, PropertyValue,
     ProposalId, ProposedEdit, QueryError, QueryErrorKind, QueryOrder, QueryReply, QueryRequest,
     RenameOptions, Reply, Request, RequestId, Resolution, ResolvedTarget, Role, SearchHit,
-    ServerMessage, SessionId, Snippet, SnippetMark, Span, StorageCaps, StorageSpec, SubscriptionId,
-    SuggestionKind, TabMessage, Tag, TagCount, Task, TaskRef, TextEdit, Timestamp, UploadId,
-    VaultGraph, VaultId, VaultInfo, VaultOptions, VaultPath, VaultState, VaultSummary,
+    ServerMessage, SessionId, Snippet, SnippetMark, Span, StatusType, StorageCaps, StorageSpec,
+    SubscriptionId, SuggestionKind, TabMessage, Tag, TagCount, Task, TaskFields, TaskRef, TaskRow,
+    TextEdit, Timestamp, UploadId, VaultGraph, VaultId, VaultInfo, VaultOptions, VaultPath,
+    VaultState, VaultSummary,
 };
+use robsidian_core::markdown::{OnCompletion, Priority};
 use ts_rs::{Config, TS};
 
 const LIST: &str = include_str!("../../../docs/design/core-api-types.txt");
@@ -94,6 +96,11 @@ macro_rules! for_each_type {
             SnippetMark,
             TagCount,
             TaskRef,
+            TaskRow,
+            TaskFields,
+            Priority,
+            StatusType,
+            OnCompletion,
             VaultGraph,
             // Kanban boards (P5-04b)
             KanbanBoard,

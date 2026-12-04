@@ -53,6 +53,10 @@ PropertyValue
 Span
 Tag
 Task
+TaskFields
+Priority
+StatusType
+OnCompletion
 
 # Index queries (P1-04b)
 AliasRef
@@ -69,6 +73,7 @@ Snippet
 SnippetMark
 TagCount
 TaskRef
+TaskRow
 VaultGraph
 
 # Kanban boards (P5-04b)

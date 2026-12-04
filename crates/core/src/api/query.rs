@@ -7,6 +7,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::{FileId, Heading, LinkKind, LinkOrigin, LinkTarget, Span, Task, VaultPath};
+use crate::markdown::{StatusType, TaskFields};
 
 /// A file by id and where it is now.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -93,6 +94,23 @@ pub struct TaskRef {
     pub path: VaultPath,
     /// The task; its span is in the note's text.
     pub task: Task,
+}
+
+/// A task with what its line says (row P5-03b): a [`TaskRef`] and the Tasks plugin's fields.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct TaskRow {
+    /// The note.
+    pub id: FileId,
+    /// Where it is.
+    pub path: VaultPath,
+    /// The task; its span is in the note's text.
+    pub task: Task,
+    /// What the status character means.
+    pub status_type: StatusType,
+    /// The dates, priority, tags and recurrence of the line.
+    pub fields: TaskFields,
 }
 
 /// A range of a [`Snippet`]'s text that matched.

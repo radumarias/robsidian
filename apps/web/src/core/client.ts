@@ -36,6 +36,7 @@ import {
   type SubscriptionId,
   type TagCount,
   type TaskRef,
+  type TaskRow,
   type VaultGraph,
 } from "./protocol.gen.ts";
 
@@ -234,6 +235,19 @@ export class CoreClient {
   }
 
   /** Full-text search: words that must all match as the start of a word, and "quoted phrases". */
+  /** Every task of the vault with its parsed fields (row P5-03b). */
+  async taskRows(options?: RequestOptions): Promise<TaskRow[]> {
+    return (await this.request<"taskRows">({ type: "taskRows" }, options)).value;
+  }
+
+  /**
+   * Sets one task line's status character as a normal edit of the note. Rejects with
+   * `conflict`/`taskChanged` when the line is no longer that task.
+   */
+  async taskSetStatus(id: FileId, line: number, text: string, status: string, options?: RequestOptions): Promise<TaskRow[]> {
+    return (await this.request<"taskSetStatus">({ type: "taskSetStatus", id, line, text, status }, options)).value;
+  }
+
   async search(query: string, limit = 50, options?: RequestOptions): Promise<SearchHit[]> {
     return (await this.request<"search">({ type: "search", query, limit }, options)).value;
   }

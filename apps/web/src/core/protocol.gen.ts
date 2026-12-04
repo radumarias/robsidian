@@ -882,6 +882,110 @@ path: VaultPath,
 task: Task, };
 
 /**
+ * A task with what its line says (row P5-03b): a [`TaskRef`] and the Tasks plugin's fields.
+ */
+export type TaskRow = { 
+/**
+ * The note.
+ */
+id: FileId, 
+/**
+ * Where it is.
+ */
+path: VaultPath, 
+/**
+ * The task; its span is in the note's text.
+ */
+task: Task, 
+/**
+ * What the status character means.
+ */
+statusType: StatusType, 
+/**
+ * The dates, priority, tags and recurrence of the line.
+ */
+fields: TaskFields, };
+
+/**
+ * What a task line says, apart from where it is in the note.
+ *
+ * Dates are `YYYY-MM-DD` strings, so they sort in date order.
+ */
+export type TaskFields = { 
+/**
+ * The text left after the signifiers are taken out. Hashtags stay, after the text.
+ */
+description: string, 
+/**
+ * The hashtags of the description, without `#`.
+ */
+tags: Array<string>, 
+/**
+ * The priority.
+ */
+priority: Priority, 
+/**
+ * `➕` or `created::`.
+ */
+created: string | null, 
+/**
+ * `🛫` or `start::`.
+ */
+start: string | null, 
+/**
+ * `⏳` (or `⌛`) or `scheduled::`.
+ */
+scheduled: string | null, 
+/**
+ * `📅` (or `📆`, `🗓`) or `due::`.
+ */
+due: string | null, 
+/**
+ * `✅` or `completion::`.
+ */
+done: string | null, 
+/**
+ * `❌` or `cancelled::`.
+ */
+cancelled: string | null, 
+/**
+ * The rule after `🔁` or `repeat::`, as written, such as `every week when done`.
+ */
+recurrence: string | null, 
+/**
+ * `🏁` or `onCompletion::`. `None` when absent or not `keep` or `delete`.
+ */
+onCompletion: OnCompletion | null, 
+/**
+ * `🆔` or `id::`.
+ */
+id: string | null, 
+/**
+ * The ids after `⛔` or `dependsOn::`.
+ */
+dependsOn: Array<string>, };
+
+/**
+ * A task's priority, from `Lowest` to `Highest`. A task with no priority is `Normal`.
+ *
+ * The order follows the Tasks plugin: `Highest` first when sorting by urgency.
+ */
+export type Priority = "lowest" | "low" | "normal" | "medium" | "high" | "highest";
+
+/**
+ * What a task's status character means.
+ *
+ * Follows the Tasks plugin's default statuses: a space is to do, `x` is done, `/` is in
+ * progress and `-` is cancelled. A character it does not know counts as to do.
+ */
+export type StatusType = "todo" | "inProgress" | "done" | "cancelled";
+
+/**
+ * What happens to a task when it is completed, from `🏁` or `[onCompletion:: ...]`.
+ */
+export type OnCompletion = "keep" | "delete";
+
+/**
  * The vault as a graph: the answer to `graph`.
  *
  * Nodes are the vault's files in path order, then the unresolved targets by name; edges
@@ -1877,7 +1981,7 @@ detail: string | null, };
  * | `notFound` | `file`, `folder`, `session`, `subscription`, `vault`, `upload`, `proposal` |
  * | `alreadyExists` | `file`, `folder`, `vault` |
  * | `invalid` | `pathEmpty`, `pathSegment`, `pathNotUtf8`, `idMalformed`, `notANote`, `updateMalformed`, `badMessage`, `vaultMismatch`, `notADirectory`, `isADirectory`, `notEmpty`, `pathRejected`, `nameTooLong`, `nameCollision`, `notABoard`, `badBoardEdit`, `badPropertyEdit`, `editNotFound`, `editAmbiguous`, `editOverlap`, `editNoChange`, `editTooLarge`, `keyReused` |
- * | `conflict` | `changedInStorage`, `lineageChanged`, `boardChanged`, `proposalStale`, `conflictCopy`, `collisionRenamed`, `resurrected`, `massDeleteHeld` |
+ * | `conflict` | `changedInStorage`, `lineageChanged`, `boardChanged`, `taskChanged`, `proposalStale`, `conflictCopy`, `collisionRenamed`, `resurrected`, `massDeleteHeld` |
  * | `unsupported` | `unknownRequest`, `capability`, `protocolVersion` |
  * | `denied` | `readOnlyVault`, `permissionLost`, `permissionDenied`, `notEditable`, `outOfReach`, `tooManyProposals` |
  * | `closed` | `vaultClosed` |
@@ -1891,7 +1995,7 @@ detail: string | null, };
  * `conflictCopy`, `collisionRenamed`, `resurrected` and `massDeleteHeld` only ride on a
  * `Warning` event: no request fails with them.
  */
-export type ErrorCode = "file" | "folder" | "session" | "subscription" | "vault" | "upload" | "proposal" | "pathEmpty" | "pathSegment" | "pathNotUtf8" | "idMalformed" | "notANote" | "updateMalformed" | "badMessage" | "vaultMismatch" | "notADirectory" | "isADirectory" | "notEmpty" | "pathRejected" | "nameTooLong" | "nameCollision" | "notABoard" | "badBoardEdit" | "badPropertyEdit" | "editNotFound" | "editAmbiguous" | "editOverlap" | "editNoChange" | "editTooLarge" | "keyReused" | "changedInStorage" | "lineageChanged" | "boardChanged" | "proposalStale" | "conflictCopy" | "collisionRenamed" | "resurrected" | "massDeleteHeld" | "unknownRequest" | "capability" | "protocolVersion" | "readOnlyVault" | "permissionLost" | "permissionDenied" | "notEditable" | "outOfReach" | "tooManyProposals" | "vaultClosed" | "vaultInUse" | "leaderChanged" | "cancelled" | "io" | "quotaExceeded" | "noSpace" | "locked" | "yjsUpdate" | "pathMap" | "stateStore" | "bug" | "panic" | "other";
+export type ErrorCode = "file" | "folder" | "session" | "subscription" | "vault" | "upload" | "proposal" | "pathEmpty" | "pathSegment" | "pathNotUtf8" | "idMalformed" | "notANote" | "updateMalformed" | "badMessage" | "vaultMismatch" | "notADirectory" | "isADirectory" | "notEmpty" | "pathRejected" | "nameTooLong" | "nameCollision" | "notABoard" | "badBoardEdit" | "badPropertyEdit" | "editNotFound" | "editAmbiguous" | "editOverlap" | "editNoChange" | "editTooLarge" | "keyReused" | "changedInStorage" | "lineageChanged" | "boardChanged" | "taskChanged" | "proposalStale" | "conflictCopy" | "collisionRenamed" | "resurrected" | "massDeleteHeld" | "unknownRequest" | "capability" | "protocolVersion" | "readOnlyVault" | "permissionLost" | "permissionDenied" | "notEditable" | "outOfReach" | "tooManyProposals" | "vaultClosed" | "vaultInUse" | "leaderChanged" | "cancelled" | "io" | "quotaExceeded" | "noSpace" | "locked" | "yjsUpdate" | "pathMap" | "stateStore" | "bug" | "panic" | "other";
 
 /**
  * The kind of an error. A client treats a kind it does not know as `internal`.
@@ -2037,7 +2141,11 @@ value: QueryReply, } | { "type": "graph",
 /**
  * The graph.
  */
-value: VaultGraph, } | { "type": "kanbanBoard", 
+value: VaultGraph, } | { "type": "taskRows", 
+/**
+ * The tasks.
+ */
+value: Array<TaskRow>, } | { "type": "kanbanBoard", 
 /**
  * The board.
  */
@@ -2268,7 +2376,23 @@ id: FileId, } | { "type": "tasks",
 /**
  * The note; `null` for every note.
  */
-id: FileId | null, } | { "type": "search", 
+id: FileId | null, } | { "type": "taskRows" } | { "type": "taskSetStatus", 
+/**
+ * The note.
+ */
+id: FileId, 
+/**
+ * The 1-based line of the task.
+ */
+line: number, 
+/**
+ * The task's text after the checkbox, as read.
+ */
+text: string, 
+/**
+ * The new status character: a space, `x`, `/` or `-`.
+ */
+status: string, } | { "type": "search", 
 /**
  * The query.
  */
@@ -2543,6 +2667,8 @@ export const REQUESTS = {
   aliases: { reply: "aliasRefs", class: "read", editorHost: false },
   outline: { reply: "headings", class: "read", editorHost: false },
   tasks: { reply: "taskRefs", class: "read", editorHost: false },
+  taskRows: { reply: "taskRows", class: "read", editorHost: false },
+  taskSetStatus: { reply: "taskRows", class: "write", editorHost: false },
   search: { reply: "searchHits", class: "read", editorHost: false },
   query: { reply: "queryResult", class: "read", editorHost: false },
   graph: { reply: "graph", class: "read", editorHost: false },

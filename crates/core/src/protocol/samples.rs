@@ -19,10 +19,10 @@ use crate::api::{
     QueryError, QueryErrorKind, QueryOrder, QueryReply, QueryRequest, RenameOptions, Reply,
     Request, RequestId, Resolution, ResolvedTarget, Role, SearchHit, ServerMessage, SessionId,
     Snippet, SnippetMark, Span, StorageCaps, StorageSpec, SubscriptionId, SuggestionKind,
-    TabMessage, TagCount, TaskRef, TextEdit, Timestamp, UploadId, VaultGraph, VaultId, VaultInfo,
-    VaultOptions, VaultPath, VaultState, VaultSummary,
+    TabMessage, TagCount, TaskRef, TaskRow, TextEdit, Timestamp, UploadId, VaultGraph, VaultId,
+    VaultInfo, VaultOptions, VaultPath, VaultState, VaultSummary,
 };
-use crate::markdown::{NoteMetadata, PropertyValue, parse_note};
+use crate::markdown::{NoteMetadata, PropertyValue, StatusType, parse_note, parse_task_text};
 
 /// A note that fills every part of [`NoteMetadata`]: properties of every value kind
 /// (a nested map, a list, an integer, a fraction, a boolean, a null, a date), tags, links,
@@ -373,6 +373,13 @@ pub fn requests() -> Vec<Request> {
         },
         Request::Outline { id: file_id() },
         Request::Tasks { id: None },
+        Request::TaskRows,
+        Request::TaskSetStatus {
+            id: file_id(),
+            line: 4,
+            text: "call Ana 📅 2026-12-10".to_owned(),
+            status: 'x',
+        },
         Request::Search {
             query: "\"to do\" 会議".to_owned(),
             limit: 50,
@@ -556,6 +563,19 @@ pub fn replies() -> Vec<Reply> {
                 .map(|task| TaskRef {
                     id: file_id(),
                     path: path("Notes/a.md"),
+                    task,
+                })
+                .collect(),
+        },
+        Reply::TaskRows {
+            value: note_metadata()
+                .tasks
+                .into_iter()
+                .map(|task| TaskRow {
+                    id: file_id(),
+                    path: path("Notes/a.md"),
+                    status_type: StatusType::of(task.status),
+                    fields: parse_task_text(&task.text),
                     task,
                 })
                 .collect(),

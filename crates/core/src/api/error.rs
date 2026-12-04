@@ -50,7 +50,7 @@ pub enum ErrorKind {
 /// | `notFound` | `file`, `folder`, `session`, `subscription`, `vault`, `upload`, `proposal` |
 /// | `alreadyExists` | `file`, `folder`, `vault` |
 /// | `invalid` | `pathEmpty`, `pathSegment`, `pathNotUtf8`, `idMalformed`, `notANote`, `updateMalformed`, `badMessage`, `vaultMismatch`, `notADirectory`, `isADirectory`, `notEmpty`, `pathRejected`, `nameTooLong`, `nameCollision`, `notABoard`, `badBoardEdit`, `badPropertyEdit`, `editNotFound`, `editAmbiguous`, `editOverlap`, `editNoChange`, `editTooLarge`, `keyReused` |
-/// | `conflict` | `changedInStorage`, `lineageChanged`, `boardChanged`, `proposalStale`, `conflictCopy`, `collisionRenamed`, `resurrected`, `massDeleteHeld` |
+/// | `conflict` | `changedInStorage`, `lineageChanged`, `boardChanged`, `taskChanged`, `proposalStale`, `conflictCopy`, `collisionRenamed`, `resurrected`, `massDeleteHeld` |
 /// | `unsupported` | `unknownRequest`, `capability`, `protocolVersion` |
 /// | `denied` | `readOnlyVault`, `permissionLost`, `permissionDenied`, `notEditable`, `outOfReach`, `tooManyProposals` |
 /// | `closed` | `vaultClosed` |
@@ -120,6 +120,8 @@ pub enum ErrorCode {
     LineageChanged,
     /// A board edit was made against a revision the note has moved on from.
     BoardChanged,
+    /// A task edit found no such task on its line: the note changed since the row was read.
+    TaskChanged,
     /// A proposed edit cannot be accepted: the note changed where it applies. The stale
     /// hunks' indexes are in `detail`.
     ProposalStale,
@@ -207,6 +209,7 @@ impl ErrorCode {
             Self::ChangedInStorage => "changedInStorage",
             Self::LineageChanged => "lineageChanged",
             Self::BoardChanged => "boardChanged",
+            Self::TaskChanged => "taskChanged",
             Self::ProposalStale => "proposalStale",
             Self::ConflictCopy => "conflictCopy",
             Self::CollisionRenamed => "collisionRenamed",

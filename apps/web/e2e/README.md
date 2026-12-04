@@ -12,6 +12,11 @@ between lanes changes only its own lines in the note, and the file still parses 
 back through the core). It also drags a card into the Complete lane and a lane, checks a card, adds one,
 and compares the Markdown source with the board's text.
 
+`task-views.mjs` is P5-03b's check: a fixture vault with tasks in three notes is listed in the Tasks panel;
+filtering by status and due date (before, on, after) gives the exact list, as do priority, tag, path and
+free text (words and a query), grouping by due date works, a click opens the note on the task's line, and a
+toggled checkbox changes the note's text only in that line (read back through the core).
+
 `review-edits.mjs` is P3-09's check: a proposal with three hunks (made through the worker protocol's
 `proposeEdit`, since the agent loop is not built) is reviewed in the "Review edits" panel. One hunk is
 ticked and accepted and the note is the base plus exactly that hunk; Ctrl-Z in the editor takes it back

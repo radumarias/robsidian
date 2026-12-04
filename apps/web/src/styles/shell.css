@@ -1959,4 +1959,67 @@ input {
   font-size: 0.85em;
   overflow-wrap: anywhere;
   color: var(--text-muted);
+/* Tasks panel (P5-03b). */
+.tasks-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-height: 0;
+}
+.tasks-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  font-size: 0.85em;
+}
+.tasks-filters label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.tasks-filters input[type="text"] {
+  flex: 1 1 70px;
+  min-width: 0;
+}
+.tasks-list {
+  overflow-y: auto;
+}
+.tasks-group-title {
+  margin: 8px 0 2px;
+  font-size: 0.8em;
+  font-weight: 600;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+.tasks-group ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.task-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 6px;
+  padding: 2px 0;
+}
+.task-text {
+  flex: 1 1 120px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.task-text:hover {
+  text-decoration: underline;
+}
+.task-meta {
+  display: inline-flex;
+  gap: 8px;
+  font-size: 0.8em;
 }
