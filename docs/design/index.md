@@ -326,6 +326,7 @@ UTF-16 code units, `line` is 1-based.
 | `outline(id)` (`outline`) | `Heading[]` (`level`, plain `text`, `span`) | `heading WHERE note = ? ORDER BY start` |
 | `tasks(id?)` (`tasks`) | `TaskRef[]` `{ id, path, task }` by path, then position | `task` joined to `file` |
 | `search(query, limit)` (`search`) | `SearchHit[]` `{ id, path, title, snippet }`, best first, at most 500 | `fts` and `fts_cjk`; see below |
+| `graph(options)` (`graph`) | `VaultGraph` `{ nodes, edges }` (P5-06): files in path order, then unresolved targets by name; edges by `(source, target)` with `links` and `embeds` counts | `file` and `link`, counted in Rust (`index/graph.rs`); see "The graph" below |
 
 Decisions:
 
@@ -353,7 +354,8 @@ Decisions:
 - The query language is deliberately small, P5-01 owns the real one: words separated by
   spaces, all of which must match, each as the **start of a word** (`gra` finds `Grace`),
   and `"quoted phrases"` that match as written. A query with no word in it finds nothing.
-  Operators (`tag:`, `-word`, `OR`, regular expressions) are P5-01's.
+  Operators (`tag:`, `-word`, `OR`, regular expressions) are P5-01's:
+  [query-language.md](query-language.md).
 - Text is split into runs of scripts without spaces and the rest. The rest becomes an FTS5
   query on `fts` (the name and the whole text; case and diacritics do not matter: `cafe`
   finds `Café`). Each run goes to `fts_cjk`: `MATCH` from three characters, `LIKE` below.
@@ -388,6 +390,27 @@ A note that links to the target and also mentions it in plain text is listed for
 plain text, one mention at a time. Not matched: spellings that differ only in Unicode
 normalization (the scan folds case, not NFC), and text inside code blocks is not left out.
 
+### The graph
+
+`graph(options)` (row P5-06) is what the graph view draws: the vault's files and the links
+between them, computed from `file` and `link` in one pass and never stored.
+
+1. **Nodes.** Every note, in path order; attachments (any file that is not a note) when
+   `showAttachments` is set; then one node per unresolved link name, by name key, when
+   `showUnresolved` is set. Links to one missing name written in several ways (`[[Ghost]]`,
+   `[[ghost]]`, `[[Folder/Ghost]]`) are one node, labelled with the smallest spelling.
+2. **Edges.** One per (note, target) pair, directed, with `links` (body links and property
+   links) and `embeds` counted apart. A note's link to itself is not an edge. An edge needs
+   both ends shown.
+3. **Orphans.** After the filters above, a node with no edge is an orphan; `showOrphans`
+   off drops it. A note whose only links go to hidden attachments or unresolved names is an
+   orphan too, as in Obsidian.
+4. **Tag filter.** `tag` keeps the notes that use the tag or a nested tag (the rule of
+   `files_with_tag`), and what they link to; edges from or to other notes go.
+5. **Order.** Nodes as in 1, edges by `(source, target)`: the same vault and options give
+   the same bytes. Obsidian's "Tags" nodes, "Existing files only" and search filter are not
+   modelled; "Existing files only" is `showUnresolved: false`.
+
 ### How it is checked
 
 `fixtures/vaults/expected-queries.json` holds what Obsidian shows for the sample vault,
@@ -401,6 +424,7 @@ how each part was derived), and `expected-links.json` gives the link relation:
 | Outlines of 9 notes (one empty) (levels, plain text, lines, UTF-16 spans); aliases of the vault; tasks of 4 notes (and one empty) with status, depth and line; mentions of 4 notes | same |
 | Search: 23 queries as sets of notes (diacritics, phrases, prefixes, scripts without spaces, mixed, empty); snippets and marks; limit and ranking | same |
 | Edits, renames, deletes and a reopen change the answers as they should | same |
+| The graph of the sample vault against `expected-links.json`: every edge of the table, with its link and embed counts, and nothing else; the nodes; the filters; orphans, unresolved names and tags in a small vault (P5-06) | `cargo test -p robsidian-core --lib links::tests::graph` |
 | The requests through the dispatcher | `cargo test -p robsidian-core --lib protocol::vault_tests::index_queries` |
 | The queries on the browser's SQLite (FTS5 `snippet`, `bm25`, trigram) | `scripts/test-wasm-browser.sh --test index_browser` |
 | The typed client | `pnpm vitest run src/core/client.test.ts` in `apps/web` |

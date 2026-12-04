@@ -1,0 +1,14 @@
+{
+  "name": "p0-s2-browser-agent",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "bundle": "esbuild web/src/worker.js --bundle --format=esm --target=es2022 --outfile=web/build/worker.js"
+  },
+  "dependencies": {
+    "@mlc-ai/web-llm": "0.2.89"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  }
+}

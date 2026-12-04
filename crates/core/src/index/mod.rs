@@ -11,6 +11,7 @@
 //! connection through `Vault::query_index`.
 
 mod cjk;
+pub(crate) mod graph;
 mod keys;
 pub(crate) mod query;
 mod resolve;

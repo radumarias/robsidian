@@ -17,6 +17,8 @@ pub(crate) struct Body {
     pub block_ids: Vec<BlockId>,
     pub callouts: Vec<Callout>,
     pub tasks: Vec<Task>,
+    /// For each task, the index in `tasks` of the nearest task it is nested in.
+    pub task_parents: Vec<Option<usize>>,
 }
 
 /// The text of a node and its children with inline markup removed.
@@ -225,6 +227,19 @@ impl Walker<'_, '_> {
             .skip(1)
             .filter(|a| matches!(a.data().value, NodeValue::Item(_) | NodeValue::TaskItem(_)))
             .count();
+        // An enclosing task is always seen first, and starts on its own line.
+        let parent = node
+            .ancestors()
+            .skip(1)
+            .find(|a| matches!(a.data().value, NodeValue::TaskItem(_)))
+            .and_then(|a| {
+                let line = self
+                    .map
+                    .range(a.data().sourcepos)
+                    .map(|(s, _)| self.map.line_of(s))?;
+                self.body.tasks.iter().rposition(|t| t.span.line == line)
+            });
+        self.body.task_parents.push(parent);
         self.body.tasks.push(Task {
             status,
             checked: status != ' ',

@@ -640,6 +640,80 @@ id: FileId,
 path: VaultPath, };
 
 /**
+ * A directed edge: one note's links to one target, counted.
+ */
+export type GraphEdge = { 
+/**
+ * The index in [`VaultGraph::nodes`] of the note that links.
+ */
+source: number, 
+/**
+ * The index of what it links to.
+ */
+target: number, 
+/**
+ * Links and property links from `source` to `target`.
+ */
+links: number, 
+/**
+ * Embeds (`![[...]]`) from `source` to `target`.
+ */
+embeds: number, };
+
+/**
+ * One node of the vault graph.
+ */
+export type GraphNode = { 
+/**
+ * What the node is.
+ */
+kind: GraphNodeKind, 
+/**
+ * The file; `null` for an unresolved target.
+ */
+id: FileId | null, 
+/**
+ * Where it is; `null` for an unresolved target.
+ */
+path: VaultPath | null, 
+/**
+ * The name to draw: a note's file name without `.md`, an attachment's file name, or
+ * the target as written (the smallest spelling in path order when several are alike).
+ */
+label: string, };
+
+/**
+ * What a [`GraphNode`] stands for.
+ */
+export type GraphNodeKind = "note" | "attachment" | "unresolved";
+
+/**
+ * What the graph shows and hides: Obsidian's graph filters that cost nothing to apply.
+ *
+ * Every filter acts on the nodes that would be shown; a note left with no edge after the
+ * others have run is an orphan.
+ */
+export type GraphOptions = { 
+/**
+ * Keep nodes that have no edge. Obsidian's "Orphans".
+ */
+showOrphans: boolean, 
+/**
+ * Show link targets that are no file, as nodes of their own. The opposite of
+ * Obsidian's "Existing files only".
+ */
+showUnresolved: boolean, 
+/**
+ * Show attachments that notes link or embed. Obsidian's "Attachments".
+ */
+showAttachments: boolean, 
+/**
+ * Only notes that use this tag (with or without `#`) or a tag nested under it, and
+ * what they link to. `null` for every note.
+ */
+tag: string | null, };
+
+/**
  * Where in a note a link was found.
  */
 export type LinkOrigin = "link" | "embed" | "property";
@@ -806,6 +880,23 @@ path: VaultPath,
  * The task; its span is in the note's text.
  */
 task: Task, };
+
+/**
+ * The vault as a graph: the answer to `graph`.
+ *
+ * Nodes are the vault's files in path order, then the unresolved targets by name; edges
+ * are in `(source, target)` order. A note's link to itself is not an edge. The same
+ * vault and options always give the same graph.
+ */
+export type VaultGraph = { 
+/**
+ * The nodes.
+ */
+nodes: Array<GraphNode>, 
+/**
+ * The edges, by index into `nodes`.
+ */
+edges: Array<GraphEdge>, };
 
 /**
  * What became of the `#heading` or `#^block` part of a link.
@@ -1621,7 +1712,11 @@ value: Array<TaskRef>, } | { "type": "searchHits",
 /**
  * The hits.
  */
-value: Array<SearchHit>, } | { "type": "resolvedTargets", 
+value: Array<SearchHit>, } | { "type": "graph", 
+/**
+ * The graph.
+ */
+value: VaultGraph, } | { "type": "resolvedTargets", 
 /**
  * One per target asked about, in order.
  */
@@ -1844,7 +1939,11 @@ query: string,
 /**
  * Most hits to return (500 at most).
  */
-limit: number, } | { "type": "resolveLinks", 
+limit: number, } | { "type": "graph", 
+/**
+ * What to show and hide.
+ */
+options: GraphOptions, } | { "type": "resolveLinks", 
 /**
  * The note the links are written in; the rules prefer its own folder.
  */
@@ -2048,6 +2147,7 @@ export const REQUESTS = {
   outline: { reply: "headings", class: "read", editorHost: false },
   tasks: { reply: "taskRefs", class: "read", editorHost: false },
   search: { reply: "searchHits", class: "read", editorHost: false },
+  graph: { reply: "graph", class: "read", editorHost: false },
   resolveLinks: { reply: "resolvedTargets", class: "read", editorHost: true },
   suggestLinks: { reply: "linkSuggestions", class: "read", editorHost: true },
   openDoc: { reply: "docSnapshot", class: "session", editorHost: true },

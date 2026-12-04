@@ -57,6 +57,10 @@ Task
 # Index queries (P1-04b)
 AliasRef
 FileRef
+GraphEdge
+GraphNode
+GraphNodeKind
+GraphOptions
 LinkOrigin
 LinkRef
 Mention
@@ -65,6 +69,7 @@ Snippet
 SnippetMark
 TagCount
 TaskRef
+VaultGraph
 
 # Editor link queries (P1-06c)
 Fragment

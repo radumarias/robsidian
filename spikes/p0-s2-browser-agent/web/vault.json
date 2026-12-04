@@ -1,0 +1,50 @@
+[
+ {
+  "path": "Recipes/Sourdough starter.md",
+  "text": "---\ntags: [baking]\n---\n# Sourdough starter\n\nThe starter is called Bubbles. Feed it 1:1:1 (starter, rye flour, water) every 12 hours while it lives on the counter. In the fridge, feed it once a week on Sunday.\n\nIt is ready when it doubles in 4 to 6 hours. Use it for the [[Country loaf]].\n"
+ },
+ {
+  "path": "Recipes/Country loaf.md",
+  "text": "# Country loaf\n\n500 g bread flour, 375 g water, 100 g starter, 10 g salt. Autolyse 1 hour, four sets of stretch and folds, cold proof overnight. Bake at 250 C in the Dutch oven: 20 minutes lid on, 25 minutes lid off.\n"
+ },
+ {
+  "path": "Trips/Lisbon 2026.md",
+  "text": "---\ntags: [travel]\ndate: 2026-04-10\n---\n# Lisbon trip\n\nFlights TAP TP1353, leaving 10 April 2026 at 07:15. Hotel: Casa do Largo in Alfama, booking 88412.\n\nTo do: tram 28 early in the morning, pasteis de nata at Manteigaria, day trip to Sintra on Sunday.\n"
+ },
+ {
+  "path": "Work/Q3 budget.md",
+  "text": "# Q3 budget\n\nTotal approved: 48,000 EUR. Cloud hosting 12,500, contractors 21,000, hardware 6,000, travel 4,500, training 4,000.\n\nThe hardware line is for two laptops and a test phone. Needs sign-off from Mara before 30 September.\n"
+ },
+ {
+  "path": "Work/Meetings/2026-11-20 roadmap.md",
+  "text": "# Roadmap meeting 2026-11-20\n\nPresent: Mara, Teo, Ines.\n\nDecisions: ship the importer in January; move offline search to Q2; drop the plugin store for now.\n\nAction items: Teo writes the importer spec by 4 December. Ines checks the licence of the PDF library.\n"
+ },
+ {
+  "path": "Health/Running plan.md",
+  "text": "---\ntags: [health, running]\n---\n# Running plan\n\nGoal: half marathon in 1:55 on 15 March. Tuesday intervals 6 x 800 m, Thursday tempo 8 km, Sunday long run building from 12 km to 19 km. Easy pace 6:10 per km. Rest on Monday and Friday.\n"
+ },
+ {
+  "path": "Home/Boiler.md",
+  "text": "# Boiler\n\nModel Vaillant ecoTEC plus 832. Last service 2 October 2026 by Hendrik (phone in contacts). Pressure should sit between 1.0 and 1.5 bar; top up with the black valve under the boiler. Next service due October 2027.\n"
+ },
+ {
+  "path": "Books/Reading list.md",
+  "text": "# Reading list\n\nNow: The Dispossessed by Ursula K. Le Guin.\n\nNext: Piranesi by Susanna Clarke; The Peregrine by J. A. Baker; Exhalation by Ted Chiang.\n\nFinished this year: Klara and the Sun, The Overstory.\n"
+ },
+ {
+  "path": "Garden/Tomatoes.md",
+  "text": "---\ntags: [garden]\n---\n# Tomatoes\n\nVarieties this year: Sungold, Black Krim, San Marzano. Sow indoors mid March, plant out after the last frost in mid May. Feed with comfrey tea every two weeks once they flower. Black Krim split last year after heavy rain.\n"
+ },
+ {
+  "path": "People/Ana birthday.md",
+  "text": "# Ana\n\nBirthday 23 June. Likes ceramics and Japanese whisky; allergic to peanuts. Last year's gift: a pottery class. Idea for this year: the Hakushu 12 or a kintsugi kit.\n"
+ },
+ {
+  "path": "Projects/Bike repair.md",
+  "text": "# Bike repair\n\nRear derailleur skips on the two smallest cogs. Cable stretch is likely: turn the barrel adjuster a quarter turn anticlockwise. Chain measured 0.5 percent wear on 1 November, replace at 0.75. Spare inner tubes: 700x28.\n"
+ },
+ {
+  "path": "Finance/Insurance.md",
+  "text": "# Insurance\n\nHome insurance with Lumen, policy H-220-4471, renews 1 February, 312 EUR a year. Car insurance renews 14 August. Travel insurance is part of the credit card; it covers trips up to 60 days.\n"
+ }
+]

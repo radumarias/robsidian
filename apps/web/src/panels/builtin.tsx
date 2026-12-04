@@ -2,6 +2,8 @@ import { BookmarksPanel } from "./BookmarksPanel.tsx";
 import { ProjectsPanel } from "./ProjectsPanel.tsx";
 import { LockMask } from "./LockMask.tsx";
 import { AliasesPanel, BacklinksPanel, OutgoingLinksPanel, OutlinePanel, TagsPanel } from "./IndexPanels.tsx";
+import { MindmapPanel } from "./MindmapPanel.tsx";
+import { GraphPanel } from "../graph/GraphPanel.tsx";
 import { FilesPanel } from "./PanelViews.tsx";
 import { PASTE_NOTE_PATH } from "../views/paths.ts";
 import { SearchPanel } from "./SearchPanel.tsx";
@@ -26,8 +28,10 @@ export function registerBuiltinPanels(): void {
   });
   // The index panels (P1-10) live in the right sidebar, beside the note they describe.
   registerPanel({ id: "outline", title: "Outline", icon: "O", side: "right", render: () => <OutlinePanel /> });
+  registerPanel({ id: "mindmap", title: "Mindmap", icon: "M", side: "right", render: () => <MindmapPanel /> });
   registerPanel({ id: "backlinks", title: "Backlinks", icon: "B", side: "right", render: () => <BacklinksPanel /> });
   registerPanel({ id: "outgoing", title: "Outgoing links", icon: "→", side: "right", render: () => <OutgoingLinksPanel /> });
   registerPanel({ id: "tags", title: "Tags", icon: "#", side: "right", render: () => <TagsPanel /> });
+  registerPanel({ id: "graph", title: "Graph", icon: "◎", side: "right", render: () => <GraphPanel /> });
   registerPanel({ id: "aliases", title: "Aliases", icon: "@", side: "right", render: () => <AliasesPanel /> });
 }
