@@ -11,6 +11,8 @@ import type { LockRecord } from "../lock/format.ts";
 import { createVaultSession, LAST_VAULT_KEY, LOCK_UNREADABLE, STORAGE_UNSUPPORTED, type HeldKey } from "./session.ts";
 
 const summary = (vaultId: string, name: string): VaultSummary => ({ vaultId, name, createdAt: 1, lastOpenedAt: null }) as VaultSummary;
+const leaderChanged = () =>
+  new CoreRequestError({ kind: "interrupted", code: "leaderChanged", message: "leader changed", retryable: true, fileId: null, path: null, detail: null } as unknown as CoreError);
 const busy = () =>
   new CoreRequestError({ kind: "busy", code: "vaultInUse", message: "open elsewhere", retryable: true, fileId: null, path: null, detail: null } as unknown as CoreError);
 
@@ -22,6 +24,7 @@ interface LockDep {
 
 function setup(reply: (r: Request) => unknown, lock?: LockDep, onLock?: () => void) {
   const sent: Request[] = [];
+  const epochListeners: Array<() => void> = [];
   const client = {
     request: vi.fn(async (r: Request) => {
       sent.push(r);
@@ -31,7 +34,10 @@ function setup(reply: (r: Request) => unknown, lock?: LockDep, onLock?: () => vo
     }),
     onEvent: vi.fn(() => () => {}),
     onDoc: vi.fn(() => () => {}),
-    onEpoch: vi.fn(() => () => {}),
+    onEpoch: vi.fn((l: () => void) => {
+      epochListeners.push(l);
+      return () => {};
+    }),
   };
   let layout = layoutReducer(initialLayout(), { type: "openTab", path: "Gone.md", title: "Gone" });
   const shell = { getState: () => ({ layout, dispatch: (a: LayoutAction) => void (layout = layoutReducer(layout, a)) }) };
@@ -39,7 +45,8 @@ function setup(reply: (r: Request) => unknown, lock?: LockDep, onLock?: () => vo
   const tree = new SwitchableTreeSource(sample);
   const storage = createMemoryStorage();
   const session = createVaultSession({ client: () => client as never, storage, tree, sample, shell, lock, onLock });
-  return { session, sent, storage, tree, sample, tabs: () => layout, dispatch: shell.getState().dispatch };
+  const epoch = () => epochListeners.forEach((l) => l());
+  return { session, sent, storage, tree, sample, epoch, tabs: () => layout, dispatch: shell.getState().dispatch };
 }
 
 const vaultReplies = (r: Request): unknown => {
@@ -60,6 +67,21 @@ const vaultReplies = (r: Request): unknown => {
 };
 
 describe("the vault session", () => {
+  it("opens the vault again after a new epoch, and tries an open the leader change interrupted", async () => {
+    setDocumentSourceFactory(memoryDocumentSource);
+    let interrupt = 1;
+    const { session, sent, epoch } = setup((r) => (r.type === "openVault" && interrupt-- > 0 ? leaderChanged() : vaultReplies(r)));
+    await session.open("v1");
+    expect(sent.map((r) => r.type)).toEqual(["openVault", "openVault", "subscribe", "list"]);
+    expect(session.use.getState().phase).toMatchObject({ phase: "open" });
+
+    sent.length = 0;
+    epoch();
+    await vi.waitFor(() => expect(sent.map((r) => r.type)).toEqual(["openVault", "subscribe", "list"]));
+    expect(session.use.getState().phase).toMatchObject({ phase: "open", info: { vaultId: "v1" } });
+    await session.close();
+  });
+
   it("shows the picker on first run and opens a created vault", async () => {
     setDocumentSourceFactory(memoryDocumentSource);
     const { session, sent, storage, tree, tabs } = setup((r) => (r.type === "listVaults" ? [] : vaultReplies(r)));

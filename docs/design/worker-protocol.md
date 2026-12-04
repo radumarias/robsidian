@@ -239,8 +239,8 @@ Names: the **UI** is a tab's page; its **worker** is that tab's dedicated worker
 runs the glue (P0-05b) and, on the leader, `CoreWorker` with the dispatcher. P0-05b built
 the part every tab needs: one page, one dedicated worker that is its own leader, the
 handshake and the request flow (`apps/web/src/core/`). P1-01c added the vault lock taken
-by `openVault`. The tab channel, the follower relay, the client locks and leader change
-below are not built yet; the client already says `hello` again on `epoch`.
+by `openVault`. P1-01d built the tab channel, the follower relay, the client locks and
+leader change below; [What P1-01d built](#what-p1-01d-built) lists where it differs.
 
 ### Start and handshake
 
@@ -315,7 +315,8 @@ Each follower worker, on a `leader` with a new epoch:
 1. Answers each pending request of class `write` or `session` with
    `interrupted`/`leaderChanged` (retryable after refetching): the old leader may or may
    not have applied it, and session ids of the old epoch are gone.
-2. Forwards each pending `read` again, unchanged (its id is still pending).
+2. Forwards each pending `read` again, unchanged (its id is still pending), once the UI
+   has opened the vault on the new core (P1-01d).
 3. Posts `epoch { epoch }` to its UI.
 
 The new leader's own worker does the same for its UI's pending requests: it was a
@@ -553,7 +554,7 @@ Gaps, left to later rows:
 - **No follower.** A second tab on the same vault is told the vault is open elsewhere
   (`busy`/`vaultInUse`) and offers "Try again"; it does not forward to the leader over
   `BroadcastChannel`. The tab channel, the control channel, the client locks and leader
-  change are not built.
+  change are not built. Built by P1-01d: see [What P1-01d built](#what-p1-01d-built).
 - **Unsent edits at a reload.** A note's edits are durable once `applyUpdate` is answered
   (the core keeps each update in its state store, and `data-doc-sync="synced"` on the
   editor shows it). Keystrokes still in flight when the tab is reloaded or closed are
@@ -580,8 +581,8 @@ and a worker is terminated with its document, so a message posted during `pagehi
 never be read. The loss window measured, and the kill test, are in
 [storage.md](storage.md#crash-safety-in-the-browser).
 
-Still a gap: a second tab on the same vault is told the vault is open elsewhere; follower
-forwarding is a later row.
+A second tab on the same vault was still told the vault is open elsewhere. P1-01d made it a
+follower.
 
 ## What P1-04b wired
 
@@ -600,6 +601,70 @@ at once subscribes and refetches on `indexUpdated`).
 Errors: `notFound`/`file` for an id the vault does not hold, `closed` after `closeVault`;
 a query that finds nothing is an empty list. Adding the requests did not raise
 `PROTOCOL_VERSION`.
+
+## What P1-01d built
+
+A second tab on an open vault follows the tab that leads it, and takes over when that tab
+goes. The relay is TypeScript, in the worker glue. The core did not change, except for two
+small things in `CoreWorker`.
+
+| Piece | Where |
+|---|---|
+| The relay: roles, the tab and control channels, the client locks, the Epochs rule | `apps/web/src/core/host.ts`, tested with fake locks and channels in `host.test.ts` |
+| `CoreWorker::core_version`, for the `leader` announcement; the panic hook posts `fatal` from every core in the worker | `crates/core-wasm/src/worker.rs` |
+| The page: open the vault again after `epoch` | `apps/web/src/vault/session.ts`; `NoteSession` drops its session when an edit fails with `leaderChanged` (`editor/yjs/coreSource.ts`) |
+| The check | `apps/web/e2e/two-tabs.mjs`, in `pnpm e2e` |
+
+How it works:
+
+1. **One core per vault, and a home core.** A worker has a home core for `local` requests
+   and for everything while its UI has no vault open. It makes one more core for each vault
+   it leads. The roles are chosen when the UI sends `openVault`, not at start.
+2. **Lead or follow.** On `openVault` the relay asks for `robsidian-vault-<VaultId>` with
+   `ifAvailable`. With the lock it leads: a new core, the tab channel, the control
+   channel, and a `leader` announcement on both. Without it, it follows: `hello` on the tab
+   channel, and a request for the lock that waits in the queue. The core's own
+   `lockVault` for that vault then succeeds at once, since the relay holds the lock. This
+   replaces the 2 s wait of P1-01c.
+3. **A lock holder that never answers.** A reloaded tab's old worker, or a short registry
+   step, may hold the lock with no leader behind it. The follower keeps the UI's messages
+   until the first `leader`. If the lock comes to it first, it sends them to its own new
+   core, and the UI sees no `epoch`, since nothing was served before.
+4. **Leading for others.** A leader whose UI closes the vault keeps the core while
+   followers use it. The vault closes when its last client leaves, and the lock goes with
+   it. Only then does the next tab in the queue lead.
+5. **The last reply first.** When the core closes the vault, the relay delivers the reply
+   that closed it, and only one task later closes the channels and releases the lock. So a
+   follower has its reply before it can become leader.
+6. **Closing.** Once the relay's last client has left, it drops new `forward` messages
+   until the lock is gone. A follower whose `openVault` was dropped gets
+   `interrupted`/`leaderChanged` at the next epoch, and the page tries again.
+7. **The Epochs rule, with a hold.** On a new epoch the relay fails pending `write` and
+   `session` requests with `interrupted`/`leaderChanged` and posts `epoch`. It holds the
+   pending reads, and every later vault request, until the UI's next `openVault` is
+   answered: the new core has no vault open before that. A `closeVault` pending at the
+   change is answered `unit`, since the core that held the client is gone.
+8. **The page after `epoch`.** The vault session sends `openVault` and `subscribe` again
+   and reloads the tree, since events may have been lost. An `openVault` that fails with
+   `leaderChanged` is tried again, up to five times. Note editors reopen their own sessions
+   and send what the core lacks by state vector.
+9. **Gone tabs.** A follower posts `bye` when its UI closes the vault. A tab that closes
+   is found only by its client lock: a worker never sees `pagehide`.
+10. **Version skew.** A follower posts `newer` with its own version on the control channel
+    when it joins. A leader of an older version posts `reloadRequired` to its UI. One of
+    the same version ignores it. One of a newer version announces itself again, and the
+    older follower posts `reloadRequired` to its UI.
+11. **No `epoch` on a vault switch.** Opening or closing a vault does not post `epoch`, so
+    a follower's UI reports the home core's `ready` (role `leader`) until the first leader
+    change. Nothing in the page reads the role yet.
+
+Measured by `e2e/two-tabs.mjs` in Chromium on a one-note vault: from closing the leader
+tab, the lock reached the follower after 14 to 30 ms and the first reply after the open
+came 23 to 35 ms plus the open (the open took 110 to 187 ms). The budget is 250 ms plus the
+open ([storage.md](storage.md#budgets)).
+
+Not done here: Firefox and Safari; the editor shows no sign that it is a follower; requests
+that need no vault still load the Wasm core in every tab (open question 3).
 
 ## Open questions
 

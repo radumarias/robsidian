@@ -25,10 +25,10 @@ Vault: `synthetic_vault(5_000, 42)` (index.md, [Budgets](index.md#budgets)). It 
 
 After P1-15c:
 
-- **Met:** 15 budgets: every index budget, every web storage budget but export (opening
+- **Met:** 16 budgets: every index budget, every web storage budget but export (opening
   the stores, the recursive list, a note read, the durable write under the 50 ms budget the
-  P1-17 gate set, the import, a folder rename, attachment memory and database size), and
-  three of live preview's.
+  P1-17 gate set, the import, a folder rename, attachment memory and database size),
+  three of live preview's, and leader takeover (P1-01d).
 - **Missed:** 5 budgets.
   - Export throughput: 1.6 MB/s from the toolbar's button to the zip, against 30 MB/s
     (P1-15c measured it; see [Export throughput](#export-throughput-30-mbs)).
@@ -37,7 +37,7 @@ After P1-15c:
     - long tasks
     - plugin rebuild p95
     - plugin rebuild max
-- **Not measurable yet:** 2 budgets (outside edits, leader takeover) and the native half
+- **Not measurable yet:** 1 budget (outside edits) and the native half
   of the storage budgets, because what they measure is not built. Each is listed with its
   owner.
 
@@ -71,7 +71,7 @@ the Linux build, on in-memory storage unless a row says otherwise.
 | Peak Wasm memory above a warm page cache while streaming an attachment: 4 MB | [storage.md](storage.md#budgets) | P1-15c: 32 MB file written +2.62 MB, read in 2 MB ranges +2.36 MB. P1-16b: write +21.5 MB (16.5 MB of it the page cache filling), read +4.7 MB | | met |
 | Database size: at most 1.3 times the bytes of all files | [storage.md](storage.md#budgets) | P1-15c: 1.167 times; 2.53 times with every note's document stored. P1-16b: 1.74 and 3.29 times | | met |
 | Export throughput, worker to zip: 30 MB/s | [storage.md](storage.md#budgets) | P1-15c: the app's export of the vault (5,252 files, 13.5 MB), click to download, 8.2 s: 1.6 MB/s. The worker's reads alone, in 2 MB ranges: 16 to 23 MB/s | | **miss** |
-| Leader takeover: 250 ms plus the open | [storage.md L1141](storage.md#budgets) | followers not built | | not measurable |
+| Leader takeover: 250 ms plus the open | [storage.md L1141](storage.md#budgets) | P1-01d, `e2e/two-tabs.mjs`, a one-note vault, ten runs: the first reply 23 to 35 ms plus the open after the leader tab closed (the lock after 14 to 30 ms, the open 110 to 187 ms) | | met |
 | Frame work while scrolling a 10,000-line note, p95: under 16.7 ms | [live-preview.md L118](live-preview.md#performance-budget) | 6.9 to 7.9 ms | | met |
 | Dropped frames while scrolling: none | [live-preview.md L119](live-preview.md#performance-budget) | 2 to 4 of about 2,070 | | **miss** (load, see below) |
 | One view plugin rebuild, p95: 1 ms | [live-preview.md L120](live-preview.md#performance-budget) | 1.1 ms | | **miss** (borderline) |
@@ -391,7 +391,6 @@ ratio and the attachment memory in every build.
 |---|---|---|
 | Native storage budgets (open, list, read, write, import, rename) | Native storage is in memory until the real-folder backend exists | P2-04 |
 | Outside edit to `StorageEvent` | Needs the file watcher | P2-04 |
-| Leader takeover | Followers and forwarding are not built in the app | P1-01d, opened by P1-17 |
 
 ## The document model's questions
 
