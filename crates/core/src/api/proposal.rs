@@ -6,6 +6,32 @@ use serde::{Deserialize, Serialize};
 
 use super::{FileId, ProposalId, Timestamp, VaultPath};
 
+/// One exact replacement in a note's text: `old` must occur exactly once.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct TextEdit {
+    /// The text to replace, as the note has it.
+    pub old: String,
+    /// The text that takes its place.
+    pub new: String,
+}
+
+/// What an agent tool asks to change in one note. The agent's tools make it through the
+/// tool boundary; the `proposeEdit` request carries the same shape for the app's own
+/// tests and tools (docs/design/agent-tools.md, "Accept part, for P3-09").
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct EditRequest {
+    /// Exact replacements, applied to the note's text as it is.
+    pub edits: Vec<TextEdit>,
+    /// Text added at the end, after a line break when the text does not end with one.
+    pub append: Option<String>,
+    /// The model's own words about the edit, shown to the user as untrusted text.
+    pub summary: Option<String>,
+}
+
 /// An edit an agent tool proposed for one note. The note is not changed until the user
 /// accepts it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -86,8 +86,10 @@ SuggestionKind
 
 # Proposed edits (P3-06a)
 EditHunk
+EditRequest
 HunkState
 ProposedEdit
+TextEdit
 
 # Documents
 DocEvent

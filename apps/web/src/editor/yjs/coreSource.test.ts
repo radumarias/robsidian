@@ -71,6 +71,14 @@ class MockCore {
     for (const [s, v] of this.sessions) if (v.open) this.post(s, { type: "update", fileId: FILE, update, origin: { type: "disk" } });
   }
 
+  /** A change the user accepted from a proposal (P3-09): the core applies it with origin `agent`. */
+  accepted(change: (text: Y.Text) => void): void {
+    const before = Y.encodeStateVector(this.doc);
+    change(this.doc.getText("markdown"));
+    const update = Y.encodeStateAsUpdate(this.doc, before);
+    for (const [s, v] of this.sessions) if (v.open) this.post(s, { type: "update", fileId: FILE, update, origin: { type: "agent" } });
+  }
+
   /** Every open session gets a `Reset` with the core's state now. */
   reset(): void {
     for (const [s, v] of this.sessions) if (v.open) this.post(s, { type: "reset", snapshot: this.snapshot(s) });
@@ -222,6 +230,44 @@ describe("a note bound to its document in the core", () => {
     await settle();
     expect(t1.editor.getText()).toBe("# a\n");
     expect(core.text).toBe("# a\n");
+    t1.dispose();
+  });
+
+  it("an accepted agent edit is undone by Ctrl-Z as a step of its own, and never sent back as typed", async () => {
+    const core = new MockCore("a\nb\n");
+    const t1 = await openTab(core);
+    type(t1, 1, "x");
+    await settle();
+    const sent = core.sent;
+    // The user accepts two hunks of a proposal in one go: one update from the core, origin agent.
+    core.accepted((text) => {
+      text.insert(0, "# ");
+      text.insert(text.length, "end\n");
+    });
+    await settle();
+    expect(t1.editor.getText()).toBe("# ax\nb\nend\n");
+    expect(core.sent).toBe(sent);
+    type(t1, 3, "y");
+    await settle();
+    expect(core.text).toBe("# ayx\nb\nend\n");
+
+    // The first undo takes back what was typed after the accept, the second the whole accepted edit
+    // (both hunks), the third what was typed before it. Each reaches the core as an ordinary update.
+    expect(undoLocal(t1.editor.view)).toBe(true);
+    await settle();
+    expect(core.text).toBe("# ax\nb\nend\n");
+    undoLocal(t1.editor.view);
+    await settle();
+    expect(core.text).toBe("ax\nb\n");
+    expect(t1.editor.getText()).toBe("ax\nb\n");
+    undoLocal(t1.editor.view);
+    await settle();
+    expect(core.text).toBe("a\nb\n");
+    // Redo puts the accepted edit back.
+    redoLocal(t1.editor.view);
+    redoLocal(t1.editor.view);
+    await settle();
+    expect(core.text).toBe("# ax\nb\nend\n");
     t1.dispose();
   });
 

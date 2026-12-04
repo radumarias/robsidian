@@ -17,7 +17,8 @@ use super::persist::{Row, Source};
 use super::proposals::{self, Record, Stored};
 use super::{VaultInner, ops, outside};
 use crate::api::{
-    DeleteMode, EditHunk, ErrorCode, FileId, HunkState, Origin, ProposalId, ProposedEdit, VaultPath,
+    DeleteMode, EditHunk, ErrorCode, Event, FileId, HunkState, Origin, ProposalId, ProposedEdit,
+    VaultPath,
 };
 use crate::error::{Error, Result, Target};
 use crate::model::client::{self, full_state, text_of};
@@ -43,25 +44,7 @@ pub const MAX_OPEN_PER_NOTE: usize = 8;
 /// At most this many bytes of idempotency key.
 pub const MAX_KEY_BYTES: usize = 256;
 
-/// One exact replacement in a note's text: `old` must occur exactly once.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct TextEdit {
-    /// The text to replace, as the note has it.
-    pub old: String,
-    /// The text that takes its place.
-    pub new: String,
-}
-
-/// What an agent tool asks to change in one note.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct EditRequest {
-    /// Exact replacements, applied to the note's text as it is.
-    pub edits: Vec<TextEdit>,
-    /// Text added at the end, after a line break when the text does not end with one.
-    pub append: Option<String>,
-    /// The model's own words about the edit, shown to the user as untrusted text.
-    pub summary: Option<String>,
-}
+pub use crate::api::{EditRequest, TextEdit};
 
 fn invalid(code: ErrorCode, indexes: Vec<u32>) -> Error {
     Error::Invalid {
@@ -360,6 +343,10 @@ pub(crate) async fn propose(
     };
     m.commit(vec![Row::PutProposal(Box::new(record.clone()))])
         .await?;
+    cx.emit(&Event::ProposalChanged {
+        id: record.id,
+        file_id: target,
+    });
     Ok(view(&mut m, &record).await)
 }
 
@@ -432,6 +419,10 @@ pub(crate) async fn accept(
     if changed {
         after_accept(cx, &mut m, target).await?;
     }
+    cx.emit(&Event::ProposalChanged {
+        id,
+        file_id: r.file_id,
+    });
     let r = load(&m, id).await?.ok_or_else(no_proposal)?;
     Ok(view(&mut m, &r).await)
 }
@@ -514,6 +505,10 @@ pub(crate) async fn reject(cx: &Arc<VaultInner>, id: ProposalId) -> Result<Propo
             closed: Some(cx.env().now()),
         }])
         .await?;
+        cx.emit(&Event::ProposalChanged {
+            id,
+            file_id: r.file_id,
+        });
     }
     let r = load(&m, id).await?.ok_or_else(no_proposal)?;
     Ok(view(&mut m, &r).await)

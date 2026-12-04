@@ -58,6 +58,18 @@ impl Editor {
         self.doc.transact().encode_diff_v1(&before)
     }
 
+    /// Replaces `len` characters at `index` with `s`, as an undo or a paste would, and
+    /// returns the update the editor would send.
+    pub(super) fn replace_at(&self, index: u32, len: u32, s: &str) -> Vec<u8> {
+        let before = self.doc.transact().state_vector();
+        {
+            let mut txn = self.doc.transact_mut();
+            self.text.remove_range(&mut txn, index, len);
+            self.text.insert(&mut txn, index, s);
+        }
+        self.doc.transact().encode_diff_v1(&before)
+    }
+
     pub(super) fn send(&self, d: &Device, update: Vec<u8>) -> crate::Result<()> {
         d.run(self.session.apply_update(self.lineage, update))
     }

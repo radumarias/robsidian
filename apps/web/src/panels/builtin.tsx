@@ -5,6 +5,7 @@ import { AliasesPanel, BacklinksPanel, OutgoingLinksPanel, OutlinePanel, TagsPan
 import { MindmapPanel } from "./MindmapPanel.tsx";
 import { GraphPanel } from "../graph/GraphPanel.tsx";
 import { FilesPanel } from "./PanelViews.tsx";
+import { ReviewPanel } from "../review/ReviewPanel.tsx";
 import { PASTE_NOTE_PATH } from "../views/paths.ts";
 import { SearchPanel } from "./SearchPanel.tsx";
 import { PastePanel } from "./PastePanel.tsx";
@@ -33,5 +34,7 @@ export function registerBuiltinPanels(): void {
   registerPanel({ id: "outgoing", title: "Outgoing links", icon: "→", side: "right", render: () => <OutgoingLinksPanel /> });
   registerPanel({ id: "tags", title: "Tags", icon: "#", side: "right", render: () => <TagsPanel /> });
   registerPanel({ id: "graph", title: "Graph", icon: "◎", side: "right", render: () => <GraphPanel /> });
+  // Edits the agent proposed for the active note (P3-09): reviewed here, written only when accepted.
+  registerPanel({ id: "review", title: "Review edits", icon: "R", side: "right", render: () => <ReviewPanel /> });
   registerPanel({ id: "aliases", title: "Aliases", icon: "@", side: "right", render: () => <AliasesPanel /> });
 }
