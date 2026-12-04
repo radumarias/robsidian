@@ -28,14 +28,20 @@ mod link;
 mod model;
 mod source;
 mod tags;
+mod tasks;
 mod utf16;
 
+#[cfg(test)]
+mod tasks_tests;
 #[cfg(test)]
 mod tests;
 
 pub use model::{
     BlockId, Callout, Fold, Frontmatter, Heading, Link, LinkKind, LinkTarget, NoteMetadata,
     PropertyLink, PropertyValue, Span, Tag, Task,
+};
+pub use tasks::{
+    OnCompletion, ParsedTask, Priority, StatusType, TaskFields, parse_task_text, parse_tasks,
 };
 pub(crate) use utf16::offsets_to_utf16;
 
@@ -72,6 +78,11 @@ fn options() -> Options<'static> {
 /// code units: call [`NoteMetadata::to_utf16`] once, when building the reply.
 #[must_use]
 pub fn parse_note(source: &str) -> NoteMetadata {
+    parse_inner(source).0
+}
+
+/// Parses one note. Also gives, for each of `tasks`, the index of the task it is nested in.
+fn parse_inner(source: &str) -> (NoteMetadata, Vec<Option<usize>>) {
     let bom = if source.starts_with('\u{feff}') { 3 } else { 0 };
     let block = frontmatter::find(source, bom);
     let map = SourceMap::new(source, bom);
@@ -93,7 +104,7 @@ pub fn parse_note(source: &str) -> NoteMetadata {
 
     let frontmatter = block.as_ref().map(|b| frontmatter::parse(&map, b));
     let props = frontmatter.as_ref().map(|f| &f.properties);
-    NoteMetadata {
+    let meta = NoteMetadata {
         title: props.and_then(frontmatter::title),
         aliases: props.map_or_else(Vec::new, frontmatter::aliases),
         frontmatter_tags: props.map_or_else(Vec::new, frontmatter::tags),
@@ -106,5 +117,6 @@ pub fn parse_note(source: &str) -> NoteMetadata {
         block_ids: found.block_ids,
         callouts: found.callouts,
         tasks: found.tasks,
-    }
+    };
+    (meta, found.task_parents)
 }
