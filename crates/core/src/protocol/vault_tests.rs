@@ -954,6 +954,43 @@ fn kanban_boards_are_read_and_edited_through_the_dispatcher() {
 }
 
 #[test]
+fn properties_are_read_and_edited_through_the_dispatcher() {
+    use crate::api::{PropertyKind, PropertyOp};
+    use crate::markdown::PropertyValue;
+    let mut f = Fixture::new();
+    let vault = f.create("V");
+    f.open(vault.vault_id).unwrap();
+    let note = f.entry(Request::CreateNote {
+        path: path("N.md"),
+        text: "---\ntags: [a]\n---\nBody\n".to_owned(),
+    });
+    let Reply::NoteProperties { value } = f.ok(Request::Properties { id: note.id }) else {
+        panic!("properties")
+    };
+    assert_eq!(value.properties[0].kind, PropertyKind::List);
+    let Reply::NoteProperties { value } = f.ok(Request::PropertyEdit {
+        id: note.id,
+        op: PropertyOp::Set {
+            name: "n".to_owned(),
+            value: PropertyValue::Integer(3),
+        },
+    }) else {
+        panic!("properties")
+    };
+    assert_eq!(value.properties[1].kind, PropertyKind::Number);
+    assert_eq!(f.text(note.id), "---\ntags: [a]\nn: 3\n---\nBody\n");
+    assert_eq!(
+        f.err(Request::PropertyEdit {
+            id: note.id,
+            op: PropertyOp::Delete {
+                name: "zz".to_owned()
+            },
+        }),
+        (ErrorKind::Invalid, ErrorCode::BadPropertyEdit)
+    );
+}
+
+#[test]
 fn proposals_are_made_listed_accepted_in_part_and_rejected_through_the_dispatcher() {
     use crate::api::{EditRequest, HunkState, ProposedEdit, TextEdit};
     let mut f = Fixture::new();

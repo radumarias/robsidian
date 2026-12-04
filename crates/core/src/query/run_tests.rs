@@ -313,8 +313,7 @@ fn unsupported_and_bad_queries_answer_with_errors() {
     let ix = small();
     for (text, kind) in [
         ("block:(dog cat)", QueryErrorKind::Unsupported),
-        ("[status:draft]", QueryErrorKind::Unsupported),
-        ("milk [aliases]", QueryErrorKind::Unsupported),
+        ("milk block:x", QueryErrorKind::Unsupported),
         ("\"star wars", QueryErrorKind::UnclosedQuote),
         ("/(ab/", QueryErrorKind::BadRegex),
     ] {

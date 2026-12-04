@@ -2,6 +2,7 @@ import { BookmarksPanel } from "./BookmarksPanel.tsx";
 import { ProjectsPanel } from "./ProjectsPanel.tsx";
 import { LockMask } from "./LockMask.tsx";
 import { AliasesPanel, BacklinksPanel, OutgoingLinksPanel, OutlinePanel, TagsPanel } from "./IndexPanels.tsx";
+import { PropertiesPanel } from "./PropertiesPanel.tsx";
 import { MindmapPanel } from "./MindmapPanel.tsx";
 import { GraphPanel } from "../graph/GraphPanel.tsx";
 import { FilesPanel } from "./PanelViews.tsx";
@@ -36,5 +37,7 @@ export function registerBuiltinPanels(): void {
   registerPanel({ id: "graph", title: "Graph", icon: "◎", side: "right", render: () => <GraphPanel /> });
   // Edits the agent proposed for the active note (P3-09): reviewed here, written only when accepted.
   registerPanel({ id: "review", title: "Review edits", icon: "R", side: "right", render: () => <ReviewPanel /> });
+  // The typed properties editor for the active note (P5-05).
+  registerPanel({ id: "properties", title: "Properties", icon: "≡", side: "right", render: () => <PropertiesPanel /> });
   registerPanel({ id: "aliases", title: "Aliases", icon: "@", side: "right", render: () => <AliasesPanel /> });
 }

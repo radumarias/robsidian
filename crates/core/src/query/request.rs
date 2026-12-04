@@ -53,7 +53,7 @@ pub enum QueryReply {
         /// query on the same index is cut at the same place.
         truncated: bool,
     },
-    /// The query does not parse, or uses what does not run yet (`block:`, `[property]`).
+    /// The query does not parse, or uses what does not run yet (`block:`).
     Invalid {
         /// What is wrong and where, in order of position.
         errors: Vec<QueryError>,

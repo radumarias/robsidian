@@ -12,15 +12,13 @@ use std::ops::Range;
 
 use regex::{Regex, RegexBuilder};
 use rusqlite::types::Value;
-use unicode_normalization::UnicodeNormalization;
-use unicode_normalization::char::is_combining_mark;
 
 use super::REGEX_SIZE_LIMIT;
-use super::ast::{Expr, Node, Op, Term};
+use super::ast::{Expr, Node, Op, PropValue, Term};
 use super::check::regex_issue;
 use super::error::Issue;
 use super::request::QueryOrder;
-use crate::index::{cjk, tag_key};
+use crate::index::{cjk, tag_key, text_key};
 
 type Res<T> = Result<T, Issue>;
 
@@ -72,6 +70,29 @@ pub(super) enum Leaf {
     Name { path: bool, m: NameMatch },
     /// Checked: `line:`, `section:`, `task:`, `task-todo:`, `task-done:`.
     Unit(Unit),
+    /// Exact: a property of the note (P5-05).
+    Prop(String, PropTest),
+    /// Checked: a regex on the values of a property (P5-05).
+    PropRe { key: String, re: Regex },
+}
+
+/// What a `[property]` leaf asks of the rows of one property.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum PropTest {
+    /// `[p]`: the note has the property, empty or not.
+    Has,
+    /// `[p:null]`: the property is there and empty.
+    Null,
+    /// `[p:<5]`: a number below.
+    NumLess(f64),
+    /// `[p:>5]`: a number above.
+    NumGreater(f64),
+    /// `[p:<2026-12-01]`: a text below, compared loose.
+    TextLess(String),
+    /// `[p:>2026-12-01]`: a text above, compared loose.
+    TextGreater(String),
+    /// A word or phrase in a value: a substring of it, loose.
+    Contains(String),
 }
 
 /// How a `file:` or `path:` term matches.
@@ -247,8 +268,7 @@ fn case_pattern(literal: &str, phrase: bool) -> String {
 
 /// `s` made loose for names: NFD, combining marks removed, lower case, NFC.
 pub(crate) fn loose(s: &str) -> String {
-    let stripped: String = s.nfd().filter(|c| !is_combining_mark(*c)).collect();
-    stripped.to_lowercase().nfc().collect()
+    crate::index::loose(s)
 }
 
 fn build_regex(pattern: &str, case: bool, span: &Range<usize>) -> Res<Regex> {
@@ -321,7 +341,75 @@ fn lower(node: &Node, scope: Scope, case: bool) -> Res<Option<Tree<Leaf>>> {
             // `Query::unsupported` answers these before the planner runs.
             Op::Block => None,
         },
-        Expr::Property { .. } => None,
+        Expr::Property { name, value } => property(name, value.as_ref(), case)?,
+    })
+}
+
+/// `[name]`, `[name:null]`, `[name:<5]`, `[name:value]`: the property is there, and the
+/// value, when the query says one, holds on one of its rows.
+fn property(name: &str, value: Option<&PropValue>, case: bool) -> Res<Option<Tree<Leaf>>> {
+    let key = text_key(name.trim());
+    if key.is_empty() {
+        return Ok(None);
+    }
+    let has = Tree::Leaf(Leaf::Prop(key.clone(), PropTest::Has));
+    let test = match value {
+        None => return Ok(Some(has)),
+        Some(PropValue::Null) => PropTest::Null,
+        Some(PropValue::Less(v) | PropValue::Greater(v)) => {
+            let less = matches!(value, Some(PropValue::Less(_)));
+            match v.trim().parse::<f64>() {
+                Ok(n) if n.is_finite() => {
+                    if less {
+                        PropTest::NumLess(n)
+                    } else {
+                        PropTest::NumGreater(n)
+                    }
+                }
+                _ if less => PropTest::TextLess(loose(v.trim())),
+                _ => PropTest::TextGreater(loose(v.trim())),
+            }
+        }
+        Some(PropValue::Match(node)) => {
+            let Some(tree) = prop_value(node, &key, case)? else {
+                return Ok(Some(has));
+            };
+            return Ok(Some(Tree::And(vec![has, tree])));
+        }
+    };
+    Ok(Some(Tree::And(vec![
+        has,
+        Tree::Leaf(Leaf::Prop(key, test)),
+    ])))
+}
+
+/// The words, phrases and regexes of a property's value, joined as the query joined them.
+fn prop_value(node: &Node, key: &str, case: bool) -> Res<Option<Tree<Leaf>>> {
+    let all = |nodes: &[Node]| -> Res<Vec<Tree<Leaf>>> {
+        let mut out = Vec::new();
+        for n in nodes {
+            out.extend(prop_value(n, key, case)?);
+        }
+        Ok(out)
+    };
+    Ok(match &node.expr {
+        Expr::And(nodes) => group(all(nodes)?, Tree::And),
+        Expr::Or(nodes) => group(all(nodes)?, Tree::Or),
+        Expr::Not(inner) => prop_value(inner, key, case)?.map(negate),
+        Expr::Term(Term::Regex(pattern)) => {
+            let re = build_regex(pattern, case, &node.span)?;
+            Some(Tree::Leaf(Leaf::PropRe {
+                key: key.to_owned(),
+                re,
+            }))
+        }
+        Expr::Term(Term::Word(w) | Term::Phrase(w)) => {
+            let needle = loose(w.trim());
+            has_word(&needle)
+                .then(|| Tree::Leaf(Leaf::Prop(key.to_owned(), PropTest::Contains(needle))))
+        }
+        // The parser allows nothing else inside a property.
+        Expr::Op { .. } | Expr::Property { .. } => None,
     })
 }
 
@@ -798,13 +886,49 @@ fn tag_cond(key: &str) -> Cond {
     )
 }
 
+fn prop_cond(key: &str, test: &PropTest) -> Cond {
+    let k = || Value::Text(key.to_owned());
+    match test {
+        PropTest::Has => Cond::sql("f.id IN (SELECT note FROM prop WHERE key = ?)", vec![k()]),
+        PropTest::Null => Cond::sql(
+            "f.id IN (SELECT note FROM prop WHERE key = ? AND kind = 0)",
+            vec![k()],
+        ),
+        PropTest::NumLess(n) => Cond::sql(
+            "f.id IN (SELECT note FROM prop WHERE key = ? AND kind = 2 AND num < ?)",
+            vec![k(), Value::Real(*n)],
+        ),
+        PropTest::NumGreater(n) => Cond::sql(
+            "f.id IN (SELECT note FROM prop WHERE key = ? AND kind = 2 AND num > ?)",
+            vec![k(), Value::Real(*n)],
+        ),
+        PropTest::TextLess(t) => Cond::sql(
+            "f.id IN (SELECT note FROM prop WHERE key = ? AND kind = 3 AND vkey < ?)",
+            vec![k(), Value::Text(t.clone())],
+        ),
+        PropTest::TextGreater(t) => Cond::sql(
+            "f.id IN (SELECT note FROM prop WHERE key = ? AND kind = 3 AND vkey > ?)",
+            vec![k(), Value::Text(t.clone())],
+        ),
+        PropTest::Contains(t) => Cond::sql(
+            "f.id IN (SELECT note FROM prop WHERE key = ? AND instr(vkey, ?) > 0)",
+            vec![k(), Value::Text(t.clone())],
+        ),
+    }
+}
+
 /// The SQL of an exact leaf; `None` for a checked one.
 fn exact(leaf: &Leaf) -> Option<Cond> {
     match leaf {
+        Leaf::Prop(key, test) => Some(prop_cond(key, test)),
         Leaf::Fts(f) => Some(fts_cond(f)),
         Leaf::Cjk(run) => Some(cjk_cond(run)),
         Leaf::Tag(key) => Some(tag_cond(key)),
-        Leaf::Case { .. } | Leaf::Regex { .. } | Leaf::Name { .. } | Leaf::Unit(_) => None,
+        Leaf::Case { .. }
+        | Leaf::Regex { .. }
+        | Leaf::Name { .. }
+        | Leaf::Unit(_)
+        | Leaf::PropRe { .. } => None,
     }
 }
 
@@ -814,6 +938,7 @@ fn may(t: &Tree<Leaf>) -> Cond {
         Tree::Leaf(leaf) => exact(leaf).unwrap_or_else(|| match leaf {
             Leaf::Case { cand, .. } => fts_cond(cand),
             Leaf::Unit(u) => u.cand.clone(),
+            Leaf::PropRe { key, .. } => prop_cond(key, &PropTest::Has),
             _ => Cond::True,
         }),
         Tree::And(v) => Cond::and(v.iter().map(may).collect()),
@@ -859,6 +984,11 @@ pub(crate) enum Eval {
         re: Regex,
         body: bool,
     },
+    /// A regex on the values of the property `key`.
+    PropRe {
+        key: String,
+        re: Regex,
+    },
     /// A unit operator; `cand` is the column of its candidate condition.
     Unit {
         kind: UnitKind,
@@ -875,7 +1005,7 @@ impl Eval {
         match self {
             Eval::Const(_) | Eval::Col(_) => 0,
             Eval::Name { .. } => 1,
-            Eval::Text { .. } | Eval::Unit { .. } => 2,
+            Eval::Text { .. } | Eval::Unit { .. } | Eval::PropRe { .. } => 2,
             Eval::Not(x) => x.cost(),
             Eval::And(v) | Eval::Or(v) => v.iter().map(Eval::cost).max().unwrap_or(0),
         }
@@ -968,6 +1098,7 @@ fn to_eval(t: Tree<Leaf>, cols: &mut Vec<Cond>, known: bool) -> Eval {
                     }
                 }
                 Leaf::Regex { re, body } => Eval::Text { re, body },
+                Leaf::PropRe { key, re } => Eval::PropRe { key, re },
                 Leaf::Name { path, m } => Eval::Name { path, m },
                 Leaf::Unit(u) => Eval::Unit {
                     kind: u.kind,
@@ -979,7 +1110,7 @@ fn to_eval(t: Tree<Leaf>, cols: &mut Vec<Cond>, known: bool) -> Eval {
                     fts: u.fts,
                     marks: u.marks,
                 },
-                Leaf::Fts(_) | Leaf::Cjk(_) | Leaf::Tag(_) => Eval::Const(false),
+                Leaf::Fts(_) | Leaf::Cjk(_) | Leaf::Tag(_) | Leaf::Prop(..) => Eval::Const(false),
             }
         }
         Tree::Not(x) => Eval::Not(Box::new(to_eval(*x, cols, false))),

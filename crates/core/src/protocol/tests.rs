@@ -119,6 +119,7 @@ fn classes_and_the_editor_host_subset_follow_the_note() {
             "query",
             "graph",
             "kanbanBoard",
+            "properties",
             "proposal",
             "proposals",
             "resolveLinks",

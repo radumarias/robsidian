@@ -15,10 +15,10 @@ use serde::{Deserialize, Serialize};
 use super::{
     AliasRef, ClientId, CoreError, DeleteMode, DirListing, DocEvent, DocSnapshot, EditRequest,
     Epoch, Event, FileEntry, FileId, FileRef, GraphOptions, Heading, KanbanBoard, KanbanOp,
-    LineageId, LinkRef, LinkSuggestion, LinkTarget, Mention, NoteMetadata, ProposalId,
-    ProposedEdit, QueryReply, QueryRequest, RenameOptions, RequestId, ResolvedTarget, SearchHit,
-    SessionId, StorageSpec, SubscriptionId, TagCount, TaskRef, Timestamp, UploadId, VaultGraph,
-    VaultId, VaultInfo, VaultOptions, VaultPath,
+    LineageId, LinkRef, LinkSuggestion, LinkTarget, Mention, NoteMetadata, NoteProperties,
+    PropertyOp, ProposalId, ProposedEdit, QueryReply, QueryRequest, RenameOptions, RequestId,
+    ResolvedTarget, SearchHit, SessionId, StorageSpec, SubscriptionId, TagCount, TaskRef,
+    Timestamp, UploadId, VaultGraph, VaultId, VaultInfo, VaultOptions, VaultPath,
 };
 use crate::storage::EntryKind;
 
@@ -482,6 +482,23 @@ pub enum Request {
         op: KanbanOp,
     },
 
+    /// A note's properties with their types (row P5-05). Reply `noteProperties`.
+    Properties {
+        /// The note.
+        id: FileId,
+    },
+    /// One edit of a note's properties. Only the frontmatter lines the edit needs change, made
+    /// on the note's Yjs document like any local edit. Reply `noteProperties`: the properties
+    /// after the edit.
+    ///
+    /// Fails with `invalid`/`badPropertyEdit` when the operation does not fit the note.
+    PropertyEdit {
+        /// The note.
+        id: FileId,
+        /// The operation.
+        op: PropertyOp,
+    },
+
     // Review of agent edits (P3-09, docs/design/agent-tools.md).
     /// Proposes an edit of a note, with the checks of the agent's `vault_propose_edit` tool.
     /// The agent loop calls the core directly, not through this request; it is for the app's
@@ -661,6 +678,8 @@ impl Request {
         RequestSpec::new("graph", "graph", Read, false),
         RequestSpec::new("kanbanBoard", "kanbanBoard", Read, false),
         RequestSpec::new("kanbanEdit", "kanbanBoard", Write, false),
+        RequestSpec::new("properties", "noteProperties", Read, false),
+        RequestSpec::new("propertyEdit", "noteProperties", Write, false),
         RequestSpec::new("proposeEdit", "proposedEdit", Write, false),
         RequestSpec::new("proposal", "proposedEdit", Read, false),
         RequestSpec::new("proposals", "proposedEdits", Read, false),
@@ -734,6 +753,12 @@ impl Request {
             Self::Graph { .. } => RequestSpec::new("graph", "graph", Read, false),
             Self::KanbanBoard { .. } => RequestSpec::new("kanbanBoard", "kanbanBoard", Read, false),
             Self::KanbanEdit { .. } => RequestSpec::new("kanbanEdit", "kanbanBoard", Write, false),
+            Self::Properties { .. } => {
+                RequestSpec::new("properties", "noteProperties", Read, false)
+            }
+            Self::PropertyEdit { .. } => {
+                RequestSpec::new("propertyEdit", "noteProperties", Write, false)
+            }
             Self::ProposeEdit { .. } => {
                 RequestSpec::new("proposeEdit", "proposedEdit", Write, false)
             }
@@ -912,6 +937,11 @@ pub enum Reply {
         /// The board.
         value: Option<KanbanBoard>,
     },
+    /// A note's properties.
+    NoteProperties {
+        /// The properties.
+        value: NoteProperties,
+    },
     /// A proposed edit.
     ProposedEdit {
         /// The proposal.
@@ -972,6 +1002,7 @@ impl Reply {
             Self::QueryResult { .. } => "queryResult",
             Self::Graph { .. } => "graph",
             Self::KanbanBoard { .. } => "kanbanBoard",
+            Self::NoteProperties { .. } => "noteProperties",
             Self::ProposedEdit { .. } => "proposedEdit",
             Self::ProposedEdits { .. } => "proposedEdits",
             Self::ResolvedTargets { .. } => "resolvedTargets",

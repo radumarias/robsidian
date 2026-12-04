@@ -6,7 +6,7 @@
 
 /// The schema version, kept in `PRAGMA user_version`. A persisted index (P2-05) whose
 /// version differs is dropped and rebuilt, never migrated: it is derived data.
-pub(crate) const VERSION: i64 = 1;
+pub(crate) const VERSION: i64 = 2;
 
 /// Creates every table of an empty database.
 pub(crate) const SCHEMA: &str = "
@@ -84,6 +84,18 @@ CREATE TABLE task (
 );
 CREATE INDEX task_note ON task (note);
 
+CREATE TABLE prop (
+  note  INTEGER NOT NULL,
+  name  TEXT NOT NULL,
+  key   TEXT NOT NULL,
+  kind  INTEGER NOT NULL,
+  value TEXT,
+  vkey  TEXT,
+  num   REAL
+);
+CREATE INDEX prop_note ON prop (note);
+CREATE INDEX prop_key ON prop (key);
+
 CREATE VIRTUAL TABLE fts USING fts5 (
   title,
   body,
@@ -112,7 +124,15 @@ pub(crate) const NOTE_TABLES: &[(&str, &[&str])] = &[
         "task",
         &["status", "checked", "text", "depth", "line", "start", "end"],
     ),
+    ("prop", &["name", "key", "kind", "value", "vkey", "num"]),
 ];
+
+/// `prop.kind`: what a row's value is.
+pub(crate) const PROP_EMPTY: i64 = 0;
+pub(crate) const PROP_BOOL: i64 = 1;
+pub(crate) const PROP_NUMBER: i64 = 2;
+pub(crate) const PROP_TEXT: i64 = 3;
+pub(crate) const PROP_OBJECT: i64 = 4;
 
 /// `link.kind`.
 pub(crate) const KIND_LINK: i64 = 0;

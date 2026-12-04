@@ -1,6 +1,6 @@
 # The query language: Obsidian's search operators on the index
 
-Row: P5-01a ([#92](https://github.com/radumarias/robsidian/issues/92)). Status: built.
+Row: P5-01a ([#92](https://github.com/radumarias/robsidian/issues/92)). Status: built. Property search: [properties.md](properties.md) (P5-05).
 The parser is P5-01b's, the planner and executor P5-01c's; what P5-01c decided along the
 way is in [As built](#as-built-p5-01c).
 
@@ -28,9 +28,9 @@ three. They run in the core, on the device, over the vault index of
 2. **Words keep P1-04b's meaning.** A word matches the start of a word in the note's name
    or text. Case and diacritics do not matter. The 23 search queries of
    `fixtures/vaults/expected-queries.json` give the same notes through the new executor.
-3. **Every v1 operator is planned onto tables that exist today.** `[property]` and `block:`
-   parse, and the executor answers them with an `unsupported` error. P5-05 adds property
-   search. `block:` has no row yet (see [Open questions](#open-questions)).
+3. **Every v1 operator is planned onto tables that exist today.** `block:` parses, and
+   the executor answers it with an `unsupported` error. `[property]` runs since P5-05, on the
+   `prop` table. `block:` has no row yet (see [Open questions](#open-questions)).
 4. **Two phases.** SQL first: the index answers what it can answer exactly, and gives a
    superset of candidates for the rest. Rust second: it checks each candidate for what
    SQL cannot answer (regex, exact case, file names, lines, sections, tasks).
@@ -61,7 +61,7 @@ three. They run in the core, on the device, over the vault index of
 | `section:` | yes | Units: the text between headings, cut at `heading.line` |
 | `task:`, `task-todo:`, `task-done:` | yes | Units: the `task` rows, by `checked` |
 | `match-case:`, `ignore-case:` | yes | Case-sensitive check in Rust; `ignore-case:` undoes the panel's Match case |
-| `[property]`, `[property:value]`, `[p:null]`, `[p:<5]`, `[p:>5]` | parsed, not run | The index has no property rows. index.md: "Rows the row did not ask for and P0-04 already parses (block ids, callouts, all properties) are not indexed yet; a later row adds a table when a query needs it." P5-05 is that row |
+| `[property]`, `[property:value]`, `[p:null]`, `[p:<5]`, `[p:>5]` | yes (P5-05) | The `prop` table: one row per value or list item. See [properties.md](properties.md) |
 | `block:` | parsed, not run | It needs the note cut into Markdown blocks. The index has no block rows, P0-04's parser returns none, and Obsidian's help does not say where a block ends. It fits the unit design later, as one more unit kind |
 | Sort by modified or created time | no | The index holds no times |
 | Search in canvases | no | The index has no canvas text (canvas is phase 7) |
@@ -512,7 +512,6 @@ text at fault and says how to fix it, so P5-08's model can retry.
 | `regexTooBig` | `/(a{1000}){1000}/` | 0..17 | The regex compiles to more than 1 MiB |
 | `unclosedProperty` | `[status:draft` | 0..1 | `[` is not closed |
 | `unsupported` | `block:(dog cat)` | 0..5 | `block:` is not supported yet |
-| `unsupported` | `[status:draft]` | 0..14 | Property search is not supported yet (until P5-05) |
 | `tooLong` | 1,025 characters | 1024..1025 | Queries are limited to 1,024 characters |
 | `tooDeep` | 33 nested groups | the 33rd `(` | At most 32 levels of nesting |
 | `tooManyTerms` | 65 terms | the 65th term | At most 64 terms |
@@ -593,7 +592,7 @@ model on the device.
 
 ### Property search is P5-05's
 
-A sketch for P5-05, not a decision. A table of the properties' values, one row per
+Built by P5-05 ([properties.md](properties.md)) on the table below, with a `kind` column (empty, checkbox, number, text, object), the name as written and a loose copy of the value (`vkey`) added. The first sketch, kept for the record, was a table of the properties' values, one row per
 scalar, one per item of a list:
 
 ```sql
@@ -893,8 +892,7 @@ Rust: the regex, case ignored, on `f.name`, then on the text. Only the notes tha
 3. **`block:` has no row.** It parses and answers `unsupported`. A later row would add
    block spans (from P0-04's parser, or the index) and one more unit kind. Should the plan
    get that row?
-4. **Property search is P5-05's.** The [sketch](#property-search-is-p5-05s) above is a
-   proposal; P5-05 decides the table.
+4. **Property search** was P5-05's, and is built (see [properties.md](properties.md)).
 
 ## As built (P5-01c)
 

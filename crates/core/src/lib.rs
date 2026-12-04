@@ -33,6 +33,7 @@ pub mod kanban;
 pub mod links;
 pub mod markdown;
 pub(crate) mod model;
+pub mod properties;
 pub mod protocol;
 pub mod query;
 pub mod storage;

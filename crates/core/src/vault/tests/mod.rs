@@ -16,6 +16,7 @@ mod kanban;
 mod mend;
 mod outside;
 mod path_map;
+mod properties;
 #[cfg(feature = "agent")]
 mod proposals;
 mod random;

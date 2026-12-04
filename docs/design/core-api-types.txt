@@ -77,6 +77,12 @@ KanbanCard
 KanbanLane
 KanbanOp
 
+# Properties (P5-05)
+NoteProperties
+PropertyEntry
+PropertyKind
+PropertyOp
+
 # The query language (P5-01c)
 QueryError
 QueryErrorKind

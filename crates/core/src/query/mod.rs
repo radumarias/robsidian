@@ -20,7 +20,7 @@
 //!    errors of its structure. When the structure is sound, `check` runs the term limit,
 //!    the scope rules, the tag rule and the regex compile.
 //!
-//! `block:` and `[property]` parse. [`Query::unsupported`] finds them, for the executor to
+//! `block:` and `[property]` parse. [`Query::unsupported`] finds `block:`, for the executor to
 //! answer. Obsidian's own search is the reference for the syntax; the differences are listed
 //! in the design note.
 

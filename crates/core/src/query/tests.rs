@@ -571,21 +571,16 @@ fn unsupported_is_found_after_the_parse() {
     );
     assert!(errs[0].message.contains("block:"));
 
+    // Properties run (P5-05).
     let text = "[status:draft]";
-    let errs = parse(text).unwrap().unsupported(text);
-    assert_eq!(errs.len(), 1);
-    assert_eq!(
-        (errs[0].kind, errs[0].span.start, errs[0].span.end),
-        (QueryErrorKind::Unsupported, 0, 14)
-    );
-    assert!(errs[0].message.contains("P5-05"));
+    assert_eq!(parse(text).unwrap().unsupported(text).len(), 0);
 
     // Each one, in order, wherever it is.
-    let text = "a -[p] OR (b block:x)";
+    let text = "block:a -[p] OR (b block:x)";
     let errs = parse(text).unwrap().unsupported(text);
     assert_eq!(
         errs.iter().map(|e| e.span.start).collect::<Vec<_>>(),
-        [3, 13]
+        [0, 19]
     );
 
     let none: Vec<QueryError> = Vec::new();

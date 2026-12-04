@@ -40,7 +40,7 @@ pub enum QueryErrorKind {
     RegexTooBig,
     /// A `[` with no `]`, or one that does not start a property.
     UnclosedProperty,
-    /// Valid, but not run yet: `block:` and `[property]`.
+    /// Valid, but not run yet: `block:`.
     Unsupported,
     /// A query of more than 1,024 characters.
     TooLong,

@@ -235,6 +235,12 @@ impl Vaults {
             R::KanbanBoard { id } => Reply::KanbanBoard {
                 value: vault.kanban_board(id).await?,
             },
+            R::Properties { id } => Reply::NoteProperties {
+                value: vault.note_properties(id).await?,
+            },
+            R::PropertyEdit { id, op } => Reply::NoteProperties {
+                value: vault.property_edit(id, op).await?,
+            },
             R::KanbanEdit { id, rev, op } => Reply::KanbanBoard {
                 value: Some(vault.kanban_edit(id, rev, op).await?),
             },

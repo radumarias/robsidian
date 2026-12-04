@@ -27,6 +27,7 @@ mod oplog;
 mod ops;
 mod outside;
 pub(crate) mod persist;
+mod properties;
 pub(crate) mod proposals;
 mod propose;
 mod queries;

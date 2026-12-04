@@ -36,6 +36,7 @@ mod tasks_tests;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use frontmatter::{Block as FrontmatterBlock, find as find_frontmatter, parse_yaml};
 pub use model::{
     BlockId, Callout, Fold, Frontmatter, Heading, Link, LinkKind, LinkTarget, NoteMetadata,
     PropertyLink, PropertyValue, Span, Tag, Task,

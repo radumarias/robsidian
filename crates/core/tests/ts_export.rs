@@ -17,12 +17,13 @@ use robsidian_core::api::{
     ErrorKind, Event, FileEntry, FileId, FileKind, FileList, FileRef, Fold, Fragment, Frontmatter,
     GraphEdge, GraphNode, GraphNodeKind, GraphOptions, Heading, HunkState, KanbanBoard, KanbanCard,
     KanbanLane, KanbanOp, LineageId, Link, LinkKind, LinkOrigin, LinkRef, LinkSuggestion,
-    LinkTarget, ListedFile, Mention, NoteMetadata, Origin, Outcome, PROTOCOL_VERSION, PropertyLink,
-    PropertyValue, ProposalId, ProposedEdit, QueryError, QueryErrorKind, QueryOrder, QueryReply,
-    QueryRequest, RenameOptions, Reply, Request, RequestId, Resolution, ResolvedTarget, Role,
-    SearchHit, ServerMessage, SessionId, Snippet, SnippetMark, Span, StorageCaps, StorageSpec,
-    SubscriptionId, SuggestionKind, TabMessage, Tag, TagCount, Task, TaskRef, TextEdit, Timestamp,
-    UploadId, VaultGraph, VaultId, VaultInfo, VaultOptions, VaultPath, VaultState, VaultSummary,
+    LinkTarget, ListedFile, Mention, NoteMetadata, NoteProperties, Origin, Outcome,
+    PROTOCOL_VERSION, PropertyEntry, PropertyKind, PropertyLink, PropertyOp, PropertyValue,
+    ProposalId, ProposedEdit, QueryError, QueryErrorKind, QueryOrder, QueryReply, QueryRequest,
+    RenameOptions, Reply, Request, RequestId, Resolution, ResolvedTarget, Role, SearchHit,
+    ServerMessage, SessionId, Snippet, SnippetMark, Span, StorageCaps, StorageSpec, SubscriptionId,
+    SuggestionKind, TabMessage, Tag, TagCount, Task, TaskRef, TextEdit, Timestamp, UploadId,
+    VaultGraph, VaultId, VaultInfo, VaultOptions, VaultPath, VaultState, VaultSummary,
 };
 use ts_rs::{Config, TS};
 
@@ -99,6 +100,10 @@ macro_rules! for_each_type {
             KanbanCard,
             KanbanLane,
             KanbanOp,
+            NoteProperties,
+            PropertyEntry,
+            PropertyKind,
+            PropertyOp,
             // The query language (P5-01c)
             QueryError,
             QueryErrorKind,
