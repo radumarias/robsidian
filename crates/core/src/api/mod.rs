@@ -32,8 +32,8 @@ pub use protocol::{
     RequestClass, RequestSpec, Role, ServerMessage, TabMessage, VaultSummary,
 };
 pub use query::{
-    AliasRef, FileRef, LinkRef, Mention, Outline, SearchHit, Snippet, SnippetMark, TagCount,
-    TaskRef,
+    AliasRef, FileRef, GraphEdge, GraphNode, GraphNodeKind, GraphOptions, LinkRef, Mention,
+    Outline, SearchHit, Snippet, SnippetMark, TagCount, TaskRef, VaultGraph,
 };
 pub use records::{
     DeleteMode, DirListing, FileEntry, FileKind, RenameOptions, StorageCaps, StorageSpec,

@@ -373,6 +373,7 @@ impl Vault {
     // P1-04b: backlinks, outgoing_links, unresolved_links, unlinked_mentions, tags,
     //   files_with_tag, aliases, outline, tasks, search (index.md, "Queries")
     // P1-06c: resolve_targets, suggest_links (link-resolution.md, "For the editor")
+    // P5-06: graph (index.md, "The graph")
     // P1-07, P1-09:   get_vault_data, set_vault_data
 }
 
@@ -1184,6 +1185,11 @@ Row P1-04b ([index.md](index.md#queries)). Positions are UTF-16 code units, `lin
 | `Snippet` | `{ text: string, marks: SnippetMark[] }` | record | W T U |
 | `Mention` | `{ id: FileId, path: VaultPath, name: string, span: Span, context: Snippet }` | record | W T U |
 | `SearchHit` | `{ id: FileId, path: VaultPath, title: string, snippet: Snippet }` | record | W T U |
+| `GraphOptions` | `{ showOrphans: boolean, showUnresolved: boolean, showAttachments: boolean, tag: string \| null }` | record | W T U |
+| `GraphNodeKind` | `"note" \| "attachment" \| "unresolved"` | enum | W T U |
+| `GraphNode` | `{ kind: GraphNodeKind, id: FileId \| null, path: VaultPath \| null, label: string }` | record | W T U |
+| `GraphEdge` | `{ source: number, target: number, links: number, embeds: number }` (indexes into `nodes`) | record | W T U |
+| `VaultGraph` | `{ nodes: GraphNode[], edges: GraphEdge[] }` | record | W T U |
 
 The outline is `Heading[]`.
 

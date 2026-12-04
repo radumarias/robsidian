@@ -151,5 +151,96 @@ pub struct SearchHit {
     pub snippet: Snippet,
 }
 
+/// What the graph shows and hides: Obsidian's graph filters that cost nothing to apply.
+///
+/// Every filter acts on the nodes that would be shown; a note left with no edge after the
+/// others have run is an orphan.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct GraphOptions {
+    /// Keep nodes that have no edge. Obsidian's "Orphans".
+    pub show_orphans: bool,
+    /// Show link targets that are no file, as nodes of their own. The opposite of
+    /// Obsidian's "Existing files only".
+    pub show_unresolved: bool,
+    /// Show attachments that notes link or embed. Obsidian's "Attachments".
+    pub show_attachments: bool,
+    /// Only notes that use this tag (with or without `#`) or a tag nested under it, and
+    /// what they link to. `null` for every note.
+    pub tag: Option<String>,
+}
+
+impl Default for GraphOptions {
+    /// Obsidian's defaults: orphans and unresolved links shown, attachments hidden.
+    fn default() -> Self {
+        Self {
+            show_orphans: true,
+            show_unresolved: true,
+            show_attachments: false,
+            tag: None,
+        }
+    }
+}
+
+/// What a [`GraphNode`] stands for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub enum GraphNodeKind {
+    /// A note.
+    Note,
+    /// A file that is not a note, linked or embedded by a note.
+    Attachment,
+    /// A link target that no file answers to. Several links to one name are one node.
+    Unresolved,
+}
+
+/// One node of the vault graph.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct GraphNode {
+    /// What the node is.
+    pub kind: GraphNodeKind,
+    /// The file; `null` for an unresolved target.
+    pub id: Option<FileId>,
+    /// Where it is; `null` for an unresolved target.
+    pub path: Option<VaultPath>,
+    /// The name to draw: a note's file name without `.md`, an attachment's file name, or
+    /// the target as written (the smallest spelling in path order when several are alike).
+    pub label: String,
+}
+
+/// A directed edge: one note's links to one target, counted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct GraphEdge {
+    /// The index in [`VaultGraph::nodes`] of the note that links.
+    pub source: u32,
+    /// The index of what it links to.
+    pub target: u32,
+    /// Links and property links from `source` to `target`.
+    pub links: u32,
+    /// Embeds (`![[...]]`) from `source` to `target`.
+    pub embeds: u32,
+}
+
+/// The vault as a graph: the answer to `graph`.
+///
+/// Nodes are the vault's files in path order, then the unresolved targets by name; edges
+/// are in `(source, target)` order. A note's link to itself is not an edge. The same
+/// vault and options always give the same graph.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct VaultGraph {
+    /// The nodes.
+    pub nodes: Vec<GraphNode>,
+    /// The edges, by index into `nodes`.
+    pub edges: Vec<GraphEdge>,
+}
+
 /// What `outline` returns: the headings of a note, in order.
 pub type Outline = Vec<Heading>;

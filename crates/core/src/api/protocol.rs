@@ -14,10 +14,10 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     AliasRef, ClientId, CoreError, DeleteMode, DirListing, DocEvent, DocSnapshot, Epoch, Event,
-    FileEntry, FileId, FileRef, Heading, LineageId, LinkRef, LinkSuggestion, LinkTarget, Mention,
-    NoteMetadata, RenameOptions, RequestId, ResolvedTarget, SearchHit, SessionId, StorageSpec,
-    SubscriptionId, TagCount, TaskRef, Timestamp, UploadId, VaultId, VaultInfo, VaultOptions,
-    VaultPath,
+    FileEntry, FileId, FileRef, GraphOptions, Heading, LineageId, LinkRef, LinkSuggestion,
+    LinkTarget, Mention, NoteMetadata, RenameOptions, RequestId, ResolvedTarget, SearchHit,
+    SessionId, StorageSpec, SubscriptionId, TagCount, TaskRef, Timestamp, UploadId, VaultGraph,
+    VaultId, VaultInfo, VaultOptions, VaultPath,
 };
 use crate::storage::EntryKind;
 
@@ -445,6 +445,13 @@ pub enum Request {
         limit: u32,
     },
 
+    /// The vault as a graph: files and the links between them, shaped by the options (row
+    /// P5-06). Reply `graph`.
+    Graph {
+        /// What to show and hide.
+        options: GraphOptions,
+    },
+
     // The editor's link queries (P1-06c).
     /// Where link targets written in a note point, and which part of the target note a
     /// heading or block link names. Reply `resolvedTargets`, one per target, in order.
@@ -574,6 +581,7 @@ impl Request {
         RequestSpec::new("outline", "headings", Read, false),
         RequestSpec::new("tasks", "taskRefs", Read, false),
         RequestSpec::new("search", "searchHits", Read, false),
+        RequestSpec::new("graph", "graph", Read, false),
         RequestSpec::new("resolveLinks", "resolvedTargets", Read, true),
         RequestSpec::new("suggestLinks", "linkSuggestions", Read, true),
         RequestSpec::new("openDoc", "docSnapshot", Session, true),
@@ -638,6 +646,7 @@ impl Request {
             Self::Outline { .. } => RequestSpec::new("outline", "headings", Read, false),
             Self::Tasks { .. } => RequestSpec::new("tasks", "taskRefs", Read, false),
             Self::Search { .. } => RequestSpec::new("search", "searchHits", Read, false),
+            Self::Graph { .. } => RequestSpec::new("graph", "graph", Read, false),
             Self::ResolveLinks { .. } => {
                 RequestSpec::new("resolveLinks", "resolvedTargets", Read, true)
             }
@@ -794,6 +803,11 @@ pub enum Reply {
         /// The hits.
         value: Vec<SearchHit>,
     },
+    /// The vault graph.
+    Graph {
+        /// The graph.
+        value: VaultGraph,
+    },
     /// Where link targets point.
     ResolvedTargets {
         /// One per target asked about, in order.
@@ -841,6 +855,7 @@ impl Reply {
             Self::Headings { .. } => "headings",
             Self::TaskRefs { .. } => "taskRefs",
             Self::SearchHits { .. } => "searchHits",
+            Self::Graph { .. } => "graph",
             Self::ResolvedTargets { .. } => "resolvedTargets",
             Self::LinkSuggestions { .. } => "linkSuggestions",
             Self::DocSnapshot { .. } => "docSnapshot",

@@ -2,6 +2,7 @@ import { BookmarksPanel } from "./BookmarksPanel.tsx";
 import { ProjectsPanel } from "./ProjectsPanel.tsx";
 import { LockMask } from "./LockMask.tsx";
 import { AliasesPanel, BacklinksPanel, OutgoingLinksPanel, OutlinePanel, TagsPanel } from "./IndexPanels.tsx";
+import { GraphPanel } from "../graph/GraphPanel.tsx";
 import { FilesPanel } from "./PanelViews.tsx";
 import { PASTE_NOTE_PATH } from "../views/paths.ts";
 import { SearchPanel } from "./SearchPanel.tsx";
@@ -29,5 +30,6 @@ export function registerBuiltinPanels(): void {
   registerPanel({ id: "backlinks", title: "Backlinks", icon: "B", side: "right", render: () => <BacklinksPanel /> });
   registerPanel({ id: "outgoing", title: "Outgoing links", icon: "→", side: "right", render: () => <OutgoingLinksPanel /> });
   registerPanel({ id: "tags", title: "Tags", icon: "#", side: "right", render: () => <TagsPanel /> });
+  registerPanel({ id: "graph", title: "Graph", icon: "◎", side: "right", render: () => <GraphPanel /> });
   registerPanel({ id: "aliases", title: "Aliases", icon: "@", side: "right", render: () => <AliasesPanel /> });
 }
