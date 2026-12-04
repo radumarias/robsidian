@@ -869,7 +869,9 @@ new epoch and announces it (`Leader` on T, then `Epoch` to each tab's UI).
 On a new epoch (the full flow is in
 [worker-protocol.md](worker-protocol.md#leader-change)):
 
-1. The tab's worker resends pending reads as they are; they have no effect to repeat.
+1. The tab's worker resends pending reads as they are; they have no effect to repeat. It
+   sends them once the client has opened the vault on the new core (step 3), since the new
+   core has no vault open before that (P1-01d).
 2. It fails every other pending request that went to the leader (writes, and the
    per-epoch `OpenVault`, `Subscribe`, document and upload requests) with
    `interrupted`/`leaderChanged` (retryable): the old leader may or may not have applied
@@ -1383,7 +1385,7 @@ P1-01c wired the vault requests through the worker ([worker-protocol.md](worker-
 |---|---|---|---|
 | 1 | `WebEnv` in `core-wasm` (P0-05b), not built | Built: `crates/core-wasm/src/env.rs` | `Vault::open` needs an `Env` in the worker |
 | 2 | The dispatcher answers one client | `Dispatcher::with_host` and `handle_from(client, message)`: subscriptions belong to a client, and the vault closes when its last client leaves | "`CloseVault` detaches one client" |
-| 3 | A second tab is a follower; `Busy` never reaches a web UI | Until the follower relay is built, `OpenVault` in a second tab answers `busy`/`vaultInUse` and the UI says the vault is open in another tab | The relay is a later row |
+| 3 | A second tab is a follower; `Busy` never reaches a web UI | Until the follower relay is built, `OpenVault` in a second tab answers `busy`/`vaultInUse` and the UI says the vault is open in another tab | The relay is a later row. P1-01d built it, so this change is undone: a second tab follows |
 | 4 | `VaultInfo.name` empty until the registry supplies names | `OpenVault` and `VaultInfo` fill it from the registry row | The registry exists |
 
 ## Changes made by P1-02b
@@ -1444,7 +1446,9 @@ points settle what the note left open.
    tab shows the unlock prompt, or the unlock moves to the tab that asked and makes it
    leader. P4-05a decides.
 6. **Liveness of a follower.** The per-client Web Lock is an assumption that P0-05b must
-   check in Chromium, Firefox and Safari (P0-S1 measured only Chromium).
+   check in Chromium, Firefox and Safari (P0-S1 measured only Chromium). P1-01d uses it and
+   checked it in Chromium only: a leader drops a reloaded follower's client when that
+   tab's lock is granted to it (`e2e/vault.mjs`, `host.test.ts`).
 7. **Text ranges.** Settled by P0-05b: decision 10 stands. `parse_note` counts UTF-8 bytes;
    the dispatcher converts every `Span` to UTF-16 code units with
    `NoteMetadata::to_utf16` when it builds a `noteMetadata` reply (and `Vault::metadata`

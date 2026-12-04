@@ -3,21 +3,22 @@
 //! `docs/design/worker-protocol.md`).
 //!
 //! The JavaScript glue owns the transport (the locks, `postMessage`, the tab channel) and
-//! calls three methods: [`CoreWorker::receive`], [`CoreWorker::client_gone`] and
-//! [`CoreWorker::epoch`]. Replies go back through the `post` function given to
+//! calls [`CoreWorker::receive`], [`CoreWorker::client_gone`], [`CoreWorker::epoch`] and
+//! [`CoreWorker::core_version`]. A worker may run several: one for the requests that need
+//! no vault, and one for each vault it leads (P1-01d). Replies go back through the `post` function given to
 //! [`CoreWorker::new`]. The module is single-threaded: every request runs as a task on the
 //! worker's own event loop (`spawn_local`).
 
 use std::cell::RefCell;
 use std::collections::BTreeSet;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use js_sys::{Array, Function, Object, Reflect};
 use robsidian_core::Error;
 use robsidian_core::api::{
     ClientMessage, CoreError, Epoch, ErrorCode, Outcome, Reply, RequestId, ServerMessage, SessionId,
 };
-use robsidian_core::protocol::{Decoded, Dispatcher};
+use robsidian_core::protocol::{CORE_VERSION, Decoded, Dispatcher};
 use wasm_bindgen::prelude::wasm_bindgen;
 use wasm_bindgen::{JsCast, JsValue};
 
@@ -91,8 +92,9 @@ pub(crate) fn web_error(text: &str) {
 }
 
 thread_local! {
-    /// The running core, for the panic hook, which posts `fatal` to its clients.
-    static LIVE: RefCell<Option<Rc<Inner>>> = const { RefCell::new(None) };
+    /// The cores of this worker, for the panic hook, which posts `fatal` to their clients.
+    /// A panic traps the whole module, so every core in it is gone.
+    static LIVE: RefCell<Vec<Weak<Inner>>> = const { RefCell::new(Vec::new()) };
 }
 
 fn install_panic_hook() {
@@ -104,13 +106,14 @@ fn install_panic_hook() {
             let message = info.to_string();
             LIVE.with(|live| {
                 let Ok(live) = live.try_borrow() else { return };
-                let Some(inner) = live.as_ref() else { return };
-                let Ok(clients) = inner.clients.try_borrow() else {
-                    return;
-                };
                 let fatal = ServerMessage::Fatal { message };
-                for client in clients.iter() {
-                    inner.post(client, &fatal);
+                for inner in live.iter().filter_map(Weak::upgrade) {
+                    let Ok(clients) = inner.clients.try_borrow() else {
+                        continue;
+                    };
+                    for client in clients.iter() {
+                        inner.post(client, &fatal);
+                    }
                 }
             });
         }));
@@ -153,7 +156,11 @@ impl CoreWorker {
             post,
             clients: RefCell::new(BTreeSet::new()),
         });
-        LIVE.with(|live| *live.borrow_mut() = Some(Rc::clone(&inner)));
+        LIVE.with(|live| {
+            let mut live = live.borrow_mut();
+            live.retain(|core| core.strong_count() > 0);
+            live.push(Rc::downgrade(&inner));
+        });
         CoreWorker { inner }
     }
 
@@ -184,6 +191,13 @@ impl CoreWorker {
     #[must_use]
     pub fn epoch(&self) -> String {
         self.inner.dispatcher.epoch().to_string()
+    }
+
+    /// The core crate's version, as `ready` carries it. The glue puts it in the tab
+    /// channel's `leader` announcement.
+    #[must_use]
+    pub fn core_version(&self) -> String {
+        CORE_VERSION.to_owned()
     }
 
     /// How many incoming messages were dropped because nothing in them could be answered.

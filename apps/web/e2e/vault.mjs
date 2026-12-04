@@ -1,6 +1,6 @@
 // Proves P1-01c's "Done when": the web app opens a vault in OPFS, creates, edits, renames and
 // deletes notes through the core, and they survive a reload. Also: a second tab on the same
-// vault shows the "open in another tab" state, and the picker deletes a vault after asking.
+// vault follows the first (P1-01d), and the picker deletes a vault after asking.
 // Usage: pnpm --filter web build && node e2e/vault.mjs
 // Starts a vite preview itself unless E2E_URL is set (OPFS needs a secure context: 127.0.0.1
 // is one). Set E2E_SHOT=/path.png for a screenshot.
@@ -140,25 +140,29 @@ try {
   assert.equal(await editorText("Thoughts.md"), "A first idea, renamed");
   assert.ok(!(await tabs()).includes("Scratch"));
 
-  // A second tab on the same vault: told that it is open in the other tab.
+  // A second tab on the same vault follows the first (P1-01d): it opens the vault and its notes.
   const second = await ctx.newPage();
   watch(second);
   await second.goto(url);
-  await second.getByTestId("vault-elsewhere").waitFor({ timeout: 15_000 });
-  assert.match(await second.getByTestId("vault-elsewhere").textContent(), /“My vault” is open in another tab/);
-  // The first tab still works.
+  await second.getByRole("tree", { name: "Files" }).waitFor({ timeout: 15_000 });
+  assert.equal((await second.getByTestId("switch-vault").textContent()).trim(), "My vault");
+  await openFromTree(second, "Thoughts.md");
+  assert.equal(await editorText("Thoughts.md", second), "A first idea, renamed");
+  // The first tab still works, and its edit reaches the second.
   await page.getByRole("textbox", { name: "Editing Thoughts.md" }).click();
   await page.keyboard.press("End");
   await page.keyboard.type("!");
   await saved();
+  await second.waitForFunction(() => document.querySelector(".cm-content")?.textContent?.endsWith("renamed!"));
 
-  // Switching vault in the first tab frees it; the second tab can open it now.
+  // Switching vault in the first tab leaves the vault open for the second.
   await page.getByTestId("switch-vault").click();
   await page.getByTestId("vault-picker").waitFor();
-  await second.getByRole("button", { name: "Try again" }).click();
-  await second.getByRole("tree", { name: "Files" }).waitFor();
-  await openFromTree(second, "Thoughts.md");
-  assert.equal(await editorText("Thoughts.md", second), "A first idea, renamed!");
+  await second.getByRole("textbox", { name: "Editing Thoughts.md" }).click();
+  await second.keyboard.press("End");
+  await second.keyboard.type("?");
+  await second.locator(".cm-editor[data-doc-sync='synced']").waitFor();
+  assert.equal(await editorText("Thoughts.md", second), "A first idea, renamed!?");
 
   // The picker in the first tab: a second vault, and delete with confirmation.
   await page.getByLabel("New vault").fill("Throwaway");
@@ -195,7 +199,7 @@ try {
 
   if (shot) await page.screenshot({ path: shot });
   assert.deepEqual(problems, []);
-  console.log("PASS vault: create, edit, rename and delete notes in OPFS, survive a reload; a second tab is told the vault is open elsewhere");
+  console.log("PASS vault: create, edit, rename and delete notes in OPFS, survive a reload; a second tab follows the first");
 } finally {
   await browser.close();
   await server?.close();

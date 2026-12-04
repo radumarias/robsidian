@@ -24,7 +24,10 @@ export type VaultPhase =
   | { phase: "picking" }
   | { phase: "opening"; vaultId: string }
   | { phase: "open"; info: VaultInfo }
-  /** Another tab has the vault open. Followers (forwarding to that tab) are a later row. */
+  /**
+   * Another tab has the vault open and this one cannot follow it. A second tab normally
+   * follows the first (P1-01d), so the web app sees this only when the core says `vaultInUse`.
+   */
   | { phase: "elsewhere"; vaultId: string; name: string }
   /**
    * The vault has a lock (P1-18) and this tab holds no key for it. The core's `openVault` has
@@ -89,6 +92,9 @@ export const STORAGE_UNSUPPORTED =
   "This browser cannot keep a vault here. Robsidian stores vaults in the browser's private file storage and needs fast access to it from a background worker, which this browser or window does not allow (private windows often do not). Open Robsidian in a normal window of a current browser.";
 const isCode = (e: unknown, code: string) => e instanceof CoreRequestError && e.code === code;
 
+/** How many times opening a vault is tried when the leader tab changes in the middle. */
+const OPEN_TRIES = 5;
+
 export const LOCK_UNREADABLE = "The lock data of this vault cannot be read, so it stays locked.";
 
 /**
@@ -106,6 +112,11 @@ export function createVaultSession(deps: VaultSessionDeps) {
   const notes = new Set<NoteSession>();
   /** Keys of locked vaults this tab unlocked. Memory only: a reload locks them again. */
   const keys = new Map<string, HeldKey>();
+  /** Counts the core's epochs (a leader tab went away); 0 until the first. */
+  let epochs = 0;
+  let listening = false;
+  /** The latest reopen after an epoch; an older one stops when a newer one starts. */
+  let reopening = 0;
 
   /** The vault's lock record: `null` for none, a problem when it cannot be read. */
   const readLock = (vaultId: string): { record: LockRecord | null; problem?: string } => {
@@ -148,6 +159,62 @@ export function createVaultSession(deps: VaultSessionDeps) {
     const { layout, dispatch } = shell.getState();
     for (const pane of listPanes(layout.root))
       for (const t of pane.tabs) if (!isSingleFilePath(t.path) && !files.has(t.path)) dispatch({ type: "closePath", path: t.path });
+  };
+
+  /**
+   * `openVault` and `subscribe`, tried again when the leader tab changes in the middle
+   * (`interrupted`/`leaderChanged`, or an epoch between the two): the core that answered is
+   * gone, and the new one has nothing open for this tab (core-api.md, "Epochs").
+   */
+  const connect = async (vaultId: string): Promise<{ info: VaultInfo; sub: SubscriptionId }> => {
+    for (let attempt = 1; ; attempt++) {
+      const at = epochs;
+      try {
+        const info = (await client().request<"openVault">({
+          type: "openVault",
+          spec: { type: "browser", vaultId },
+          options: { readOnly: false, writeDebounceMs: 500 },
+        })).value;
+        const subscribed = (await client().request<"subscribe">({ type: "subscribe" })).value;
+        if (at === epochs || attempt >= OPEN_TRIES) return { info, sub: subscribed };
+        // An epoch came in between: the subscription may be the old core's. Ask again.
+        void client().request<"unsubscribe">({ type: "unsubscribe", sub: subscribed }).catch(() => {});
+      } catch (e) {
+        if (!isCode(e, "leaderChanged") || attempt >= OPEN_TRIES) throw e;
+      }
+    }
+  };
+
+  /**
+   * A new epoch: the tab that ran the vault went away and another core took over (this tab's
+   * or another's). The open vault is opened and subscribed again, and the tree reloaded, since
+   * events may have been lost. Note editors reopen their own sessions (`coreSource.ts`); the
+   * worker holds their requests until the vault is open again.
+   */
+  const onEpoch = async () => {
+    epochs++;
+    const p = use.getState().phase;
+    if (p.phase !== "open") return;
+    const mine = ++reopening;
+    try {
+      const { info, sub: next } = await connect(p.info.vaultId);
+      if (mine !== reopening) {
+        // The vault was closed (or reopened again) meanwhile: this tab does not keep it.
+        if (use.getState().phase.phase !== "open") void client().request<"closeVault">({ type: "closeVault" }).catch(() => {});
+        return;
+      }
+      sub = next;
+      await tree.setTarget(new CoreTreeSource(client()));
+      const now = use.getState().phase;
+      if (mine === reopening && now.phase === "open" && now.info.vaultId === info.vaultId) set({ phase: { phase: "open", info } });
+    } catch (e) {
+      if (mine === reopening) set({ phase: { phase: "failed", vaultId: p.info.vaultId, message: `The vault could not be opened again after another tab closed: ${message(e)}` } });
+    }
+  };
+  const listenForEpochs = () => {
+    if (listening) return;
+    listening = true;
+    client().onEpoch(() => void onEpoch());
   };
 
   /** A tab's path to its note's id, for `openDoc`. */
@@ -194,6 +261,8 @@ export function createVaultSession(deps: VaultSessionDeps) {
    */
   const teardown = async (vaultId: string | null) => {
     const locked = vaultId !== null && keys.has(vaultId);
+    // A reopen after an epoch still running stops here.
+    reopening++;
     const problems: string[] = [];
     /** Every step runs even when an earlier one failed: a locked vault must not stay half open. */
     const step = async (fn: () => unknown) => {
@@ -290,13 +359,10 @@ export function createVaultSession(deps: VaultSessionDeps) {
         }
       }
       set({ phase: { phase: "opening", vaultId }, notice: null });
+      listenForEpochs();
       let info: VaultInfo;
       try {
-        info = (await client().request<"openVault">({
-          type: "openVault",
-          spec: { type: "browser", vaultId },
-          options: { readOnly: false, writeDebounceMs: 500 },
-        })).value;
+        ({ info, sub } = await connect(vaultId));
       } catch (e) {
         if (isCode(e, "vaultInUse")) {
           set({ phase: { phase: "elsewhere", vaultId, name: vaultName(vaultId) } });
@@ -312,7 +378,6 @@ export function createVaultSession(deps: VaultSessionDeps) {
         return;
       }
       storage.setItem(LAST_VAULT_KEY, vaultId);
-      sub = (await client().request<"subscribe">({ type: "subscribe" })).value;
       installVaultDocuments();
       installLinkHost();
       const entries = await tree.setTarget(new CoreTreeSource(client()));
