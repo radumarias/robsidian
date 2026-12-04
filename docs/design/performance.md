@@ -111,7 +111,7 @@ second, where given, is before them on the same machine.
 | Backlinks of `Hub.md` (200 links): click to shown | 87 to 137 ms | |
 | Outline: a typed heading shown, from its first key | 120 to 252 ms | |
 | Rename `Hub.md` with 200 links rewritten | 316 to 442 ms | |
-| `createNote` at 5,000 notes | web p50 69 to 83, p95 77 to 134 ms; native 40 ms. P1-02f: native 1.4 ms; the web not measured again | |
+| `createNote` at 5,000 notes | web p50 69 to 83, p95 77 to 134 ms; native 40 ms. P1-02f: native 1.3 to 1.7 ms; the web not measured again | |
 | Wasm module | 8.09 MB raw, 2.36 MB gzip, 1.54 MB brotli | |
 
 ## Fixes made in this row
@@ -420,10 +420,10 @@ ratio and the attachment memory in every build.
   - Proposed: update the view incrementally from the change's own paths. Owner: P1-02f,
     opened by P1-17.
   - Fixed by P1-02f: each change reads and computes again only what it touched
-    ([the plan](document-model-impl-plan.md#incremental-vault-view-p1-02f)). On the
-    machine of that row, `five_thousand_notes_created_one_by_one` gives 0.9 ms a call for
-    the first thousand notes and 1.4 ms for the fifth, against 4.6 and 51.6 ms before. The
-    web was not measured again.
+    ([the plan](document-model-impl-plan.md#incremental-vault-view-p1-02f)).
+    `five_thousand_notes_created_one_by_one` gives 0.7 to 0.9 ms a call for the first
+    thousand notes and 1.3 to 1.7 ms for the fifth, against 4.0 and 39.1 ms before on the
+    same machine. The web was not measured again.
 - **The model lock during a rename with link rewriting.** Renaming `Hub.md` with 200 links
   rewritten takes 316 to 442 ms. That is under a second, but other requests wait for that
   long.

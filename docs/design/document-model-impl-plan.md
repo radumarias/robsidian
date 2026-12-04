@@ -2317,3 +2317,41 @@ ROBSIDIAN_PROP_STRICT=1 ROBSIDIAN_PROP_RUNS=20000 ROBSIDIAN_PROP_START=0 cargo t
 ROBSIDIAN_JOIN_RUNS=2000 cargo test --release -p robsidian-core --lib join_random_runs
 cargo build -p robsidian-core -p robsidian-core-wasm --target wasm32-unknown-unknown
 ```
+
+### Results
+
+`five_thousand_notes_created_one_by_one`, release build, checks off. Time a call, by
+thousands of notes. The container moved to another machine during the row, so both
+columns were measured again on the new one: main (ef34179) once, this branch three
+times.
+
+| Notes | Before | After |
+|---|---|---|
+| 1 to 1,000 | 4.0 ms | 0.74 to 0.93 ms |
+| 1,001 to 2,000 | 10.6 ms | 0.88 to 1.10 ms |
+| 2,001 to 3,000 | 21.5 ms | 0.93 to 1.29 ms |
+| 3,001 to 4,000 | 30.3 ms | 1.02 to 1.47 ms |
+| 4,001 to 5,000 | 39.1 ms | 1.28 to 1.65 ms |
+
+- The row asks for under 5 ms at 5,000 notes. The test asserts it.
+- The cost still grows a little with the vault. A few steps outside the view still pass
+  over every entry once a change, such as finding the highest `rev`.
+- In the strict random runs, 947,262 computes were each checked against a full
+  recompute. 41,289 of them (4.4 percent) were computed whole: 30,185 for a folder that
+  needs a repair or a merge whose group keeper is not its clash keeper, 11,104 for the
+  step after. Those states come from concurrent changes and last until the repair is
+  written.
+- The unit test `random_changes_match_a_full_recompute` found one bug before the code was
+  committed. After a whole compute, the folders' delta was taken against the folder level
+  and not against the view, so a folder whose path the whole compute had set could miss
+  its event. The delta is now taken against the view.
+
+| Check | Result |
+|---|---|
+| `cargo fmt --check` | passes |
+| `cargo clippy --workspace --all-targets -- -D warnings` | passes |
+| `cargo test -p robsidian-core --lib` | 484 passed, 4 ignored (measurements) |
+| The timing test | passes, numbers above |
+| Strict `random_runs_converge`, runs 0 to 19,999 | 20,000 runs in 340 s, none failed, every compute checked |
+| `join_random_runs`, 2,000 runs | passes, 37 s |
+| `wasm32-unknown-unknown` build of `robsidian-core` and `robsidian-core-wasm` | builds |

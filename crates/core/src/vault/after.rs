@@ -155,6 +155,8 @@ async fn scratch_sv(m: &Model, id: FileId) -> Option<yrs::StateVector> {
 
 /// Panics when the kept view, its index or the repairs differ from a full recompute.
 async fn check_view(m: &Model, repairs: &[Repair]) {
+    #[cfg(test)]
+    super::testkit::probe("view checked against a full recompute");
     let facts = LocalFacts {
         case: m.case,
         past_gone: whole_facts(m).await,

@@ -709,6 +709,8 @@ impl Inc {
     /// Brings `view` up to date with the snapshot and the facts; returns the repairs, as
     /// [`view::compute`] orders them, and the ids whose view entries may have changed.
     pub(crate) fn compute(&mut self, s: &Snapshot, view: &mut View) -> (Vec<Repair>, Delta) {
+        #[cfg(test)]
+        crate::vault::testkit::probe("view computed");
         let case = self.case();
         let rev = s.max_rev() + 1;
         let mut delta = Delta::default();
