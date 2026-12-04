@@ -1487,3 +1487,12 @@ input {
   outline-offset: -2px;
   border-radius: 4px;
 }
+
+.mindmap-host {
+  overflow: auto;
+  padding: 8px;
+}
+.mindmap-host svg {
+  max-width: 100%;
+  height: auto;
+}
