@@ -471,6 +471,26 @@ impl Relinker {
         }
     }
 
+    /// A relinker whose paths before and after the move are given apart, with the files
+    /// that move: L3 (P1-08c) puts back the vault a rename left, `before`, beside the vault
+    /// as it is now, `after`, in which other files may have come or gone meanwhile.
+    pub(crate) fn between<'a>(
+        before: impl IntoIterator<Item = &'a VaultPath>,
+        after: impl IntoIterator<Item = &'a VaultPath>,
+        moves: impl IntoIterator<Item = (VaultPath, VaultPath)>,
+    ) -> Self {
+        Self {
+            before: LinkIndex::new(before),
+            after: LinkIndex::new(after),
+            moved: moves.into_iter().filter(|(a, b)| a != b).collect(),
+        }
+    }
+
+    /// The index of the vault after the move.
+    pub(crate) fn after(&self) -> &LinkIndex {
+        &self.after
+    }
+
     /// Where `path` is after the move.
     #[must_use]
     pub fn moved_to<'a>(&'a self, path: &'a VaultPath) -> &'a VaultPath {
@@ -658,4 +678,222 @@ impl Relinker {
 
 fn sites_of(text: &str) -> Vec<Site> {
     sites(text, &parse_note(text))
+}
+
+// ---------------------------------------------------------------------------------------
+// L3 (P1-08c): mending the characters one rewrite wrote into a link
+// (document-model.md, "Links and renames").
+
+/// A link found by where it is: the bytes of its path, how it is written, and the parts a
+/// mend leaves alone.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Spot {
+    /// The bytes of the link's path in the note's text.
+    pub(crate) path: Range<usize>,
+    syntax: Syntax,
+    rest: (Option<String>, Option<String>, Option<String>),
+}
+
+impl Spot {
+    /// The path as resolution reads it.
+    fn decoded(&self, text: &str) -> String {
+        decode(self.syntax, text.get(self.path.clone()).unwrap_or_default())
+            .trim()
+            .to_owned()
+    }
+}
+
+/// The links of `text` whose path is found in the text, in [`sites`]'s order.
+fn spots(text: &str) -> Vec<Spot> {
+    sites_of(text)
+        .into_iter()
+        .filter_map(|s| {
+            Some(Spot {
+                path: s.range?,
+                syntax: s.syntax,
+                rest: s.rest,
+            })
+        })
+        .collect()
+}
+
+/// The link of `text` whose path holds the bytes `range`.
+pub(crate) fn link_at(text: &str, range: &Range<usize>) -> Option<Spot> {
+    spots(text)
+        .into_iter()
+        .find(|s| s.path.start <= range.start && range.end <= s.path.end)
+}
+
+/// The file the link at `spot` names, read from the note at `from`.
+pub(crate) fn named<'a>(
+    index: &'a LinkIndex,
+    from: &VaultPath,
+    text: &str,
+    spot: &Spot,
+) -> Option<&'a VaultPath> {
+    index.resolve(from, &spot.decoded(text))
+}
+
+/// Whether the link at `spot` names `target`, read from the note at `from`.
+pub(crate) fn names(
+    index: &LinkIndex,
+    from: &VaultPath,
+    text: &str,
+    spot: &Spot,
+    target: &VaultPath,
+) -> bool {
+    named(index, from, text, spot) == Some(target)
+}
+
+/// `path` written as a link of `syntax` writes it, segment by segment; `None` when a
+/// segment cannot be written.
+fn encode_path(syntax: Syntax, path: &str) -> Option<String> {
+    path.split('/')
+        .map(|seg| match seg {
+            "" | "." | ".." => Some(seg.to_owned()),
+            _ => encode(syntax, seg),
+        })
+        .collect::<Option<Vec<String>>>()
+        .map(|segs| segs.join("/"))
+}
+
+/// The ways a link written as `intended` (a decoded path) writes `target`'s path from the
+/// note at `from`, in the order a rewrite tries them, encoded for `syntax`.
+fn forms(syntax: Syntax, from: &VaultPath, intended: &str, target: &VaultPath) -> Vec<String> {
+    let last = intended.rsplit('/').next().unwrap_or(intended);
+    let keep_ext = !target.is_note()
+        || last
+            .get(last.len().saturating_sub(3)..)
+            .is_some_and(|ext| ext.eq_ignore_ascii_case(".md"));
+    let name = target.file_name();
+    let name = if target.is_note() && !keep_ext {
+        &name[..name.len() - 3]
+    } else {
+        name
+    };
+    let full = match target.parent() {
+        Some(dir) => format!("{}/{name}", dir.as_str()),
+        None => name.to_owned(),
+    };
+    let rooted = format!("/{full}");
+    let mut out = match form(intended) {
+        Form::Suffix(k) => vec![suffix(&full, k), full.clone(), rooted],
+        Form::Rooted => vec![rooted],
+        Form::Relative => vec![
+            relative(from.parent().as_ref(), &full),
+            full.clone(),
+            rooted,
+        ],
+        Form::Exact => vec![full, rooted],
+    };
+    out.dedup();
+    out.into_iter()
+        .filter_map(|c| encode_path(syntax, &c))
+        .collect()
+}
+
+/// Whether `text` reads as `before` does, but for the link at index `at`, which names
+/// `target` from `from` and keeps its syntax and its heading, block and display text.
+fn only_retargets(
+    index: &LinkIndex,
+    from: &VaultPath,
+    before: &[Spot],
+    old: &str,
+    text: &str,
+    at: usize,
+    target: &VaultPath,
+) -> bool {
+    let after = spots(text);
+    after.len() == before.len()
+        && before.iter().zip(&after).enumerate().all(|(i, (b, a))| {
+            if a.rest != b.rest || a.syntax != b.syntax {
+                return false;
+            }
+            if i == at {
+                names(index, from, text, a, target)
+            } else {
+                a.decoded(text) == b.decoded(old)
+            }
+        })
+}
+
+/// L3's new text for the bytes `span` of `text`, which lie in one link's path: the first
+/// that leaves the link naming `target` (read from the note at `from`, every other link as
+/// it was): nothing at all first, then the part of each way the link's form writes
+/// `target`'s path that the link's other characters, before and after the span, leave
+/// (letters compared without ASCII case). `intended` is the link's path as the rewrite
+/// that wrote the span wrote it (decoded), which gives the form. `None` when none does.
+pub(crate) fn refill(
+    index: &LinkIndex,
+    from: &VaultPath,
+    text: &str,
+    span: &Range<usize>,
+    target: &VaultPath,
+    intended: &str,
+) -> Option<String> {
+    let all = spots(text);
+    let at = all
+        .iter()
+        .position(|s| s.path.start <= span.start && span.end <= s.path.end)?;
+    let spot = &all[at];
+    let prefix = text.get(spot.path.start..span.start)?.as_bytes();
+    let suffix = text.get(span.end..spot.path.end)?.as_bytes();
+    let mut tries = vec![String::new()];
+    for c in forms(spot.syntax, from, intended, target) {
+        let b = c.as_bytes();
+        let fits = b.len() >= prefix.len() + suffix.len()
+            && b[..prefix.len()].eq_ignore_ascii_case(prefix)
+            && b[b.len() - suffix.len()..].eq_ignore_ascii_case(suffix);
+        if let Some(mid) = c.get(prefix.len()..c.len() - suffix.len())
+            && fits
+            && !tries.iter().any(|t| t == mid)
+        {
+            tries.push(mid.to_owned());
+        }
+    }
+    tries.into_iter().find(|x| {
+        let new = format!("{}{x}{}", &text[..span.start], &text[span.end..]);
+        only_retargets(index, from, &all, text, &new, at, target)
+    })
+}
+
+/// L3's edit inside the bytes `span` of `text` when the span's rewrite is the one that
+/// stands, and the carry-forward's (P1-08c): the link the span is in is read as that
+/// rewrite wrote it, `link` (its path, the span at byte `at` of it), and `relinker` moves
+/// the file it named. `None` when it needs none, or when the edit it needs is not within
+/// the span (it would change other characters).
+pub(crate) fn remap(
+    relinker: &Relinker,
+    from: &VaultPath,
+    text: &str,
+    span: &Range<usize>,
+    link: &str,
+    at: usize,
+) -> Option<TextEdit> {
+    let spot = link_at(text, span)?;
+    let written = format!(
+        "{}{link}{}",
+        &text[..spot.path.start],
+        &text[spot.path.end..]
+    );
+    let start = spot.path.start + at;
+    let end = start + span.len();
+    if written.get(start..end) != text.get(span.clone()) {
+        return None;
+    }
+    let path = spot.path.start..spot.path.start + link.len();
+    let mut ours = relinker
+        .rewrite(from, &written)
+        .edits
+        .into_iter()
+        .filter(|e| e.start >= path.start && e.end <= path.end);
+    let edit = ours.next()?;
+    if ours.next().is_some() || edit.start < start || edit.end > end {
+        return None;
+    }
+    Some(TextEdit {
+        start: edit.start - start + span.start,
+        end: edit.end - start + span.start,
+        text: edit.text,
+    })
 }

@@ -313,10 +313,13 @@ async fn join(cx: &Arc<VaultInner>, m: &mut Model, items: Vec<SyncItem>) -> Resu
     let env = Arc::clone(&m.env);
     let plan = plan_join(&local, &shared, m.case, &*env)?;
     let JoinRows {
-        rows,
+        mut rows,
         report,
         hints,
     } = join_rows(m, &plan, &shared);
+    // The provisional vault's renames reach no other device: no rewrite of theirs is
+    // mended (P1-08c).
+    rows.push(Row::ClearJournal);
     // Built before the commit, so nothing can fail between the commit and memory. Nothing
     // is remembered for the shared document: `ReplaceDoc` drops what was remembered for the
     // provisional one (P1-02p).

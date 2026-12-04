@@ -11,9 +11,11 @@ use yrs::Update;
 use yrs::updates::decoder::Decode;
 use yrs::updates::encoder::Encode;
 
+use super::journal::{Entry, Kept, Span};
 use super::model::{DiskRecord, Model};
 use super::outside::{Outcome, has_doc, not_editable};
 use super::persist::{Commit, DocKey, FileOp, Row, Source};
+use super::relink::Rewritten;
 use super::{VaultInner, after, flush};
 use crate::api::{
     DeleteMode, DirListing, ErrorCode, Event, FileEntry, FileId, FileKind, LineageId, Origin,
@@ -25,7 +27,8 @@ use crate::model::envelope::{self, Decoded, Envelope};
 use crate::model::genesis::{genesis_id, genesis_update};
 use crate::model::incview::{self, Node};
 use crate::model::vaultdoc::{
-    Blob, Delete, FileRec, FolderRec, FolderState, Parent, Reg, VaultDoc,
+    Blob, Delete, Entry as Renamed, FileRec, FolderRec, FolderState, Parent, Reg, Rewrites,
+    VaultDoc, rewrites_any, rewrites_of,
 };
 use crate::model::view::name_key;
 use crate::model::{FolderId, Hash};
@@ -775,7 +778,7 @@ pub(crate) async fn rename(
     let mut new = Vec::new();
     let parent = ensure_folders(m, to.parent().as_ref(), rev, true, &mut new)?;
     let name = to.file_name().to_owned();
-    let (mut rows, rw) = if update_links {
+    let rewritten = if update_links {
         let from = m
             .vault
             .view
@@ -785,23 +788,44 @@ pub(crate) async fn rename(
             .ok_or_else(|| not_found(id))?;
         super::relink::rewrite_links(cx, m, &[(id, from, to.clone())]).await?
     } else {
-        (Vec::new(), None)
+        Rewritten::default()
     };
+    let mut rw = inherit(
+        update_links,
+        &rec.name,
+        &rec.parent,
+        (&name, &parent),
+        rewritten.rw.as_ref(),
+    );
+    let (stale, mut kept) = stale_entries(m, Renamed::File(id));
+    if name != rec.name.value {
+        kept.extend(super::relink::kept_of(&rec.name));
+    }
+    let mut written = (None, None);
     let commit = m.change_vault(Source::Local, |vd, txn| {
         insert_folders(vd, txn, &new);
-        let mut rw = rw;
         if name != rec.name.value {
             let mut reg = Reg::user(name, rev, rec.name.rev);
             reg.rw = rw.take();
             vd.set_file_name(txn, id, &reg);
+            written.0 = Some(reg);
         }
         if parent != rec.parent.value {
             let mut reg = Reg::user(parent, rev, rec.parent.rev);
             reg.rw = rw.take();
             vd.set_file_parent(txn, id, &reg);
+            written.1 = Some(reg);
         }
     });
+    let mut rows = rewritten.rows;
     rows.extend(commit.map(Row::Commit));
+    rows.extend(stale);
+    rows.extend(journal_row(
+        Renamed::File(id),
+        written,
+        rewritten.spans,
+        kept,
+    ));
     m.commit(rows).await?;
     after::after_change(cx, m, Origin::Local).await?;
     entry(m, id)
@@ -928,6 +952,65 @@ pub(crate) async fn create_folder(
     after::after_change(cx, m, Origin::Local).await
 }
 
+/// The `rw` a rename writes (P1-08c): with link updates, its own rewrites, and for each
+/// note it did not rewrite, the range the registers it replaces list. Those characters
+/// were written for this entry and stay its rewrites: the guard keeps other moves off
+/// their links, and the rename that wrote them reads them as carried (L3). Without link
+/// updates, none: the user chose not to have links follow.
+fn inherit<T: PartialEq>(
+    update_links: bool,
+    name: &Reg<String>,
+    parent: &Reg<T>,
+    (new_name, new_parent): (&String, &T),
+    rw: Option<&yrs::Any>,
+) -> Option<yrs::Any> {
+    if !update_links {
+        return None;
+    }
+    let mut all = Rewrites::new();
+    if *new_parent != parent.value {
+        all.extend(parent.rewrites());
+    }
+    if *new_name != name.value {
+        all.extend(name.rewrites());
+    }
+    all.extend(rw.map_or_else(Rewrites::new, rewrites_of));
+    (!all.is_empty()).then(|| rewrites_any(&all))
+}
+
+/// This device's journal entries for `renamed`, dropped by a new rename of it: that rename
+/// read every link anew, and carried forward what it could (P1-08c). Their kept rewrites
+/// go on in the new rename's entry.
+fn stale_entries(m: &Model, renamed: Renamed) -> (Vec<Row>, Vec<Kept>) {
+    let mut kept = Vec::new();
+    let rows = m
+        .journal
+        .entries
+        .iter()
+        .filter(|(_, e)| e.renamed == renamed)
+        .map(|(key, e)| {
+            kept.extend(e.kept.iter().cloned());
+            Row::DropJournal(key.clone())
+        })
+        .collect();
+    (rows, kept)
+}
+
+/// The journal entry of a rename whose link rewrites left spans, or that keeps a
+/// repair's rewrites (P1-08c), committed with the rename.
+fn journal_row(
+    renamed: Renamed,
+    (name, parent): (Option<Reg<String>>, Option<Reg<Parent>>),
+    spans: Vec<Span>,
+    kept: Vec<Kept>,
+) -> Option<Row> {
+    let entry = Entry::new(renamed, (name.as_ref(), parent.as_ref()), spans, kept);
+    if entry.is_empty() || (name.is_none() && parent.is_none()) {
+        return None;
+    }
+    Some(Row::PutJournal(entry.key(), entry.to_bytes()))
+}
+
 pub(crate) async fn rename_folder(
     cx: &Arc<VaultInner>,
     m: &mut Model,
@@ -957,27 +1040,45 @@ pub(crate) async fn rename_folder(
     let mut new = Vec::new();
     let parent = ensure_folders(m, to.parent().as_ref(), rev, true, &mut new)?;
     let name = to.file_name().to_owned();
-    let (mut rows, rw) = if update_links {
+    let rewritten = if update_links {
         let moves = super::relink::folder_moves(m, &from, &to)?;
         super::relink::rewrite_links(cx, m, &moves).await?
     } else {
-        (Vec::new(), None)
+        Rewritten::default()
     };
+    let mut rw = inherit(
+        update_links,
+        &rec.name,
+        &rec.parent,
+        (&name, &parent),
+        rewritten.rw.as_ref(),
+    );
+    let (stale, kept) = stale_entries(m, Renamed::Folder(id));
+    let mut written = (None, None);
     let commit = m.change_vault(Source::Local, |vd, txn| {
         insert_folders(vd, txn, &new);
-        let mut rw = rw;
         if name != rec.name.value {
             let mut reg = Reg::user(name, rev, rec.name.rev);
             reg.rw = rw.take();
             vd.set_folder_name(txn, id, &reg);
+            written.0 = Some(reg);
         }
         if parent != rec.parent.value {
             let mut reg = Reg::user(parent, rev, rec.parent.rev);
             reg.rw = rw.take();
             vd.set_folder_parent(txn, id, &reg);
+            written.1 = Some(reg);
         }
     });
+    let mut rows = rewritten.rows;
     rows.extend(commit.map(Row::Commit));
+    rows.extend(stale);
+    rows.extend(journal_row(
+        Renamed::Folder(id),
+        written,
+        rewritten.spans,
+        kept,
+    ));
     m.commit(rows).await?;
     after::after_change(cx, m, Origin::Local).await
 }

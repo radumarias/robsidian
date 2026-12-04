@@ -100,6 +100,23 @@ impl<T> Reg<T> {
     }
 }
 
+impl<T: PartialEq> Reg<T> {
+    /// Whether `self` and `other` are one write: the same value, metadata and rewrites
+    /// (`rw` compared as the ranges it lists).
+    pub(crate) fn same_write(&self, other: &Self) -> bool {
+        self.value == other.value
+            && self.rev == other.rev
+            && self.base == other.base
+            && self.by == other.by
+            && self.rewrites() == other.rewrites()
+    }
+
+    /// The rewrites its `rw` lists; none without one.
+    pub(crate) fn rewrites(&self) -> Rewrites {
+        self.rw.as_ref().map_or_else(Rewrites::new, rewrites_of)
+    }
+}
+
 /// A register's `rw` (P1-08a): for each note whose links a rename or move rewrote, the
 /// core's client id in that note's document and the clock range `from..to` its rewrite
 /// used.
@@ -615,11 +632,11 @@ pub(crate) struct VaultDoc {
     meta: MapRef,
 }
 
-fn num(n: u64) -> Any {
+pub(crate) fn num(n: u64) -> Any {
     Any::Number(Number::Int(i64::try_from(n).unwrap_or(i64::MAX)))
 }
 
-fn as_u64(any: &Any) -> Option<u64> {
+pub(crate) fn as_u64(any: &Any) -> Option<u64> {
     match any {
         Any::Number(n) => n
             .as_i64()
@@ -629,7 +646,7 @@ fn as_u64(any: &Any) -> Option<u64> {
     }
 }
 
-fn as_str(any: &Any) -> Option<&str> {
+pub(crate) fn as_str(any: &Any) -> Option<&str> {
     match any {
         Any::String(s) => Some(s),
         _ => None,
@@ -655,7 +672,7 @@ fn reg_any(value: Any, reg_rev: u64, base: u64, by: By, rw: Option<&Any>) -> Any
     Any::Array(items.into())
 }
 
-fn name_any(reg: &Reg<String>) -> Any {
+pub(crate) fn name_any(reg: &Reg<String>) -> Any {
     reg_any(
         Any::from(reg.value.as_str()),
         reg.rev,
@@ -665,7 +682,7 @@ fn name_any(reg: &Reg<String>) -> Any {
     )
 }
 
-fn parent_any(reg: &Reg<Parent>) -> Any {
+pub(crate) fn parent_any(reg: &Reg<Parent>) -> Any {
     let value = match reg.value {
         Parent::Root => String::new(),
         Parent::Folder(id) => id.to_string(),
@@ -687,6 +704,16 @@ fn decode_reg<T>(any: &Any, value: impl FnOnce(&Any) -> Option<T>) -> Option<Reg
         by,
         rw: items.get(4).cloned(),
     })
+}
+
+/// A `name` register from its stored value.
+pub(crate) fn name_of(any: &Any) -> Option<Reg<String>> {
+    decode_reg(any, |a| as_str(a).map(str::to_owned))
+}
+
+/// A `parent` register from its stored value.
+pub(crate) fn parent_of(any: &Any) -> Option<Reg<Parent>> {
+    decode_reg(any, decode_parent)
 }
 
 fn decode_parent(any: &Any) -> Option<Parent> {

@@ -269,7 +269,9 @@ fn break_cycles(s: &mut Snapshot, rev: u64, repairs: &mut Vec<Repair>) -> bool {
     let breaks = cycle_breaks(s);
     for id in &breaks {
         let rec = s.folders.get_mut(id).expect("a node");
-        let reg = Reg::repair(Parent::Root, rev, rec.parent.rev);
+        let mut reg = Reg::repair(Parent::Root, rev, rec.parent.rev);
+        // The link rewrites of the write it replaces stand for it (P1-08c).
+        reg.rw.clone_from(&rec.parent.rw);
         rec.parent = reg.clone();
         repairs.push(Repair::FolderParent(*id, reg));
     }
@@ -432,12 +434,19 @@ fn resolve_clashes(s: &mut Snapshot, case: CaseMode, rev: u64, repairs: &mut Vec
                 let folder = matches!(loser, Node::Folder(_));
                 let new = free_name(name_of(s, loser), folder, &taken);
                 taken.insert(name_key(&new));
+                // The link rewrites of the write it replaces stand for it (P1-08c).
                 changes.push(match loser {
                     Node::Folder(id) => {
-                        Repair::FolderName(id, Reg::repair(new, rev, s.folders[&id].name.rev))
+                        let old = &s.folders[&id].name;
+                        let mut reg = Reg::repair(new, rev, old.rev);
+                        reg.rw.clone_from(&old.rw);
+                        Repair::FolderName(id, reg)
                     }
                     Node::File(id) => {
-                        Repair::FileName(id, Reg::repair(new, rev, s.files[&id].name.rev))
+                        let old = &s.files[&id].name;
+                        let mut reg = Reg::repair(new, rev, old.rev);
+                        reg.rw.clone_from(&old.rw);
+                        Repair::FileName(id, reg)
                     }
                 });
             }

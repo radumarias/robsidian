@@ -238,6 +238,14 @@ pub(crate) async fn after_change(
             break;
         }
     }
+    // L3 (P1-08c): this device's link rewrites whose rename does not stand are mended.
+    // It edits notes only, so the view stays as computed. Derived, like the index: a
+    // failure is reported, and the entries are looked at again with the next change.
+    if cx.check_writable(m).is_ok()
+        && let Err(error) = super::mend::mend(m).await
+    {
+        cx.warn(&error);
+    }
     let delta = core::mem::take(&mut m.track.unemitted);
     let events = super::events::diff(m, &m.track.emitted, &delta, &origin);
     if incview::checks() {

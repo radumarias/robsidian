@@ -51,6 +51,7 @@ pub use editor::{LinkSuggestion, ResolvedTarget, SuggestionKind};
 pub use fragment::check_fragment;
 pub use index::LinkIndex;
 pub use rewrite::{NoteRewrite, Relinker, TextEdit};
+pub(crate) use rewrite::{link_at, named, names, refill, remap};
 
 use serde::{Deserialize, Serialize};
 

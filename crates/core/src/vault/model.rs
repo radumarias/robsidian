@@ -16,6 +16,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use yrs::updates::decoder::Decode;
 use yrs::{Doc, ReadTxn, StateVector, TextRef, Transact, TransactionMut, Update};
 
+use super::journal::Change;
 use super::persist::{self, Commit, DocKey, Done, FileOp, Row, Source, StoredDoc, TailCut};
 use crate::api::ErrorCode;
 use crate::api::{FileId, LineageId, Origin, SessionId, VaultPath};
@@ -137,6 +138,8 @@ pub(crate) struct Model {
     pub(crate) reported: BTreeSet<FileId>,
     /// Local aliases (the join): an id the join replaced, to the shared entry it became.
     pub(crate) aliases: BTreeMap<FileId, FileId>,
+    /// The link-rewrite journal (P1-08c): what this device's renames wrote into links.
+    pub(crate) journal: super::journal::Journal,
     /// What keeps memory and private state in step, and what is warned about once.
     pub(crate) track: Tracking,
 }
@@ -887,6 +890,7 @@ impl Model {
             Mirror::Alias(old, new) => {
                 self.aliases.insert(old, new);
             }
+            Mirror::Journal(change) => self.journal.mirror(change),
             Mirror::Base(DocKey::Vault, ..) | Mirror::Rebase(DocKey::Vault, _) | Mirror::None => {}
         }
     }
@@ -913,6 +917,7 @@ enum Mirror {
     Rekey(FileId, FileId),
     Drop(FileId),
     Alias(FileId, FileId),
+    Journal(Change),
     None,
 }
 
@@ -939,6 +944,9 @@ impl Mirror {
             Row::RekeyDoc { from, to } => Self::Rekey(*from, *to),
             Row::DropDoc(id) => Self::Drop(*id),
             Row::PutAlias(old, new) => Self::Alias(*old, *new),
+            Row::PutJournal(key, bytes) => Self::Journal(Change::Put(key.clone(), bytes.clone())),
+            Row::DropJournal(key) => Self::Journal(Change::Drop(key.clone())),
+            Row::ClearJournal => Self::Journal(Change::Clear),
             Row::ReplaceDoc { .. }
             | Row::JoinCopies(_)
             | Row::AckJoin

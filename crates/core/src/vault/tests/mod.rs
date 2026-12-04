@@ -12,6 +12,7 @@ mod deletes;
 mod extra;
 mod index;
 mod join;
+mod mend;
 mod outside;
 mod path_map;
 mod random;
