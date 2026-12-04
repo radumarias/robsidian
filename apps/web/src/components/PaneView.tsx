@@ -67,12 +67,14 @@ export function PaneView({ pane, canClose }: { pane: PaneNode; canClose: boolean
                   {tab.title}
                   <DirtyDot path={tab.path} />
                 </button>
-                {!isViewPath(tab.path) && <StarButton path={tab.path} title={tab.title} className="icon-btn tab-star" />}
+                {!isViewPath(tab.path) && <StarButton path={tab.path} title={tab.title} className="icon-btn tab-star" mouseOnly />}
                 <button
                   type="button"
                   className="icon-btn tab-close"
                   aria-label={`Close ${tab.title}`}
                   tabIndex={-1}
+                  // A mouse shortcut: a tablist may hold only tabs, and the keyboard closes the tab with Delete.
+                  aria-hidden="true"
                   onClick={() => closeTab(tab.id)}
                 >
                   ×

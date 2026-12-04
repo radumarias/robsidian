@@ -3,6 +3,7 @@ import { formatHotkey } from "../commands/hotkey.ts";
 import { useOverlay } from "../commands/overlay.ts";
 import { runCommand } from "../commands/registry.ts";
 import { searchCommands, type CommandResult } from "../commands/search.ts";
+import { errorReports } from "../errors/report.ts";
 import { Highlight, Picker } from "./Picker.tsx";
 
 /** Mod-p: every command that can run now, fuzzy-filtered, recent ones first. */
@@ -24,7 +25,10 @@ export function CommandPalette() {
       onClose={close}
       onChoose={(r) => {
         close();
-        if (r) void runCommand(r.command.id).catch((e) => console.error(`Command ${r.command.id} failed`, e));
+        if (r) void runCommand(r.command.id).catch((e) => {
+          errorReports.record(e);
+          console.error(`Command ${r.command.id} failed`);
+        });
       }}
       empty="No matching commands"
       render={(r) => (

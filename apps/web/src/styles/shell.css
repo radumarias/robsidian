@@ -1035,7 +1035,7 @@ input {
   gap: 8px;
 }
 .btn-danger {
-  color: #d1453b;
+  color: var(--danger);
 }
 /* Command palette and quick switcher */
 .picker-backdrop {
@@ -1959,6 +1959,7 @@ input {
   font-size: 0.85em;
   overflow-wrap: anywhere;
   color: var(--text-muted);
+}
 /* Tasks panel (P5-03b). */
 .tasks-panel {
   display: flex;
@@ -2022,4 +2023,54 @@ input {
   display: inline-flex;
   gap: 8px;
   font-size: 0.8em;
+}
+
+/* Error reports (P5-09a) */
+.error-reports {
+  margin-top: 1rem;
+}
+.error-reports h3 {
+  margin: 0 0 0.25rem;
+  font-size: 1em;
+}
+.error-report-text {
+  width: 100%;
+  box-sizing: border-box;
+  font-family: var(--font-mono);
+  font-size: 0.85em;
+  color: var(--text);
+  background: var(--bg-secondary);
+  border: 1px solid var(--border);
+}
+.error-report-actions {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  margin-top: 0.5rem;
+}
+.error-notice {
+  position: fixed;
+  right: 1rem;
+  bottom: 1rem;
+  z-index: 50;
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  max-width: 32rem;
+  padding: 0.5rem 0.75rem;
+  color: var(--text);
+  background: var(--bg-secondary);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+/* Contrast (P5-09a): the selected row of a picker is tinted, so its secondary text uses the full text colour; form controls follow the theme. */
+.picker-item-on .picker-key,
+.picker-item-on .picker-path {
+  color: var(--text);
+}
+select,
+textarea {
+  color: var(--text);
+  background: var(--bg-secondary);
 }
