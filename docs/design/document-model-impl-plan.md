@@ -2295,7 +2295,7 @@ exactly what a full recompute gives. The full recompute stays, unchanged, as the
 |---|---|
 | `random_runs_converge` (P1-02c) | The oracle runs after every step. Strict, runs 0 to 19,999 |
 | `join_random_runs`, `twin_groups_random_three_devices` and the rest of the lib tests | The same oracle, after every step |
-| `model::incview` unit tests | Each row of point 4's table, one change at a time against `view::compute`: a note created, renamed, moved, trashed, restored; a folder created, renamed, moved, deleted with a live child; a clash and its repair written; a merge decided and dissolved by a rename; a mark naming an entry that arrives later; a keeper switch; a cycle and a folder clash (whole compute) |
+| `model::incview` unit tests | Each row of point 4's table, one change at a time against `view::compute`: a note created, renamed, moved, trashed, restored; a folder created, renamed, moved, deleted with a live child; a clash and its repair written; a merge decided and dissolved by a rename; a mark naming an entry that arrives later; a keeper switch; a cycle and a folder clash (whole compute). Added with the code: `random_changes_match_a_full_recompute`, 400 runs of 40 random changes to a small vault, each checked with its delta and the view's index |
 | `five_thousand_notes_created_one_by_one` | The timing, by thousands, with the oracle off. It asserts under 5 ms a call for the last thousand |
 
 ### Changes to other files
