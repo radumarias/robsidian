@@ -24,6 +24,7 @@ mod relink;
 mod relink_prop;
 mod review;
 mod sessions;
+mod tasks;
 mod twins;
 
 use std::sync::Arc;

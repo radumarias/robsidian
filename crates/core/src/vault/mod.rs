@@ -34,6 +34,7 @@ mod relink;
 pub(crate) mod replica;
 mod scan;
 mod subscription;
+mod tasks;
 #[cfg(test)]
 pub(crate) mod testkit;
 #[cfg(test)]

@@ -7,6 +7,7 @@ import { GraphPanel } from "../graph/GraphPanel.tsx";
 import { FilesPanel } from "./PanelViews.tsx";
 import { ReviewPanel } from "../review/ReviewPanel.tsx";
 import { PASTE_NOTE_PATH } from "../views/paths.ts";
+import { TasksPanel } from "../tasks/TasksPanel.tsx";
 import { SearchPanel } from "./SearchPanel.tsx";
 import { PastePanel } from "./PastePanel.tsx";
 import { PasteNoteView } from "../views/PasteNoteView.tsx";
@@ -27,6 +28,8 @@ export function registerBuiltinPanels(): void {
     side: "left",
     render: () => <SearchPanel />,
   });
+  // Tasks across the vault (P5-03b).
+  registerPanel({ id: "tasks", title: "Tasks", icon: "✓", side: "left", render: () => <TasksPanel /> });
   // The index panels (P1-10) live in the right sidebar, beside the note they describe.
   registerPanel({ id: "outline", title: "Outline", icon: "O", side: "right", render: () => <OutlinePanel /> });
   registerPanel({ id: "mindmap", title: "Mindmap", icon: "M", side: "right", render: () => <MindmapPanel /> });

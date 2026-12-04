@@ -63,3 +63,23 @@ as flat names, plus `text` (the line as written), `depth`, `parent` (an index in
 list) and `span`. Dates are strings, so they sort as dates. The task views (P5-03b) filter
 on this list. The agent tools (P5-08) return it. A move or an edit is a text edit at
 `span`, which this row does not do.
+
+## Task views (P5-03b)
+
+The web app's Tasks panel lists the vault's tasks. Two requests serve it:
+
+- `taskRows` returns every task of the index as a `TaskRow`: the `TaskRef` plus `statusType` and the
+  parsed `fields` (the core parses the line, so the app has no second reader).
+- `taskSetStatus { id, line, text, status }` changes the one character between a task's brackets,
+  as a local edit on the note's Yjs document (the way a Kanban edit is made), so open editors, sync
+  and undo see a normal change and the note stays plain Markdown. The task is found by its line and
+  its text; if that is not what is there any more the request fails with `conflict`/`taskChanged`
+  and changes nothing. It sets the character only: a done date or the next occurrence of a recurring
+  task are not added (not covered).
+
+Filters run in the app on the rows: status (to do includes in progress; done; cancelled shows only
+under All), due before, on or after a date or with no date, priority, tag (`a` also matches `a/b`),
+path (substring) and free text. Free text is words matched in the description; when it holds a
+search operator, a quote, parentheses or `OR`, it is a query run by the core (`query`), and only
+tasks of the notes it returns are shown. Groups are by note or by due date (undated last).
+Clicking a task opens its note at the task's line.
