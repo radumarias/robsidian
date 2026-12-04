@@ -18,21 +18,32 @@ use crate::api::{Event, FileId, FileKind, INDEX_UPDATED_MAX_IDS};
 use crate::error::{Error, Result};
 use crate::index::Change;
 use crate::model::client::{self, new_doc, text_of};
-use crate::model::view::View;
+use crate::model::incview::Delta;
 
 /// Notes per build batch: one lock hold, one state read and one index transaction each.
 pub(crate) const BATCH: usize = 200;
 
-/// Marks the files whose path changed between `old` and the model's view, appeared or
-/// went.
-pub(crate) fn view_changed(m: &mut Model, old: &View) {
+/// Marks the files whose path changed between the last events' view and the model's
+/// view, appeared or went. Only the ids in `delta` can have.
+pub(crate) fn view_changed(m: &mut Model, delta: &Delta) {
     let new = &m.vault.view.files;
-    let mut ids: Vec<FileId> = new
-        .iter()
-        .filter(|(id, path)| old.files.get(id) != Some(path))
-        .map(|(id, _)| *id)
-        .collect();
-    ids.extend(old.files.keys().filter(|id| !new.contains_key(id)));
+    let old = &m.track.emitted.files;
+    let ids: Vec<FileId> = if delta.all {
+        let mut ids: Vec<FileId> = new
+            .iter()
+            .filter(|(id, path)| old.get(id) != Some(path))
+            .map(|(id, _)| *id)
+            .collect();
+        ids.extend(old.keys().filter(|id| !new.contains_key(id)));
+        ids
+    } else {
+        delta
+            .files
+            .iter()
+            .filter(|id| old.get(id) != new.get(id))
+            .copied()
+            .collect()
+    };
     m.track.index_pending.extend(ids);
 }
 

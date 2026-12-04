@@ -508,7 +508,7 @@ impl Vault {
     pub async fn id_for_path(&self, path: &VaultPath) -> Result<Option<FileId>> {
         self.inner.check_open()?;
         let m = self.inner.model.lock().await;
-        Ok(m.vault.view.file_at(path, m.case))
+        Ok(m.vault.file_at(path, m.case))
     }
 
     /// A note's text. With outside writers, a change to the file is merged first.

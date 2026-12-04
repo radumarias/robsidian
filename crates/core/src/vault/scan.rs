@@ -161,7 +161,7 @@ async fn look_at(cx: &Arc<VaultInner>, m: &mut Model, path: &VaultPath) -> Resul
         return merge_tracked(cx, m, id).await;
     }
     // An entry held with no file (the guard) whose file is back: reattached and merged.
-    let held = m.vault.view.file_at(path, m.case).filter(|id| {
+    let held = m.vault.file_at(path, m.case).filter(|id| {
         m.files
             .get(id)
             .is_some_and(|r| r.path.is_none() && r.trash_path.is_none())
@@ -345,7 +345,7 @@ pub(crate) async fn import_paths(
             continue;
         };
         if stat.kind == EntryKind::Dir {
-            if m.vault.view.folder_at(&path).is_none() {
+            if m.vault.folder_at(&path).is_none() {
                 super::ops::ensure_folders(m, Some(&path), rev, false, &mut folders)?;
             }
             continue;

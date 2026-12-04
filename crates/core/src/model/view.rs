@@ -123,7 +123,9 @@ enum Node {
     File(FileId),
 }
 
-fn resolve_folder(s: &Snapshot, id: FolderId) -> FolderId {
+/// The folder `id` stands for: its `into`, followed to the end; in a loop of merges, the
+/// member with the smallest `(rev, id)`.
+pub(crate) fn resolve_folder(s: &Snapshot, id: FolderId) -> FolderId {
     let mut seen: Vec<FolderId> = Vec::new();
     let mut cur = id;
     loop {
@@ -225,9 +227,8 @@ fn parent_node(s: &Snapshot, parent: Parent) -> Result<Option<FolderId>, ()> {
     }
 }
 
-/// Breaks every folder cycle at its greatest `(rev, id)`. Returns whether it changed
-/// anything.
-fn break_cycles(s: &mut Snapshot, rev: u64, repairs: &mut Vec<Repair>) -> bool {
+/// The folder each cycle breaks at: its greatest `(rev, id)`.
+pub(crate) fn cycle_breaks(s: &Snapshot) -> BTreeSet<FolderId> {
     let nodes: Vec<FolderId> = s
         .folders
         .keys()
@@ -259,6 +260,13 @@ fn break_cycles(s: &mut Snapshot, rev: u64, repairs: &mut Vec<Repair>) -> bool {
         }
         done.extend(path);
     }
+    breaks
+}
+
+/// Breaks every folder cycle at its greatest `(rev, id)`. Returns whether it changed
+/// anything.
+fn break_cycles(s: &mut Snapshot, rev: u64, repairs: &mut Vec<Repair>) -> bool {
+    let breaks = cycle_breaks(s);
     for id in &breaks {
         let rec = s.folders.get_mut(id).expect("a node");
         let reg = Reg::repair(Parent::Root, rev, rec.parent.rev);
@@ -270,7 +278,7 @@ fn break_cycles(s: &mut Snapshot, rev: u64, repairs: &mut Vec<Repair>) -> bool {
 
 /// The chain of folder nodes from `parent` to the root, or `None` when a parent is not
 /// known yet or the chain does not end.
-fn chain(s: &Snapshot, parent: Parent) -> Option<Vec<FolderId>> {
+pub(crate) fn chain(s: &Snapshot, parent: Parent) -> Option<Vec<FolderId>> {
     let mut out = Vec::new();
     let mut cur = parent_node(s, parent).ok()?;
     while let Some(f) = cur {
@@ -348,7 +356,7 @@ fn untouched(rec: &FileRec) -> bool {
     rec.name.base == 0 && rec.parent.base == 0
 }
 
-fn merge_kind(keeper: &FileRec, loser: &FileRec) -> Option<FileKind> {
+pub(crate) fn merge_kind(keeper: &FileRec, loser: &FileRec) -> Option<FileKind> {
     if !untouched(keeper) || !untouched(loser) || keeper.kind != loser.kind {
         return None;
     }
@@ -494,10 +502,16 @@ pub(crate) fn apply(s: &mut Snapshot, repair: &Repair) {
 /// held as bytes, its `blob` is the version the delete names (a `gone` that is not a hash
 /// names none, so the entry errs toward showing; no flow writes one); for a note, this
 /// device's document has no item past its `gone` (`facts.past_gone`).
-fn applies(id: FileId, rec: &FileRec, key: DelKey, d: &Delete, facts: &LocalFacts) -> bool {
+pub(crate) fn applies(
+    id: FileId,
+    rec: &FileRec,
+    key: DelKey,
+    d: &Delete,
+    past_gone: &BTreeSet<(FileId, DelKey)>,
+) -> bool {
     match &rec.blob {
         Some(blob) => d.names(blob),
-        None => !facts.past_gone.contains(&(id, key)),
+        None => !past_gone.contains(&(id, key)),
     }
 }
 
@@ -506,10 +520,16 @@ fn applies(id: FileId, rec: &FileRec, key: DelKey, d: &Delete, facts: &LocalFact
 /// `blob` proves it descends from the version the delete names ([`Delete::settled_by`]).
 /// A delete that waits for the change it saw (E34d), or names a version that lost the
 /// `blob` register, never settles and stays.
-fn settled(id: FileId, rec: &FileRec, key: DelKey, d: &Delete, facts: &LocalFacts) -> bool {
+pub(crate) fn settled(
+    id: FileId,
+    rec: &FileRec,
+    key: DelKey,
+    d: &Delete,
+    past_gone: &BTreeSet<(FileId, DelKey)>,
+) -> bool {
     match &rec.blob {
         Some(blob) => d.settled_by(blob),
-        None => facts.past_gone.contains(&(id, key)),
+        None => past_gone.contains(&(id, key)),
     }
 }
 
@@ -535,7 +555,7 @@ pub(crate) fn path_in(s: &Snapshot, parent: Parent, name: &str) -> Option<VaultP
     None
 }
 
-fn path_of(s: &Snapshot, name: &str, up: &[FolderId]) -> Option<VaultPath> {
+pub(crate) fn path_of(s: &Snapshot, name: &str, up: &[FolderId]) -> Option<VaultPath> {
     let mut parts: Vec<&str> = up
         .iter()
         .rev()
@@ -566,7 +586,7 @@ pub(crate) fn compute(snapshot: &Snapshot, facts: &LocalFacts) -> (View, Vec<Rep
         let settled: Vec<DelKey> = rec
             .deletes
             .iter()
-            .filter(|(k, d)| settled(*id, rec, **k, d, facts))
+            .filter(|(k, d)| settled(*id, rec, **k, d, &facts.past_gone))
             .map(|(k, _)| *k)
             .collect();
         if !settled.is_empty() {
@@ -575,7 +595,7 @@ pub(crate) fn compute(snapshot: &Snapshot, facts: &LocalFacts) -> (View, Vec<Rep
         let applying: Vec<bool> = rec
             .deletes
             .iter()
-            .filter(|(k, d)| applies(*id, rec, **k, d, facts))
+            .filter(|(k, d)| applies(*id, rec, **k, d, &facts.past_gone))
             .map(|(_, d)| d.permanent)
             .collect();
         if applying.is_empty() {

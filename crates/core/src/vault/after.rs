@@ -13,8 +13,9 @@ use super::model::Model;
 use super::persist::{DocKey, Row, Source};
 use crate::api::{ErrorCode, FileId, FileKind, Origin};
 use crate::error::{Error, Result, Target};
-use crate::model::client::full_state;
-use crate::model::vaultdoc::{By, FileRec, Repair};
+use crate::model::client::{self, full_state};
+use crate::model::incview::{self, Delta, ViewIndex};
+use crate::model::vaultdoc::{By, DelKey, Repair};
 use crate::model::view::{self, LocalFacts, View};
 
 /// Passes of view, twin merges and file moves before the step gives up for now; each
@@ -28,29 +29,59 @@ const PASSES: usize = 4;
 /// (its deletes are not read); its keeper's edits past `gone` leave out the link-rewrite
 /// ranges listed for every member of its group, since a rewrite made in a member reaches
 /// the keeper with the same item ids (E7a).
+///
+/// Only what the changes since the last compute reach is computed again (P1-02f): the facts
+/// of the notes whose entry, document, group or `rw` ranges changed, and the parts of the
+/// view their entries reach. In debug and test builds a full recompute checks the result.
 pub(crate) async fn compute_view(m: &mut Model) -> Result<Vec<Repair>> {
-    let written = view::groups(&m.vault.snapshot);
-    let gone: Vec<(FileId, FileRec)> = m
+    m.vault.inc.prepare(&m.vault.snapshot, m.case);
+    let mut due = m.vault.inc.take_facts_dirty();
+    due.extend(core::mem::take(&mut m.track.facts_docs));
+    for id in due {
+        facts_of(m, id).await;
+    }
+    let mut view = core::mem::take(&mut m.vault.view);
+    let (repairs, delta) = m.vault.inc.compute(&m.vault.snapshot, &mut view);
+    m.vault.view = view;
+    m.vault.index.update(&m.vault.view, &delta);
+    if incview::checks() {
+        check_view(m, &repairs).await;
+    }
+    #[cfg(test)]
+    for r in &repairs {
+        if let Repair::Undelete(id, _) = r
+            && m.vault.view.dead.contains_key(id)
+        {
+            super::testkit::probe("settled delete taken away while another hides the entry");
+        }
+    }
+    m.track.follow.all |= delta.all;
+    m.track.follow.files.extend(delta.files.iter().copied());
+    m.track.follow.folders.extend(delta.folders.iter().copied());
+    m.track.unemitted.add(&delta);
+    Ok(repairs)
+}
+
+/// Which deletes of note `id` this device finds edited past, kept in the view's state. A
+/// twin group's member is not looked at (its deletes are not read); a keeper's edits past
+/// `gone` leave out the link-rewrite ranges listed for every member of its group, since
+/// a rewrite made in a member reaches the keeper with the same item ids (E7a).
+async fn facts_of(m: &mut Model, id: FileId) {
+    let rec = m
         .vault
         .snapshot
         .files
-        .iter()
-        .filter(|(id, r)| r.has_deletes() && r.blob.is_none() && !written.contains_key(id))
-        .map(|(id, r)| (*id, r.clone()))
-        .collect();
-    let mut rewrites: BTreeMap<FileId, Vec<(u64, u64, u64)>> = BTreeMap::new();
-    for (id, ranges) in m.vault.snapshot.rewrites() {
-        let keeper = written.get(&id).copied().unwrap_or(id);
-        rewrites.entry(keeper).or_default().extend(ranges);
-    }
-    let mut past_gone = BTreeSet::new();
-    for (id, rec) in gone {
-        let except = rewrites.get(&id).map_or(&[][..], Vec::as_slice);
+        .get(&id)
+        .filter(|r| r.has_deletes() && r.blob.is_none() && !m.vault.inc.written().contains_key(&id))
+        .cloned();
+    let mut keys = BTreeSet::new();
+    if let Some(rec) = rec {
+        let except = m.vault.inc.rewrites_for(id);
         // Each delete is read on its own (P1-02l).
         for (key, d) in &rec.deletes {
-            match super::outside::past_gone(m, id, &rec, &d.gone, except).await {
+            match super::outside::past_gone(m, id, &rec, &d.gone, &except).await {
                 Ok(true) => {
-                    past_gone.insert((id, *key));
+                    keys.insert(*key);
                 }
                 Ok(false) => {}
                 Err(error) => {
@@ -60,21 +91,90 @@ pub(crate) async fn compute_view(m: &mut Model) -> Result<Vec<Repair>> {
             }
         }
     }
-    let facts = LocalFacts {
-        case: m.case,
-        past_gone,
-    };
-    let (view, repairs) = view::compute(&m.vault.snapshot, &facts);
-    #[cfg(test)]
-    for r in &repairs {
-        if let Repair::Undelete(id, _) = r
-            && view.dead.contains_key(id)
-        {
-            super::testkit::probe("settled delete taken away while another hides the entry");
+    m.vault.inc.set_facts(id, keys);
+}
+
+/// The facts as a full computation finds them, for the check: every trashed or deleted
+/// note that is not a member, read from its loaded document or from state into a scratch
+/// document, so that nothing is loaded and nothing is drawn from `Env`.
+async fn whole_facts(m: &Model) -> BTreeSet<(FileId, DelKey)> {
+    let written = view::groups(&m.vault.snapshot);
+    let mut rewrites: BTreeMap<FileId, Vec<(u64, u64, u64)>> = BTreeMap::new();
+    for (id, ranges) in m.vault.snapshot.rewrites() {
+        let keeper = written.get(&id).copied().unwrap_or(id);
+        rewrites.entry(keeper).or_default().extend(ranges);
+    }
+    let mut past_gone = BTreeSet::new();
+    for (id, rec) in &m.vault.snapshot.files {
+        if !rec.has_deletes() || rec.blob.is_some() || written.contains_key(id) {
+            continue;
+        }
+        let except = rewrites.get(id).map_or(&[][..], Vec::as_slice);
+        let mut sv = None;
+        for (key, d) in &rec.deletes {
+            if rec.kind != FileKind::Note || !m.stored.contains(id) {
+                continue;
+            }
+            let Some(gone) = client::sv_of(&d.gone) else {
+                continue;
+            };
+            if sv.is_none() {
+                sv = Some(scratch_sv(m, *id).await);
+            }
+            match sv.as_ref().expect("read") {
+                Some(sv) => {
+                    if !client::covers_except(&gone, sv, except) {
+                        past_gone.insert((*id, *key));
+                    }
+                }
+                None => break,
+            }
         }
     }
-    m.vault.view = view;
-    Ok(repairs)
+    past_gone
+}
+
+/// A note's state vector, from its loaded document or read from state without keeping it;
+/// `None` where it cannot be read.
+async fn scratch_sv(m: &Model, id: FileId) -> Option<yrs::StateVector> {
+    if let Some(note) = m.notes.get(&id) {
+        return Some(note.doc.transact().state_vector());
+    }
+    let stored = m
+        .state
+        .read(move |conn| super::persist::load_doc(conn, DocKey::Note(id)))
+        .await
+        .ok()??;
+    let updates = core::iter::once(stored.base.as_slice())
+        .chain(stored.tail.iter().map(|(_, d)| d.as_slice()));
+    let merged = client::merge(updates).ok()?;
+    let doc = client::new_doc("check", yrs::ClientID::new(1));
+    client::apply(&doc, &merged, "check").ok()?;
+    Some(doc.transact().state_vector())
+}
+
+/// Panics when the kept view, its index or the repairs differ from a full recompute.
+async fn check_view(m: &Model, repairs: &[Repair]) {
+    let facts = LocalFacts {
+        case: m.case,
+        past_gone: whole_facts(m).await,
+    };
+    assert!(
+        facts.past_gone == *m.vault.inc.past_gone(),
+        "facts differ from a full computation: kept {:?}, full {:?}",
+        m.vault.inc.past_gone(),
+        facts.past_gone
+    );
+    let (whole, whole_repairs) = view::compute(&m.vault.snapshot, &facts);
+    incview::check_view(&m.vault.view, &whole);
+    assert!(
+        repairs == whole_repairs.as_slice(),
+        "repairs differ from a full recompute: kept {repairs:?}, full {whole_repairs:?}"
+    );
+    assert!(
+        m.vault.index == ViewIndex::of(&m.vault.view),
+        "the view's index differs from one built from the view"
+    );
 }
 
 /// A note whose stored document could not be loaded: warned about once, as `corrupt`.
@@ -115,9 +215,9 @@ pub(crate) async fn after_change(
     m: &mut Model,
     origin: Origin,
 ) -> Result<()> {
-    // The view the last events went out for: a step that failed half way, after the view
-    // moved and before its events, has them sent now.
-    let old = m.track.emitted.clone();
+    // The ids whose view entries changed since the last events went out are kept in
+    // `track.unemitted`: a step that failed half way, after the view moved and before its
+    // events, has them sent now.
     let mut repairs = Vec::new();
     for _ in 0..PASSES {
         repairs = compute_view(m).await?;
@@ -136,7 +236,16 @@ pub(crate) async fn after_change(
             break;
         }
     }
-    for event in super::events::diff(m, &old, &origin) {
+    let delta = core::mem::take(&mut m.track.unemitted);
+    let events = super::events::diff(m, &m.track.emitted, &delta, &origin);
+    if incview::checks() {
+        let whole = super::events::diff_whole(m, &m.track.emitted, &origin);
+        assert!(
+            events == whole,
+            "events differ from the whole diff: kept {events:?}, whole {whole:?}"
+        );
+    }
+    for event in events {
         cx.emit(&event);
         if let crate::api::Event::FileIdReplaced { old, new } = &event {
             // Sessions on the old id may now belong on the keeper's document, and those
@@ -146,12 +255,12 @@ pub(crate) async fn after_change(
             m.signal(*new, &super::model::NoteSignal::Retarget);
         }
     }
-    report(cx, m, &old, &repairs);
-    m.track.emitted = m.vault.view.clone();
+    report(cx, m, &delta, &repairs);
+    super::indexing::view_changed(m, &delta);
+    emitted(m, &delta);
     for warning in core::mem::take(&mut m.track.warnings) {
         cx.warn(&warning);
     }
-    super::indexing::view_changed(m, &old);
     if let Err(error) = super::indexing::sync(cx, m).await {
         // The index is derived: a failed update is reported, and its files stay pending.
         cx.warn(&error);
@@ -167,13 +276,57 @@ pub(crate) async fn after_change(
     Ok(())
 }
 
+/// Brings the last events' view to the view for the ids in `delta`, once their events are
+/// out: its `files`, `folders` and `revived`, which the next diff reads.
+fn emitted(m: &mut Model, delta: &Delta) {
+    let view = &m.vault.view;
+    let old = &mut m.track.emitted;
+    if delta.all {
+        *old = view.clone();
+    } else {
+        for id in &delta.files {
+            match view.files.get(id) {
+                Some(path) => {
+                    old.files.insert(*id, path.clone());
+                }
+                None => {
+                    old.files.remove(id);
+                }
+            }
+            if view.revived.contains(id) {
+                old.revived.insert(*id);
+            } else {
+                old.revived.remove(id);
+            }
+        }
+        for id in &delta.folders {
+            match view.folders.get(id) {
+                Some(path) => {
+                    old.folders.insert(*id, path.clone());
+                }
+                None => {
+                    old.folders.remove(id);
+                }
+            }
+        }
+    }
+    if incview::checks() {
+        let old = &m.track.emitted;
+        assert!(
+            old.files == view.files && old.folders == view.folders && old.revived == view.revived,
+            "the last events' view differs from the view once its events are out"
+        );
+    }
+}
+
 /// The warnings a view change brings: an entry renamed by a clash repair
 /// (`collisionRenamed`), whether this device computed the repair or received it written;
 /// an entry brought back from its delete (`resurrected`): a note edited past it, or an
 /// entry held as bytes changed by a write it did not see. A repair still to be written is
 /// reported once; a resurrection when it enters the view's `revived`, whether or not it
-/// is written back.
-fn report(cx: &VaultInner, m: &mut Model, old: &View, repairs: &[Repair]) {
+/// is written back. Only the ids in `delta` can have moved or come back.
+fn report(cx: &VaultInner, m: &mut Model, delta: &Delta, repairs: &[Repair]) {
+    let old = &m.track.emitted;
     let mut pending = BTreeSet::new();
     for repair in repairs {
         if let Repair::FileName(id, reg) = repair
@@ -188,7 +341,15 @@ fn report(cx: &VaultInner, m: &mut Model, old: &View, repairs: &[Repair]) {
         .copied()
         .collect();
     // A repair written elsewhere: the entry moved to a name a repair chose.
-    for (id, path) in &m.vault.view.files {
+    let changed: Vec<FileId> = if delta.all {
+        m.vault.view.files.keys().copied().collect()
+    } else {
+        delta.files.iter().copied().collect()
+    };
+    for id in &changed {
+        let Some(path) = m.vault.view.files.get(id) else {
+            continue;
+        };
         let moved = old.files.get(id).is_some_and(|p| p != path);
         let by_repair = m
             .vault
@@ -208,7 +369,8 @@ fn report(cx: &VaultInner, m: &mut Model, old: &View, repairs: &[Repair]) {
             });
         }
     }
-    for id in m.vault.view.revived.difference(&old.revived) {
+    let back: Vec<FileId> = changed_revived(&m.vault.view, old, delta);
+    for id in &back {
         #[cfg(test)]
         if m.vault
             .snapshot
@@ -231,6 +393,19 @@ fn report(cx: &VaultInner, m: &mut Model, old: &View, repairs: &[Repair]) {
     }
     // Once written (by anyone), a later clash reports again.
     m.reported = pending;
+}
+
+/// The entries the view brings back that the last events' view did not, in id order.
+fn changed_revived(view: &View, old: &View, delta: &Delta) -> Vec<FileId> {
+    if delta.all {
+        return view.revived.difference(&old.revived).copied().collect();
+    }
+    delta
+        .files
+        .iter()
+        .filter(|id| view.revived.contains(*id) && !old.revived.contains(*id))
+        .copied()
+        .collect()
 }
 
 /// Whether `id` is a note whose document is here.
@@ -279,7 +454,7 @@ async fn twin_merges(cx: &Arc<VaultInner>, m: &mut Model, repairs: &[Repair]) ->
             }
         }
     }
-    let written = view::groups(&m.vault.snapshot);
+    let written = m.vault.inc.written().clone();
     m.vault.view.written_into.clone_from(&written);
     for (member, keeper) in &written {
         if merge_twin(m, *member, *keeper, None).await? == Some(true) {

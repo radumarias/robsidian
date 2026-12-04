@@ -23,6 +23,7 @@ use crate::error::{Error, Result, Target};
 use crate::model::client::text_of;
 use crate::model::envelope::{self, Decoded, Envelope};
 use crate::model::genesis::{genesis_id, genesis_update};
+use crate::model::incview::{self, Node};
 use crate::model::vaultdoc::{
     Blob, Delete, FileRec, FolderRec, FolderState, Parent, Reg, VaultDoc,
 };
@@ -72,6 +73,54 @@ pub(crate) fn check_free(
         None => VaultPath::new(name)?,
     };
     let key = name_key(name);
+    // The first sibling with the key, files first, each in id order (P1-02f: from the
+    // view's index, not a pass over every entry).
+    let first = m
+        .vault
+        .index
+        .siblings(parent, &key)
+        .into_iter()
+        .find(|node| match (*node, except) {
+            (Node::File(id), Except::File(e)) => id != e,
+            (Node::Folder(id), Except::Folder(e)) => id != e,
+            _ => true,
+        });
+    let out = match first {
+        None => Ok(()),
+        Some(node) => {
+            let code = match node {
+                Node::File(_) => ErrorCode::File,
+                Node::Folder(_) => ErrorCode::Folder,
+            };
+            if m.vault.index.path_of(node).map(VaultPath::file_name) == Some(name) {
+                Err(Error::AlreadyExists {
+                    code,
+                    target: Target::Path(path.clone()),
+                })
+            } else {
+                Err(invalid(ErrorCode::NameCollision, &path))
+            }
+        }
+    };
+    if incview::checks() {
+        let whole = check_free_whole(m, parent, name, except, &path);
+        assert!(
+            format!("{out:?}") == format!("{whole:?}"),
+            "check_free differs from a pass over the view: {out:?}, whole {whole:?}"
+        );
+    }
+    out
+}
+
+/// [`check_free`] by a pass over every visible entry: the check in debug and test builds.
+fn check_free_whole(
+    m: &Model,
+    parent: Option<&VaultPath>,
+    name: &str,
+    except: Except,
+    path: &VaultPath,
+) -> Result<()> {
+    let key = name_key(name);
     let view = &m.vault.view;
     let files = view
         .files
@@ -90,11 +139,11 @@ pub(crate) fn check_free(
         if sibling.file_name() == name {
             return Err(Error::AlreadyExists {
                 code,
-                target: Target::Path(path),
+                target: Target::Path(path.clone()),
             });
         }
         if name_key(sibling.file_name()) == key {
-            return Err(invalid(ErrorCode::NameCollision, &path));
+            return Err(invalid(ErrorCode::NameCollision, path));
         }
     }
     Ok(())
@@ -120,7 +169,7 @@ pub(crate) fn ensure_folders(
             Some(p) => p.join(segment)?,
             None => VaultPath::new(segment)?,
         };
-        let known = m.vault.view.folder_at(&path).or_else(|| {
+        let known = m.vault.folder_at(&path).or_else(|| {
             new.iter()
                 .find(|(_, _, p)| *p == path)
                 .map(|(id, _, _)| *id)
@@ -128,7 +177,7 @@ pub(crate) fn ensure_folders(
         parent = if let Some(id) = known {
             Parent::Folder(id)
         } else {
-            if m.vault.view.file_at(&path, m.case).is_some() {
+            if m.vault.file_at(&path, m.case).is_some() {
                 return Err(invalid(ErrorCode::NotADirectory, &path));
             }
             if strict {
@@ -256,7 +305,7 @@ pub(crate) fn entry(m: &Model, id: FileId) -> Result<FileEntry> {
 
 pub(crate) fn list(m: &Model, dir: Option<&VaultPath>) -> Result<DirListing> {
     if let Some(dir) = dir
-        && m.vault.view.folder_at(dir).is_none()
+        && m.vault.folder_at(dir).is_none()
     {
         return Err(folder_not_found(dir));
     }
@@ -485,7 +534,7 @@ pub(crate) async fn write_file(
 ) -> Result<FileEntry> {
     cx.check_writable(m)?;
     // A file the core does not track yet is imported first, so it counts as taken.
-    if m.vault.view.file_at(&path, m.case).is_none()
+    if m.vault.file_at(&path, m.case).is_none()
         && !path.is_hidden()
         && m.record_at(&path).is_none()
         && cx
@@ -497,7 +546,7 @@ pub(crate) async fn write_file(
         super::scan::import_paths(cx, m, vec![path.clone()]).await?;
         after::after_change(cx, m, Origin::Disk).await?;
     }
-    if let Some(id) = m.vault.view.file_at(&path, m.case) {
+    if let Some(id) = m.vault.file_at(&path, m.case) {
         if !overwrite {
             return Err(taken(&path));
         }

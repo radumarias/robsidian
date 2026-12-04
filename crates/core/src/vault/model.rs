@@ -11,7 +11,7 @@
 //! next flow uses the model.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use yrs::updates::decoder::Decode;
 use yrs::{Doc, ReadTxn, StateVector, TextRef, Transact, TransactionMut, Update};
@@ -24,7 +24,8 @@ use crate::error::{Error, Result, Target};
 use crate::model::client::{self, EMPTY_UPDATE, corrupt, full_state, text_of};
 use crate::model::envelope::Envelope;
 use crate::model::genesis::at_genesis;
-use crate::model::vaultdoc::{self, Remembered, Snapshot, VaultDoc};
+use crate::model::incview::{self, Delta, Inc, ViewIndex};
+use crate::model::vaultdoc::{self, Remembered, Snapshot, Touched, VaultDoc};
 use crate::model::view::{CaseMode, View};
 use crate::model::{FolderId, Hash, TEXT_ROOT};
 use crate::storage::{FileStat, StateStore};
@@ -84,6 +85,34 @@ pub(crate) struct VaultDocState {
     /// with the update that made them so.
     pub(crate) remembered: Remembered,
     pub(crate) view: View,
+    /// What the view is computed from, kept between changes (P1-02f).
+    pub(crate) inc: Inc,
+    /// The view by path, kept with it.
+    pub(crate) index: ViewIndex,
+    /// The entries the document's transactions touched since the snapshot last read them.
+    pub(crate) touched: Arc<Mutex<Touched>>,
+}
+
+impl VaultDocState {
+    /// The visible file at `path`, by exact name or by key ([`View::file_at`]).
+    pub(crate) fn file_at(&self, path: &VaultPath, case: CaseMode) -> Option<FileId> {
+        self.index.file_at(path, case)
+    }
+
+    /// The visible folder at `path`, exactly ([`View::folder_at`]).
+    pub(crate) fn folder_at(&self, path: &VaultPath) -> Option<FolderId> {
+        self.index.folder_at(path)
+    }
+}
+
+/// Ids that files following the view, and E34's conflict copies, must look at (P1-02f):
+/// every id whose view entry, record, document or entry changed, and every id not at its
+/// target after the last run. `all` stands for every id.
+#[derive(Default, Debug)]
+pub(crate) struct Pending {
+    pub(crate) all: bool,
+    pub(crate) files: BTreeSet<FileId>,
+    pub(crate) folders: BTreeSet<FolderId>,
 }
 
 pub(crate) struct Model {
@@ -132,8 +161,16 @@ pub(crate) struct Tracking {
     /// Notes whose flush failed, warned about once until a flush succeeds.
     pub(crate) flush_failing: BTreeSet<FileId>,
     /// The view the last events were sent for: the next after-change step diffs against
-    /// it, so a step that fails half way loses no event.
+    /// it, so a step that fails half way loses no event. Its `files`, `folders` and
+    /// `revived` are kept; it is updated for the ids in `unemitted` once their events are
+    /// out.
     pub(crate) emitted: View,
+    /// The ids whose view entries changed since the last events (P1-02f).
+    pub(crate) unemitted: Delta,
+    /// Notes whose document changed since the view's facts read it.
+    pub(crate) facts_docs: BTreeSet<FileId>,
+    /// What files following the view must look at.
+    pub(crate) follow: Pending,
     /// The disk records by path, by key when storage ignores case.
     by_path: HashMap<String, FileId>,
     /// Files whose index rows may be stale: a note-document commit or a view change
@@ -174,12 +211,17 @@ pub(crate) fn load_vault(
     let (snapshot, remembered) = vd.snapshot_remembering(&doc.transact(), &|entry, field| {
         remembered.get(&(entry, field)).cloned()
     });
+    let touched = Arc::new(Mutex::new(Touched::default()));
+    vd.observe(&touched);
     Ok(VaultDocState {
         doc,
         vd,
         snapshot,
         remembered,
         view: View::default(),
+        inc: Inc::default(),
+        index: ViewIndex::default(),
+        touched,
     })
 }
 
@@ -400,19 +442,46 @@ impl Model {
     /// else the one in the previous snapshot (the note's "Absent registers", P1-02p).
     /// Returns the remembered registers' bytes when they changed, for the change's commit:
     /// they are stored with the update that changed them, or with none.
+    ///
+    /// Only the entries the change touched are read again (P1-02f); in debug and test
+    /// builds the whole read checks them.
     fn read_vault(&mut self) -> Option<Vec<u8>> {
-        let vault = &self.vault;
-        let last = |entry, field| {
-            vault
-                .remembered
-                .get(&(entry, field))
-                .cloned()
-                .or_else(|| vault.snapshot.register_any(entry, field))
-        };
-        let (snapshot, remembered) = vault.vd.snapshot_remembering(&vault.doc.transact(), &last);
-        let changed = remembered != vault.remembered;
-        self.vault.snapshot = snapshot;
-        self.vault.remembered = remembered;
+        let touched = core::mem::take(
+            &mut *self
+                .vault
+                .touched
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        );
+        let vault = &mut self.vault;
+        let whole = incview::checks().then(|| {
+            let last = |entry, field| {
+                vault
+                    .remembered
+                    .get(&(entry, field))
+                    .cloned()
+                    .or_else(|| vault.snapshot.register_any(entry, field))
+            };
+            vault.vd.snapshot_remembering(&vault.doc.transact(), &last)
+        });
+        let before = vault.remembered.clone();
+        let (files, folders) = vault.vd.read_entries(
+            &vault.doc.transact(),
+            &mut vault.snapshot,
+            &mut vault.remembered,
+            &touched,
+        );
+        if let Some((snapshot, remembered)) = whole {
+            incview::check_snapshot(&vault.snapshot, &snapshot);
+            assert!(
+                vault.remembered == remembered,
+                "the remembered registers differ from a whole read"
+            );
+        }
+        vault.inc.absorb(&vault.snapshot, &files, &folders);
+        self.track.follow.files.extend(files);
+        self.track.follow.folders.extend(folders);
+        let changed = self.vault.remembered != before;
         #[cfg(test)]
         self.check_left_out();
         changed.then(|| vaultdoc::remembered_bytes(&self.vault.remembered))
@@ -591,6 +660,8 @@ impl Model {
         for doc in touched {
             if let DocKey::Note(id) = doc {
                 self.track.index_pending.insert(*id);
+                // Its edits past a delete are read again (P1-02f).
+                self.track.facts_docs.insert(*id);
             }
         }
     }
@@ -628,6 +699,7 @@ impl Model {
                     match loaded {
                         Ok(mut vault) => {
                             vault.view = core::mem::take(&mut self.vault.view);
+                            vault.index = core::mem::take(&mut self.vault.index);
                             self.vault = vault;
                             self.track.unstored.remove(doc);
                             #[cfg(test)]
@@ -701,12 +773,14 @@ impl Model {
     /// is dropped, and the note's envelope hint goes with the old record.
     fn put_record(&mut self, id: FileId, record: DiskRecord) {
         self.unindex(id);
+        self.track.follow.files.insert(id);
         if let Some(path) = &record.path {
             let key = self.path_key(path);
             if let Some(other) = self.track.by_path.insert(key, id)
                 && other != id
             {
                 self.files.remove(&other);
+                self.track.follow.files.insert(other);
             }
         }
         self.hints.remove(&id);
@@ -728,6 +802,8 @@ impl Model {
             }
             Mirror::Stored(id) => {
                 self.stored.insert(id);
+                self.track.follow.files.insert(id);
+                self.track.facts_docs.insert(id);
             }
             Mirror::Base(DocKey::Note(id), base, cut) => {
                 let cleared = if let Some(note) = self.notes.get_mut(&id) {
@@ -762,17 +838,22 @@ impl Model {
             Mirror::File(id, None) => {
                 self.unindex(id);
                 self.files.remove(&id);
+                self.track.follow.files.insert(id);
             }
             Mirror::Folder(id, Some(path)) => {
                 self.folders.insert(id, path);
+                self.track.follow.folders.insert(id);
             }
             Mirror::Folder(id, None) => {
                 self.folders.remove(&id);
+                self.track.follow.folders.insert(id);
             }
             Mirror::Attached(attached) => self.attached = attached,
             Mirror::Replace(id, dirty) => {
                 self.notes.remove(&id);
                 self.stored.insert(id);
+                self.track.follow.files.insert(id);
+                self.track.facts_docs.insert(id);
                 if dirty {
                     self.dirty.insert(id);
                 } else {
@@ -780,6 +861,8 @@ impl Model {
                 }
             }
             Mirror::Rekey(from, to) => {
+                self.track.follow.files.extend([from, to]);
+                self.track.facts_docs.extend([from, to]);
                 // Loaded again from state on first use, with whatever rows follow.
                 self.notes.remove(&from);
                 self.notes.remove(&to);
@@ -795,6 +878,8 @@ impl Model {
                 }
             }
             Mirror::Drop(id) => {
+                self.track.follow.files.insert(id);
+                self.track.facts_docs.insert(id);
                 self.notes.remove(&id);
                 self.stored.remove(&id);
                 self.dirty.remove(&id);
