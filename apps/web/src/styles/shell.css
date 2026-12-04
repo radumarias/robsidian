@@ -1540,3 +1540,12 @@ input {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+.mindmap-host {
+  overflow: auto;
+  padding: 8px;
+}
+.mindmap-host svg {
+  max-width: 100%;
+  height: auto;
+}

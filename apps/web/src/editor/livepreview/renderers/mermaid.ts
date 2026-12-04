@@ -83,7 +83,7 @@ const results = new Map<string, Promise<string>>();
 const CACHE_LIMIT = 100;
 
 /** The sanitized SVG markup for a diagram, cached by source. Rejects with Pele's error. */
-function renderDiagram(source: string): Promise<string> {
+export function renderDiagram(source: string): Promise<string> {
   const fontFamily = (typeof document !== "undefined" && getComputedStyle(document.documentElement).getPropertyValue("--font-ui").trim()) || "system-ui, sans-serif";
   const key = `${fontFamily}\n${source}`;
   let hit = results.get(key);
