@@ -214,6 +214,9 @@ try {
         const blob = await new Promise((r) => canvas.toBlob(r, "image/png"));
         return new Uint8Array(await blob.arrayBuffer());
       },
+      async query() {
+        return { type: "hits", hits: [], truncated: false };
+      },
       open(path, options) {
         window.__linkCalls.open.push([path, options?.heading ?? null, options?.block ?? null]);
       },

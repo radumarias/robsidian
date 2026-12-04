@@ -48,6 +48,7 @@ function mockHost(notes: Record<string, string> = {}): MockHost {
     },
     readText: () => Promise.resolve(""),
     readBytes: () => Promise.resolve(new Uint8Array()),
+    query: () => Promise.resolve({ type: "hits", hits: [], truncated: false }),
     open: (path, options) => void calls.open.push([path, options?.heading ?? null, options?.block ?? null]),
     create: (path) => {
       calls.create.push(path);

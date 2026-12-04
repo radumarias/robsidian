@@ -960,3 +960,35 @@ makes it 13 times faster for 31 KiB of gzipped module. The rest of `perf` (liter
 prefilters with `aho-corasick`, the one-pass and backtracking engines) is a further 2 to 10
 times for 100 KiB more, and is left off; a later row can measure it in the browser.
 
+
+## Query blocks (P5-02)
+
+Row P5-02 ([#95](https://github.com/radumarias/robsidian/issues/95)). A fenced block whose
+info string is `query` is drawn in Live Preview as the list of notes its text finds. The
+block's text is the query; the file keeps the plain fenced block, so the note opens
+unchanged in Obsidian, which renders the same block itself. No protocol was added: the block
+uses the `query` request, through `LinkHost.query` (the link host the embeds already use, so
+a `query` block in an embedded note works too).
+
+- **Code.** `apps/web/src/editor/livepreview/renderers/query.ts` (the block renderer and the
+  widget's DOM) and `query-live.ts` (`LiveQuery`: the request, the debounce, the dedup).
+- **What is drawn.** Only a closed, top-level fence with a non-empty text, in an editor that
+  has a vault to ask (the sample vault and unit tests have none, and see a code block). An
+  unclosed fence is left as code, so typing a fence does not turn the rest of the note into
+  a widget. The cursor on any line of the block shows the source, as for Mermaid; so does a
+  click on the block.
+- **Request.** `{ query: <text, trimmed>, matchCase: false, order: "path", limit: 200 }`:
+  path order, as decided above (Obsidian sorts by file name).
+- **Refresh.** The widget runs the query when it is drawn, and again after the vault has been
+  quiet for 250 ms since the last change event (`indexUpdated`, and the created, renamed and
+  deleted events: the host's `subscribe`). A newer run supersedes an older one, and the DOM
+  is redrawn only when the list differs, so a keystroke in another note does not flicker the
+  block. The previous list stays on screen while the next one is asked for.
+- **Errors.** An `Invalid` reply shows each error's message in the block; a failed request
+  shows its message. Neither throws, and the editor is unaffected.
+- **A click on a result** opens that note (`LinkHost.open`). Results are drawn as text: a
+  note name is never read as markup.
+- **Left out** (not in this row): a table or snippets view, `limit:`/`sort:` settings in the
+  block, property columns.
+
+The check is `apps/web/e2e/query-blocks.mjs`.
