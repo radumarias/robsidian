@@ -34,7 +34,9 @@ export function baseExtensions(): Extension[] {
     search({ top: true }),
     indentUnit.of("\t"),
     EditorState.tabSize.of(4),
-    EditorView.contentAttributes.of({ spellcheck: "true" }),
+    // tabindex: the text is focusable as it is (contenteditable), but axe's scrollable-region rule
+    // looks for a tabindex, and a long note on a phone scrolls (P5-09f).
+    EditorView.contentAttributes.of({ spellcheck: "true", tabindex: "0" }),
     pasteExtension,
     Prec.high(keymap.of([...markdownKeymap, ...closeBracketsKeymap])),
     keymap.of([...searchKeymap, ...defaultKeymap]),
