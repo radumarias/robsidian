@@ -18,12 +18,18 @@
 // Each budget's cell is the range over every run found in DIR. A budget is "met" when every
 // run is within it, "MISS" when one is not, and "not measured" when no harness here can
 // measure it (the reason is printed). It exits 0 when the table is printed, misses or not: the
-// row's check is that each budget is met or listed. Timings depend on the machine; say which.
+// row's check is that each budget is met or listed. The exception is the Wasm budgets (row
+// P5-09e, scripts/wasm-budgets.mjs): the module's raw and gzip size, read from apps/web/dist,
+// and the Wasm memory after `Ready`, read from the app harness's output. When one of those
+// is exceeded the script exits 1 after printing the table. Lower a limit for one run to see
+// that, e.g. `ROBSIDIAN_BUDGET_WASM_RAW_MB=10`. Timings depend on the machine; say which.
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { cpus, loadavg, tmpdir, totalmem } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { brotliCompressSync, gzipSync } from "node:zlib";
+import { WASM_BUDGETS } from "./wasm-budgets.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const web = join(root, "apps/web");
@@ -145,6 +151,17 @@ const app = (f) => {
   return xs;
 };
 
+/** The Wasm module in apps/web/dist, as served: raw, gzip level 9 and brotli, in decimal MB. */
+const wasmModule = (() => {
+  const dir = join(web, "dist/assets");
+  const f = existsSync(dir) && readdirSync(dir).find((n) => n.endsWith(".wasm"));
+  if (!f) return null;
+  const bytes = readFileSync(join(dir, f));
+  const mb = (n) => +(n / 1e6).toFixed(2);
+  return { file: f, raw: mb(bytes.length), gzip: mb(gzipSync(bytes, { level: 9 }).length), brotli: mb(brotliCompressSync(bytes).length) };
+})();
+const NO_DIST = "no module in apps/web/dist/assets; run `pnpm --filter web build`";
+
 const NOT_BUILT = "native storage is in memory until the real-folder backend (P2-04)";
 const rows = [
   ["Index (index.md)"],
@@ -179,6 +196,10 @@ const rows = [
   row("One view plugin rebuild, max: 6 ms (5 ms parse plus 1 ms)", "live-preview.md, Performance budget", lp((r) => r.livePreview.pluginBuildMs.max), " ms", under(6)),
   row("One view plugin rebuild while typing, max: 2 ms", "live-preview.md, Performance budget", lp((r) => r.typingPluginBuildMs.max), " ms", under(2)),
   row("Long tasks while scrolling: none", "live-preview.md, Performance budget", lp((r) => r.livePreview.longTasks.count), "", (x) => x === 0),
+  ["Wasm (performance.md, Wasm budgets; the script exits 1 on a miss in this group)"],
+  { ...row(`Wasm memory after Ready, 5,000 notes: ${WASM_BUDGETS.memoryMb} MB`, "performance.md, Wasm budgets", app((r) => r.memory?.wasmMemoryMb), " MB", under(WASM_BUDGETS.memoryMb)), enforced: true },
+  { ...row(`Wasm module, raw: ${WASM_BUDGETS.rawMb} MB`, "performance.md, Wasm budgets", wasmModule ? [wasmModule.raw] : [], " MB", under(WASM_BUDGETS.rawMb), NO_DIST), enforced: true },
+  { ...row(`Wasm module, gzip: ${WASM_BUDGETS.gzipMb} MB`, "performance.md, Wasm budgets", wasmModule ? [wasmModule.gzip] : [], " MB", under(WASM_BUDGETS.gzipMb), NO_DIST), enforced: true },
   ["Document model"],
   row("create_note at 5,000 notes: native under 5 ms", "document-model-impl-plan.md, P1-02f", N.native.createNote, " ms", (x) => x < 5),
 ];
@@ -196,14 +217,13 @@ const counted = rows.filter((r) => !Array.isArray(r));
 const count = (s) => counted.filter((r) => r.result.startsWith(s)).length;
 out.push("", `${count("met")} met, ${count("**MISS")} missed, ${count("not measured")} not measured.`);
 
-if (N.app.length || N.storage.exportReadMbS.length || N.storage.createNoteP50.length) {
+if (N.app.length || N.storage.exportReadMbS.length || N.storage.createNoteP50.length || wasmModule) {
   out.push("", "Measurements with no budget:", "", "| Measure | Measured |", "|---|---|");
   const m = (what, xs, unit) => xs.length && out.push(`| ${what} | ${range(xs, unit)} |`);
   const opens = N.app.flatMap((r) => r.opens ?? []);
   m("Reopen: first paint", opens.map((o) => o.firstPaintMs), " ms");
   m("Reopen: the file tree's first rows", opens.map((o) => o.treeMs), " ms");
   m("Reopen: Ready (scan and index)", opens.map((o) => o.readyMs), " ms");
-  m("Wasm memory after Ready", app((r) => r.memory?.wasmMemoryMb), " MB");
   m("Page JS heap after Ready", app((r) => r.memory?.pageHeapMb), " MB");
   m("Open a note, first (loads the editor)", app((r) => r.openNoteMs?.[0]), " ms");
   m("Open a note, then", app((r) => r.openNoteMs?.[1]), " ms");
@@ -218,7 +238,12 @@ if (N.app.length || N.storage.exportReadMbS.length || N.storage.createNoteP50.le
   m("Export as zip, click to download", app((r) => r.export?.ms), " ms");
   m("Export: the worker's reads alone (perf_browser)", N.storage.exportReadMbS, " MB/s");
   m("create_note at 5,000 notes, web p50 (perf_browser)", N.storage.createNoteP50, " ms");
-  m("Wasm module, raw", app((r) => r.wasm?.rawMb), " MB");
-  m("Wasm module, brotli", app((r) => r.wasm?.brotliMb), " MB");
+  m("Wasm module, brotli (no budget)", wasmModule ? [wasmModule.brotli] : [], " MB");
 }
 console.log(out.join("\n"));
+
+const over = counted.filter((r) => r.enforced && r.result.startsWith("**MISS"));
+if (over.length) {
+  for (const r of over) console.error(`perf-budgets: OVER BUDGET: ${r.budget} (measured ${r.got})`);
+  process.exit(1);
+}

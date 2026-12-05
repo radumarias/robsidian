@@ -250,7 +250,89 @@ Two of these have grown since P1-15c without a budget to say whether that matter
   16 MB. The phases since P1-16b added the query language, Kanban, properties, tasks and
   the agent's edit tools to the core.
 
-Both are for the owner to budget, or not, before the v1 gate (P5-10).
+Both now have a proposed budget, below (P5-09e).
+
+### Wasm budgets (P5-09e)
+
+Row P5-09e (issue #280). Done when: "`performance.md` states both budgets, and
+`perf-budgets.mjs` fails when either is exceeded."
+
+**These numbers are a proposal for the owner.** They are P5-09b's measurements plus about
+10 % headroom; nothing in the design notes set them before.
+
+| Budget | Limit | Measured now | Headroom |
+|---|---|---|---|
+| Wasm memory after `Ready`, 5,000-note vault | 80 MB | 72.4 to 73.1 MB (3 runs) | 9 to 10 % |
+| Wasm module, raw | 14 MB | 12.77 MB | 9.6 % |
+| Wasm module, gzip level 9 | 3.6 MB | 3.28 MB | 9.6 % |
+
+MB are decimal (1,000,000 bytes). Brotli, which a host serving the module would normally
+use, is 2.05 MB; it has no budget because gzip is the lowest common encoding and a
+tighter one only helps. Why about 10 %: the module grew 58 % in the phases since P1-15c, in
+steps of a feature at a time, so a limit that is tight enough to catch one more feature
+and loose enough to keep noise (three runs differed by 0.7 MB of memory) from failing the
+build. The memory limit is the least certain: it is the peak of the scan and the index build
+on this vault and it never shrinks, so it grows with both the code and the vault. The module
+limits are for the module as built here, **without `wasm-opt`**. When `wasm-opt` or a
+stripped name section is in the build, the module gets much smaller and the limits should be
+lowered with it, in the row that does that.
+
+**What the module is made of** (the release build, 12.77 MB, read from its sections):
+
+| Part | Size | Share |
+|---|---|---|
+| Code section | 8.34 MB | 65 % |
+| `name` custom section (function names, not needed to run) | 3.45 MB | 27 % |
+| Data section | 0.96 MB | 7 % |
+| Everything else (types, imports, exports, tables) | 0.02 MB | under 1 % |
+
+The code section by crate, from the function names (10,591 functions, 8.32 MB):
+
+| Crate | Code | Share |
+|---|---|---|
+| `robsidian_core` | 2.14 MB | 25.7 % |
+| SQLite (C, through `rusqlite`) | 0.80 MB | 9.6 % |
+| `core` (generic code, instantiated here) | 1.08 MB | 12.9 % |
+| `alloc` | 0.98 MB | 11.7 % |
+| other unmangled names (C runtime and the like) | 0.57 MB | 6.8 % |
+| `similar` (diffs) | 0.57 MB | 6.9 % |
+| `serde` | 0.31 MB | 3.7 % |
+| `yrs` | 0.28 MB | 3.4 % |
+| `hashbrown` | 0.20 MB | 2.4 % |
+| `comrak` | 0.19 MB | 2.3 % |
+| `regex_syntax` and `regex_automata` | 0.31 MB | 3.7 % |
+| `unsafe_libyaml` and `serde_yaml_ng` | 0.13 MB | 1.6 % |
+
+The biggest single functions are `Inc::compute` (74 KB), two closures of `Vaults::on_vault`
+(61 KB each), `Inc::clashes` (53 KB) and `sqlite3VdbeExec` (51 KB). Generic code from
+`core` and `alloc` is attributed to the crates that define it, not to the ones that use it,
+so `robsidian_core`'s own share is larger than 25.7 %.
+
+Two things stand out for a later row (this one does not shrink the module): the `name`
+section ships in the release module, 27 % of its raw size, though gzip takes most of it
+back; and `similar` is 0.57 MB, about as much as `yrs`, comrak and the YAML parser
+together. The numbers were read with a throwaway script over the module's sections, not
+`twiggy` (not installed here).
+
+**How it is checked.** The limits live in `scripts/wasm-budgets.mjs`. `perf-budgets.mjs`
+prints a "Wasm" group in its table, measuring the module in `apps/web/dist/assets` and
+reading the memory from `perf-5000.mjs`'s output, and exits 1 after printing when any of the
+three is over (the other budgets' misses still exit 0; they are listed, as P5-09b set out).
+`perf-5000.mjs` uses the same limits, so its checks on the module (raw, and now gzip) and
+on Wasm memory (which was 512 MB) are the budgets, not a looser copy. To see the failure
+path, lower a limit for one run with `ROBSIDIAN_BUDGET_WASM_RAW_MB`,
+`ROBSIDIAN_BUDGET_WASM_GZIP_MB` or `ROBSIDIAN_BUDGET_WASM_MEMORY_MB`:
+
+```
+$ ROBSIDIAN_BUDGET_WASM_RAW_MB=10 node scripts/perf-budgets.mjs --logs <dir>
+perf-budgets: OVER BUDGET: Wasm module, raw: 10 MB (measured 12.8 MB (1 run))      # exit 1
+$ ROBSIDIAN_BUDGET_WASM_GZIP_MB=3 ...   -> OVER BUDGET: Wasm module, gzip: 3 MB      # exit 1
+$ ROBSIDIAN_BUDGET_WASM_MEMORY_MB=70 ... -> OVER BUDGET: Wasm memory after Ready    # exit 1
+```
+
+With the proposed limits all three are met, on three runs of the app harness (load 1.3 to
+2.9 on the shared box; the sizes do not depend on load). `perf-5000.mjs` also takes
+`PERF_PORT` now, for when another session holds port 4450.
 
 ### Decisions left to this row
 
