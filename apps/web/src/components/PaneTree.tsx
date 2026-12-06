@@ -3,6 +3,8 @@ import type { LayoutNode, SplitNode } from "../layout/model.ts";
 import { useShell } from "../state/index.ts";
 import { PaneView } from "./PaneView.tsx";
 import { Resizer } from "./Resizer.tsx";
+import { listPanes } from "../layout/model.ts";
+import { useCompact } from "../state/compact.ts";
 
 function SplitView({ node, single }: { node: SplitNode; single: boolean }) {
   const dispatch = useShell((s) => s.dispatch);
@@ -44,5 +46,16 @@ function TreeNode({ node, single }: { node: LayoutNode; single: boolean }) {
 
 export function PaneTree() {
   const root = useShell((s) => s.layout.root);
+  const focusedId = useShell((s) => s.layout.focusedPaneId);
+  const compact = useCompact();
+  const dispatch = useShell((s) => s.dispatch);
+  if (compact && root.type !== "pane") {
+    // Phone-sized (P5-09f): splits are kept in the layout but only the focused pane is shown.
+    const panes = listPanes(root);
+    const at = Math.max(0, panes.findIndex((p) => p.id === focusedId));
+    const pane = panes[at];
+    const next = panes[(at + 1) % panes.length];
+    if (pane && next) return <PaneView key={pane.id} pane={pane} canClose nextPane={() => dispatch({ type: "focusPane", paneId: next.id })} />;
+  }
   return <TreeNode node={root} single={root.type === "pane"} />;
 }
