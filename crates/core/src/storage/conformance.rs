@@ -161,6 +161,7 @@ macro_rules! __storage_cases {
             every_byte_value,
             text_bytes_unchanged,
             read_range,
+            read_ranges,
             create_new_on_existing,
             unchanged_stale_conflicts,
             versions_differ_within_a_millisecond,
@@ -375,6 +376,80 @@ async fn text_bytes_unchanged(f: &dyn Fixture) -> R {
         b"\xEF\xBB\xBF# Title\r\nline\r\n\r\nmixed\nends \xFF\xFE\x80 invalid\x00 \t  ",
     )
     .await
+}
+
+/// `read_ranges` is `read_range` for each read: the bytes of the successes in one buffer, and a
+/// missing file or a folder fails its own entry only (P5-09g).
+async fn read_ranges(f: &dyn Fixture) -> R {
+    let s = f.storage();
+    let big = pattern(2 * CHUNK + 77, 4);
+    put(&*s, "one.md", b"hello").await?;
+    put(&*s, "big.bin", &big).await?;
+    put(&*s, "empty.md", b"").await?;
+    mkdir(&*s, "dir").await?;
+    mkdir(&*s, "sub/deep").await?;
+    put(&*s, "sub/deep/x.md", b"nested").await?;
+    put(&*s, "sub/deep/y.md", b"also nested").await?;
+    let reads = [
+        (p("sub/deep/x.md"), 2, 3),
+        (p("sub/deep/y.md"), 0, 100),
+        (p("sub/deep/gone.md"), 0, 4),
+        (p("sub/nope/x.md"), 0, 4),
+        (p("one.md/under"), 0, 4),
+        (p("big.bin"), 2 * CHUNK as u64 + 70, 20),
+        (p("one.md"), 1, 3),
+        (p("nope"), 0, 4),
+        (p("big.bin"), CHUNK as u64 - 2, 5),
+        (p("dir"), 0, 4),
+        (p("empty.md"), 0, 9),
+        (p("one.md"), 99, 3),
+        (p("one.md"), 0, 100),
+    ];
+    let (bytes, results) = s.read_ranges(&reads).await;
+    ensure!(results.len() == reads.len(), "one result for each read");
+    let mut expected: Vec<u8> = Vec::new();
+    let mut lens = Vec::new();
+    for (path, offset, len) in &reads {
+        match s.read_range(path, *offset, *len).await {
+            Ok(data) => {
+                lens.push(Some(data.len()));
+                expected.extend(data);
+            }
+            Err(_) => lens.push(None),
+        }
+    }
+    ensure!(
+        bytes == expected,
+        "the bytes are the reads', one after another"
+    );
+    for (i, (got, want_len)) in results.iter().zip(&lens).enumerate() {
+        ensure!(
+            got.as_ref().ok().map(|n| *n as usize) == *want_len,
+            "read {i}: {got:?}, expected {want_len:?}"
+        );
+    }
+    let kind_of = |name: &str| {
+        let i = reads
+            .iter()
+            .position(|(path, ..)| path == &p(name))
+            .unwrap_or(0);
+        results[i].as_ref().err().map(|e| e.kind)
+    };
+    for missing in ["nope", "sub/deep/gone.md", "sub/nope/x.md", "one.md/under"] {
+        ensure!(
+            kind_of(missing) == Some(StorageErrorKind::NotFound),
+            "{missing}: a missing file fails its own entry"
+        );
+    }
+    ensure!(
+        kind_of("dir") == Some(StorageErrorKind::IsADirectory),
+        "a folder fails its own entry"
+    );
+    ensure!(
+        bytes.starts_with(b"ste"),
+        "the first read comes first: {bytes:?}"
+    );
+    Ok(())
 }
 
 async fn read_range(f: &dyn Fixture) -> R {

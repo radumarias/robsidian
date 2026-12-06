@@ -131,6 +131,7 @@ change fail with `interrupted`/`leaderChanged` (see [Leader change](#leader-chan
 | `readText` | `id` | `text` | read | yes | `Vault::read_text` |
 | `readBytes` | `id` | `bytes` | read | | `Vault::read_bytes` |
 | `readFileRange` | `path`, `offset`, `len` | `bytes` | read | | `Storage::read_range` |
+| `readFiles` | `reads: FileRead[]` | `fileBatch` | read | | `Storage::read_ranges` (P5-09g) |
 | `createNote` | `path`, `text` | `fileEntry` | write | | `Vault::create_note` |
 | `writeFile` | `path`, `bytes`, `overwrite`, `modified` | `fileEntry` | write | | `Vault::write_file` |
 | `writeFileBegin` | `path`, `overwrite`, `modified` | `upload` | write | | `Storage::create_writer` |
@@ -193,6 +194,10 @@ this note:
 | `FileList` | `{ entries: ListedFile[] }` |
 | `ListedFile` | `{ path: VaultPath, kind: EntryKind, size: number, modified: Timestamp }`; no `FileId`, since untracked files are listed too |
 | `EntryKind` | `"file" \| "dir" \| "other"` |
+| `FileRead` | `{ path: VaultPath, offset: number, len: number }`, what a `readFileRange` asks for |
+| `FileBatch` | `{ results: FileReadResult[], bytes: Uint8Array }`: one result for each read served, in order, and the bytes of the ones that succeeded, one after another |
+| `FileReadResult` | `{ len: number, error: CoreError \| null }`: the bytes this read took from `bytes` (shorter than asked at the end of the file, 0 past it), or why it failed |
+| `readFiles.reads` | Served in order while their `len`s add up to 2 MB (`READ_FILES_MAX_BYTES`) and there are at most 512 (`READ_FILES_MAX_COUNT`). The reply has `results.length` results, fewer than `reads.length` when the rest did not fit: ask again for them. A read with `len` over 2 MB fails alone with `invalid`/`badMessage` and uses none of the allowance (use `readFileRange`). A missing file, a folder, or a read error fails only its own entry; the request itself fails only when the vault is closed or the pending writes cannot be flushed |
 | `readFileRange.offset` | `number` (u64 ≤ 2^53); `len` is a u32. The reply is shorter than `len` at the end of the file |
 
 ### Replies
@@ -209,6 +214,7 @@ this note:
 | `fileList` | `FileList` |
 | `text` | `string` |
 | `bytes` | `Uint8Array` (base64 on B) |
+| `fileBatch` | `FileBatch` (its `bytes` base64 on B) |
 | `upload` | `UploadId` |
 | `noteMetadata` | `NoteMetadata` |
 | `linkRefs` | `LinkRef[]` |
@@ -317,7 +323,7 @@ The leader:
 
 `BroadcastChannel` has no transfer list, so bytes are copied on T, once per follower
 (every follower receives every `deliver` and drops the ones not addressed to it). Export
-moves a large file as `readFileRange` replies of a few MB, which bounds each copy.
+moves a large file as `readFileRange` replies of a few MB, and small files as `readFiles` replies of at most 2 MB, which bounds each copy.
 
 ### Leader change
 

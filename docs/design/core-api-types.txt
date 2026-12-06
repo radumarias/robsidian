@@ -26,9 +26,12 @@ VaultPath
 DeleteMode
 DirListing
 EntryKind
+FileBatch
 FileEntry
 FileKind
 FileList
+FileRead
+FileReadResult
 ListedFile
 RenameOptions
 StorageCaps

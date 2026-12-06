@@ -282,6 +282,9 @@ impl Vaults {
             R::ReadFileRange { path, offset, len } => Reply::Bytes {
                 value: vault.read_file_range(path, offset, len).await?,
             },
+            R::ReadFiles { reads } => Reply::FileBatch {
+                value: vault.read_files(reads).await?,
+            },
             // The uploads (P1-15b import), and anything a later row adds.
             _ => return Err(Error::not_yet()),
         })

@@ -290,6 +290,15 @@ pub enum Request {
         /// How many bytes at most.
         len: u32,
     },
+    /// Many small files, or ranges of files, by path in one round trip, for export (P5-09g).
+    /// Reads are served in order, as many as fit [`READ_FILES_MAX_BYTES`] (by their `len`) and
+    /// [`READ_FILES_MAX_COUNT`]; the reply says how many, and the caller asks again for the
+    /// rest. A read with a `len` over the byte cap fails alone: such a file goes by
+    /// `readFileRange`. Reply `fileBatch`.
+    ReadFiles {
+        /// The reads, in the order they are wanted.
+        reads: Vec<FileRead>,
+    },
     /// Reply `fileEntry`.
     CreateNote {
         /// Where.
@@ -671,6 +680,7 @@ impl Request {
         RequestSpec::new("readText", "text", Read, true),
         RequestSpec::new("readBytes", "bytes", Read, false),
         RequestSpec::new("readFileRange", "bytes", Read, false),
+        RequestSpec::new("readFiles", "fileBatch", Read, false),
         RequestSpec::new("createNote", "fileEntry", Write, false),
         RequestSpec::new("writeFile", "fileEntry", Write, false),
         RequestSpec::new("writeFileBegin", "upload", Write, false),
@@ -736,6 +746,7 @@ impl Request {
             Self::ReadText { .. } => RequestSpec::new("readText", "text", Read, true),
             Self::ReadBytes { .. } => RequestSpec::new("readBytes", "bytes", Read, false),
             Self::ReadFileRange { .. } => RequestSpec::new("readFileRange", "bytes", Read, false),
+            Self::ReadFiles { .. } => RequestSpec::new("readFiles", "fileBatch", Read, false),
             Self::CreateNote { .. } => RequestSpec::new("createNote", "fileEntry", Write, false),
             Self::WriteFile { .. } => RequestSpec::new("writeFile", "fileEntry", Write, false),
             Self::WriteFileBegin { .. } => {
@@ -898,6 +909,11 @@ pub enum Reply {
         #[cfg_attr(feature = "ts", ts(type = "Uint8Array"))]
         value: Vec<u8>,
     },
+    /// The files of a `readFiles`, packed.
+    FileBatch {
+        /// The batch.
+        value: FileBatch,
+    },
     /// A started upload.
     Upload {
         /// Its id, for the chunks and the commit.
@@ -1020,6 +1036,7 @@ impl Reply {
             Self::FileList { .. } => "fileList",
             Self::Text { .. } => "text",
             Self::Bytes { .. } => "bytes",
+            Self::FileBatch { .. } => "fileBatch",
             Self::Upload { .. } => "upload",
             Self::NoteMetadata { .. } => "noteMetadata",
             Self::LinkRefs { .. } => "linkRefs",
@@ -1083,6 +1100,54 @@ pub struct ListedFile {
     pub size: u64,
     /// Last modified, as storage reports it.
     pub modified: Timestamp,
+}
+
+/// The most bytes (by the sum of the reads' `len`) one `readFiles` serves: one range of an
+/// export (2 MB), so the core's Wasm heap bound in storage.md holds (P5-09g).
+pub const READ_FILES_MAX_BYTES: u32 = 2 * 1024 * 1024;
+
+/// The most reads one `readFiles` serves.
+pub const READ_FILES_MAX_COUNT: usize = 512;
+
+/// One read of a [`Request::ReadFiles`]: what a `readFileRange` asks for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct FileRead {
+    /// The file.
+    pub path: VaultPath,
+    /// Where to start, in bytes (≤ 2^53).
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub offset: u64,
+    /// How many bytes at most.
+    pub len: u32,
+}
+
+/// The reply to `ReadFiles`: one result for each read served, in order, and the bytes of the
+/// successful ones, one after another in one buffer. Fewer results than reads means the rest
+/// did not fit the caps: ask for them again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct FileBatch {
+    /// One for each read served.
+    pub results: Vec<FileReadResult>,
+    /// The bytes read, in the order of `results`; a failed read has none.
+    #[serde(with = "serde_bytes")]
+    #[cfg_attr(feature = "ts", ts(type = "Uint8Array"))]
+    pub bytes: Vec<u8>,
+}
+
+/// How one read of a [`FileBatch`] went.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct FileReadResult {
+    /// How many bytes this read took from `bytes`; shorter than asked at the end of the
+    /// file, 0 past it or on a failure.
+    pub len: u32,
+    /// Why it failed, as `readFileRange` would have; `null` when it did not.
+    pub error: Option<CoreError>,
 }
 
 /// Between tabs' workers on the `BroadcastChannel`

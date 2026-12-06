@@ -21,9 +21,12 @@ export const RANGE_BYTES = 2 * 1024 * 1024;
  * Small files whose read is sent before their turn (P5-09b): one request per file, each awaited
  * before the next, left both the worker and the page idle for most of an export of small notes.
  * The reads ahead stop at a file that needs more than one range, and hold at most one range's
- * bytes in all, so the worker and the page hold no more than they did.
+ * bytes in all, so the worker and the page hold no more than they did. They are sent in waves
+ * (P5-09g): when half the files sent ahead have been used, as many again go at once, because
+ * the reads sent in one turn become one `readFiles` request to the core (`FileBatcher`); sent
+ * one at a time as each file is used, they would be a request each again.
  */
-const AHEAD_FILES = 64;
+const AHEAD_FILES = 1024;
 
 /** Formats that are compressed already: stored, not deflated again. */
 const STORED = /\.(png|jpe?g|gif|webp|avif|heic|mp3|m4a|ogg|opus|flac|aac|mp4|m4v|mov|webm|mkv|zip|gz|7z|rar|pdf)$/i;
@@ -89,6 +92,10 @@ export async function zipSources(sources: Iterable<ZipSource>, options: { rangeB
   /** Sends the reads of the small files after `from`, within the window. */
   const readAhead = (from: number) => {
     next = Math.max(next, from);
+    // Wait until half the files sent ahead have been used, then send as many again at once, so
+    // that the core can serve them in a batch (P5-09g): refilled one at a time they are a request
+    // each.
+    if (ahead.size > AHEAD_FILES / 2) return;
     while (next < all.length && next < from + AHEAD_FILES) {
       const s = all[next]!;
       if (s.kind === "dir") {
