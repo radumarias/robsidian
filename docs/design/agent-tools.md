@@ -1,8 +1,10 @@
 # Agent tools: the tool boundary and `vault.propose_edit`
 
-Row: P3-06a ([#63](https://github.com/radumarias/robsidian/issues/63)). Status: built,
-after the advisor's two reviews. The reviews' points are listed at the end, with what
-was done for each.
+Row: P3-06a ([#63](https://github.com/radumarias/robsidian/issues/63)), extended by P3-06b
+([#64](https://github.com/radumarias/robsidian/issues/64), the other tools: see
+[The other tools](#the-other-tools-p3-06b) and [Create and move](#create-and-move-p3-06b)).
+Status: built, after the advisor's two reviews. The reviews' points are listed at the end,
+with what was done for each.
 
 This note fixes what the on-device agent's tools may read and change, and builds the
 first tool, `vault.propose_edit`. Its name on the wire is `vault_propose_edit`. The tool
@@ -96,9 +98,11 @@ Through `ToolScope`, and only for paths a tool may reach (decision 5):
 | Read | Through | Row |
 |---|---|---|
 | A note's text | `Vault::read_text`, after the same outside-change merge a read does | P3-06a (inside `propose_edit`), P3-06b (`vault_read`) |
-| The tree: folders and file names | `Vault::list`, hidden entries removed | P3-06b |
-| Search, tags, links, backlinks, outline, tasks | The index queries of P1-04b, hidden paths removed | P3-06b, P5-08 |
-| A note's metadata | `Vault::metadata` | P3-06b |
+| The tree: folders and file names | `Vault::list`, hidden entries removed | P3-06b (`vault_read`, view `tree`) |
+| Search | `Vault::search`, hidden paths removed | P3-06b (`vault_search`) |
+| Links, backlinks | The index queries of P1-04b, hidden paths removed | P3-06b (`vault_read`, view `metadata`) |
+| Tags, outline, tasks, aliases, properties | Parsed from the note's text with the same parser the index uses (`markdown::parse_note`), so no second read of the index | P3-06b (`vault_read`, view `metadata`) |
+| Tasks, boards and queries as tools of their own | The index queries of P1-04b and P5 | P5-08 |
 
 A tool may not read:
 
@@ -125,8 +129,8 @@ Nothing directly. A tool may create a proposal, and that is all (and decision 3)
 | Change | How | Row |
 |---|---|---|
 | Edit a note's text | `vault_propose_edit` | P3-06a |
-| Add a tag, add a link | A text edit: `propose_edit` underneath, or a tool that builds its replacements | P3-06b |
-| Create a note, move a note | Open, for the owner to confirm. The store reserves room for proposals of other kinds (a `kind` column) | P3-06b |
+| Add a tag, add a link | `vault_tag` and `vault_link` build exact replacements from the note's text and go through `propose_edit` underneath | P3-06b |
+| Create a note, move a note | `vault_create_note` and `vault_move_note` make proposals of the kinds `create` and `move`, in the same store, accepted or rejected by the user | P3-06b |
 | Delete a note or a folder | No tool in v1 | - |
 | `DeleteVault`, settings, AI on or off, sync, unlock, export, accept, reject | Never a tool | - |
 
@@ -224,6 +228,9 @@ position in the list. The `detail` of the `CoreError` holds the 0-based indexes 
 | `keyReused` | `invalid` | "this tool call was made before with other arguments" |
 | `tooManyProposals` | `denied` | "too many proposed edits wait for the user; ..." |
 | `outOfReach` | `denied` | "that path is out of reach" |
+
+`editNoChange` is also what a tool says of a move to the path the note is at, and of a tag
+or a link that changes nothing: the model sees "the change leaves the note as it is".
 
 The note must be a note the vault can edit: `notFound`/`file` when there is none,
 `invalid`/`notANote` for an attachment, `denied`/`notEditable` for a note held as bytes
@@ -552,6 +559,132 @@ proposal keeps the copy's text, not its update:
 There is no second path that applies the copy's update when nothing is stale: two code
 paths for one result, and a client id per accept.
 
+## The other tools (P3-06b)
+
+Seven tools in all, each with a name on the wire, a description, a JSON schema, its
+arguments' type with `deny_unknown_fields`, a `REPLAY` class and `REPLAY_SAFE`. `agent::TOOLS`
+lists them for P3-07, which gives Rig the name, description and schema. A tool's `call`
+takes the `ToolCallKey` whether it uses it or not, so the dispatcher treats them alike.
+
+| Tool | Class | Arguments | What it does |
+|---|---|---|---|
+| `vault_search` | read | `query` (1 to 256 characters), `limit` (1 to 50, default 10) | `Vault::search`, hidden paths removed. Each hit is `path: snippet` |
+| `vault_read` | read | `path`, `view` (`text`, `tree`, `metadata`; default `text`), `from_line` (text), `depth` (tree, 1 to 3) | The note's text, a folder's listing, or a note's metadata. See below |
+| `vault_propose_edit` | keyed proposal | as P3-06a | An edit of one note |
+| `vault_tag` | keyed proposal | `path`, `add` and `remove` (up to 16 tags each), `summary` | An edit: the `tags` property, and `#tag` in the text for a removal |
+| `vault_link` | keyed proposal | `path`, `target`, `text` (optional), `summary` | An edit: `text`, found once, becomes `[[target|text]]`; without `text`, a line `[[target]]` goes at the end |
+| `vault_create_note` | keyed proposal | `path`, `text` (at most 64 KiB), `summary` | A proposal of the kind `create` |
+| `vault_move_note` | keyed proposal | `from`, `to`, `summary` | A proposal of the kind `move` |
+
+`path`, `from`, `to` and `target` take `.md` left out, as `vault_propose_edit` does. Every one
+is checked against the reach rule before any lookup. A path argument is at most 1024
+characters.
+
+**`vault_read`.**
+
+- `text` returns one line the tool wrote, then the note's text. The line says the path and
+  which lines follow (`Note Plan.md, lines 1 to 5 of 5.`) and, for a long note, the
+  `from_line` to call again with. At most 64 KiB, cut at a line, so a long note is read in
+  parts that add up to the note. `ToolOutput::body()` is the note's text from the line after
+  the header on, byte for byte, so what the model copies from it matches `old` in
+  `vault_propose_edit` (the requirement P3-06a put on this row). P3-08a adds its marks
+  around the body, not inside it.
+- `tree` lists a folder: each folder, then what it holds when `depth` allows, then the
+  folder's files, one per line with two spaces of indent for each level. Attachments are
+  named and marked, never read. Stops at 300 lines and says so.
+- `metadata` gives the path, size, modified time, title, aliases, tags (the property and
+  inline), the properties, the number of open and done tasks, the headings, the links the
+  note makes (the name as written and where it resolves, or that no note has it), and the
+  notes that link to it. Lists are cut at 50 entries.
+- A hidden folder or note is `outOfReach` whether or not it exists. Hidden entries are not in
+  a listing, a hit or a link result.
+
+**`vault_tag`.** Tags are written as the notes write them, without `#` (a leading `#` is
+accepted): letters, digits, `_`, `-` and `/`, at most 100 characters, not only digits. Adding
+puts the tag into the `tags` property, through `properties::edit`, which edits only the lines
+of that property (or adds the block at the top of a note that has none). A tag the note has
+anywhere, in the property or in the text, is not added again, and compared without case.
+Removing takes the tag out of the property (the property goes when it is empty) and removes
+each inline `#tag` of that exact name, with the space beside it. A nested tag is not removed
+with its parent. A note whose properties block is not valid YAML is refused, in plain words.
+The tool turns each change at a position into an exact replacement: whole lines around it,
+widened by a line on each side until the text is found once (`agent::anchor`), and a note with
+no text takes the new text as `append`. The proposal is then an ordinary edit proposal,
+reviewed hunk by hunk.
+
+**`vault_link`.** The link text is the shortest that resolves to the target from the note:
+the name alone, else `Folder/Name`, else the whole path, checked with the vault's own link
+resolution. With `text`, that exact text (found once, not already inside a link or an embed,
+no `[`, `]` or `|`) becomes `[[name|text]]`, or `[[name]]` when it is the name. Without it, a
+line `[[name]]` is added at the end, unless the note links to the target already. A link to
+itself, to an attachment, or to a path out of reach is refused.
+
+## Create and move (P3-06b)
+
+Two proposals of new kinds, in the store the `kind` column reserved. Nothing else of the
+store changes: no migration. The owner's rule holds: they change nothing until the user
+accepts, accept is all or nothing, and reject drops them.
+
+**Stored.** The `kind` column says `create` or `move`. A create keeps its path in `path` and
+its text in `base`; its `file_id` is a placeholder that names no file (it is never purged,
+re-keyed or counted per note). A move keeps the note in `file_id`, where the note was in
+`path`, and where it goes in `base`. The one decision of either is held as hunk 0 of the
+proposal in `ag_hunk` (start 0, end 0, no text): open, accepted or rejected. A reader that
+does not know the kind leaves the row out, as it does a damaged one.
+
+**Shown.** `ProposedEdit` gets `change`: `{ type: "edit" }`, `{ type: "create", text, state }`
+or `{ type: "move", from, to, state }`. They have no `hunks`. `path` is the new note's path,
+or where the moved note is now. `state` is `open`, `accepted`, `rejected`, or `stale`:
+worked out each time the proposal is read, from the vault as it is. A create is stale when
+its path is taken now; a move when the note is no longer at `from`, is gone, or `to` is
+taken now.
+
+**Proposed.** `Vault::propose_create(path, text, summary, key)` and `Vault::propose_move(id,
+to, summary, key)`, and the protocol requests `proposeCreate` and `proposeMove`. Both check:
+a hidden path is `outOfReach`; the path is a note's (`.md`); a create's text is at most
+64 KiB and its line breaks become `\n`; the path is free now (`alreadyExists`, or
+`nameCollision` for a name that differs in case or form on a storage that folds case); a move
+names a note, and not the path it is at (`editNoChange`); the summary is at most 500
+characters; the vault holds at most 64 open proposals of any kind, and a note at most 8
+(a move counts for its note). A read-only vault refuses them.
+
+**Accepted.** `acceptEdit` takes `hunks: null` or `[0]` for these (any other index is
+`badMessage`). One hold of the model lock covers the checks and the commit:
+
+1. A create whose path is taken, a move whose note is not at `from`, or whose `to` is taken,
+   is refused with `conflict`/`proposalStale` and `detail` `0`. Nothing is written. A move
+   whose note was trashed or deleted is `notFound`/`file`, as an edit's accept is.
+2. Otherwise the note is made, or moved, by the vault's own function (`create_note`,
+   `rename` with links updated, as the app's own move does), and the rows that mark the
+   proposal accepted and closed are committed in the same private-state transaction. A crash
+   leaves either the change and the closed proposal, or neither; accepting again then works.
+3. The events are the vault's own (`EntryCreated` or `EntryRenamed`) with origin `Agent`,
+   then `ProposalChanged`. The index, the file write and sync follow as for any such change.
+
+A move keeps the note's id, its Yjs document and its open sessions: it is a rename. The links
+to it in other notes are rewritten in the same commit, so the move also edits those notes,
+which the user accepted with it. The review panel shows both paths. `rejectEdit` closes the
+proposal and touches nothing. A decided proposal is not decided again.
+
+**Replay.** The store row keeps the call's key and the hash of the tool's arguments, as for
+an edit. A create or move replayed after a restart, after the user accepted it, or after
+`from` no longer names a note, returns the same proposal (closed when decided), because the
+tool looks the key up before it resolves a path. The same key with other arguments is
+`keyReused`.
+
+**Tag and link replays.** A tag or a link builds its edit from the note as it is, and that
+may differ on a replay (the user accepted the first one: the tag is there now). So these
+tools look the key up first, by the hash of the model's own arguments (`path`, `add`,
+`remove`, `text`, `target`), which is stored in place of the hash of the derived edits
+(`CallKey.args`). A replay returns the first proposal whatever the note says now.
+
+**The review.** The panel shows a create as one card: "New note", the path, the text as added
+lines, "Create note" and "Reject". A move shows both paths as a removed and an added line and
+"Move note" and "Reject". All of it is plain text as the diff is: hidden characters are
+markers, nothing is cut short, a summary is marked as the model's words. A stale card
+says why when accept is tried, and can be rejected. A proposed note belongs to no note, so
+the card is listed with "Other notes and new notes", on request.
+
 ## What never crosses
 
 | Direction | Never |
@@ -576,6 +709,10 @@ Made in this pull request.
 | storage.md | `SCHEMA_VERSION` 4 and the proposal tables in the migration list |
 | document-model.md | The origin table's `"agent"` row: the transaction tag is `"local"`; Undo point 6 names accept |
 
+P3-06b adds to core-api.md the `propose_create` and `propose_move` methods, the `ProposedChange` type and
+the `change` field of `ProposedEdit`, to core-api-types.txt `ProposedChange`, to worker-protocol.md the
+`proposeCreate` and `proposeMove` requests, and to this note the sections on the other tools.
+
 The worker protocol requests (`proposal`, `proposals`, `acceptEdit`, `rejectEdit`) are
 P3-09's, with the UI that sends them.
 
@@ -583,7 +720,7 @@ P3-09's, with the UI that sends them.
 
 | Row | Needs from this note |
 |---|---|
-| P3-06b | Every tool reads or proposes, through `ToolScope` only; hidden paths are out of reach in listings, search hits and link results too; each tool states whether it is safe to repeat; names on the wire use `_` (`vault_read`, `vault_search`); create and move wait for the owner's answer (open question 1). Whatever marks or line numbers the read tool adds must be separable from the note's text, since `propose_edit` needs the note quoted byte for byte |
+| P3-06b | Every tool reads or proposes, through `ToolScope` only; hidden paths are out of reach in listings, search hits and link results too; each tool states whether it is safe to repeat; names on the wire use `_` (`vault_read`, `vault_search`); create and move are proposals (the owner's answer to open question 1). Whatever marks or line numbers the read tool adds must be separable from the note's text, since `propose_edit` needs the note quoted byte for byte. **Built:** [The other tools](#the-other-tools-p3-06b) |
 | P3-07 | Wraps each tool in Rig's `Tool`; passes rig-durable's `IdempotencyKey` as `ToolCallKey`; maps `REPLAY_SAFE` to `idempotent_hint`; builds a `ToolScope` only for a vault whose AI is on (P3-04); emits the proposal to the UI as a run event (with P3-10) |
 | P3-04 | Once merged, `ToolScope::new` checks the vault's AI switch itself |
 | P3-08a | Adds untrusted marks in `ToolOutput::note_text`, separable from the note's text; the review UI points above; a user list of excluded folders, if wanted, is checked at the same single point in `ToolScope` |
@@ -701,6 +838,38 @@ tests turn on); the hunk layer's are in `model/proposal.rs`.
 23. fmt, clippy with `-D warnings` on every target, the core's lib tests, and the
     `wasm32-unknown-unknown` build with and without `agent`.
 
+**P3-06b: the other tools and the new kinds** (`vault/tests/agent_tools.rs`, and `agent::anchor`,
+`agent::read` for the pure parts). Each tool has a schema test and a replay test.
+
+- *Schema, one test per tool* (`schema_vault_search`, `schema_vault_read`, `schema_vault_tag`,
+  `schema_vault_link`, `schema_vault_create_note`, `schema_vault_move_note`,
+  `schema_vault_propose_edit`): a small JSON Schema validator in the test checks each sample
+  arguments against `TOOLS`' schema, and the arguments' type (deserialization with unknown
+  fields refused, then `validate`) must give the same verdict on the same sample: required
+  fields, types, every `minLength`, `maxLength`, `minimum`, `maximum`, `maxItems`, the enum,
+  `additionalProperties: false`. What a schema cannot say (which view takes a path, the tag
+  syntax, bytes against characters) is tested on the type. `the_tools_are_listed_with_valid_schemas`
+  checks the names, that each property has a description, and each tool's replay class.
+- *Replay, one test per tool* (`reads_replay_to_the_same_answer_also_after_a_restart` for the two
+  reads; `a_replayed_vault_tag_...`, `..._link_...`, `..._create_note_...`, `..._move_note_...`
+  and `..._propose_edit_is_unchanged` for the keyed ones): the same key and arguments give the
+  same answer, after a restart, once the user has accepted the proposal, and where the
+  arguments no longer find what they named; other arguments under the key are refused; two
+  calls at once make one proposal.
+- *Create and move*: untouched until accepted (the only tables that differ are `ag_proposal`
+  and `ag_hunk`; no note, file, folder or index row); accepted through the vault's path with
+  origin `Agent`, the move's links rewritten in the same commit; a crash at each of the first
+  commits is all or nothing; a path taken, a source moved, trashed or deleted, a hidden path,
+  a non-note, the caps and a read-only vault; restart keeps them.
+- *The tools' behaviour*: search and read (the body is the note byte for byte and quotes into
+  `vault_propose_edit`; a long note is read in parts that add up to it; the tree, hidden
+  entries, metadata); tag (add, existing property, removal in the property and in the text,
+  tags the note has, bad YAML, bad tags); link (text, name, append, the shortest name, every
+  refusal).
+- `e2e/review-edits.mjs`: a new note and a move in a browser: the card, plain text and hidden
+  characters, accept creates and moves, a taken path and a moved note are stale and refused
+  with nothing written, reject.
+
 Test 7 of the first draft (accept part through the API) is P3-09's, with the public form;
 13a to 13c test the core of it in P3-06a. P3-09 adds: `accept_part_writes_only_that_part`
 (three hunks: the middle one, then another after an edit elsewhere, then reject the rest; the
@@ -712,9 +881,14 @@ vault event" is now "no event about the note": the proposal's own `ProposalChang
 
 ## Open questions
 
-1. **Create and move as proposals.** Open, for the owner to confirm. This row only
-   reserves room for them: the `kind` column and the names `ProposedChange::Create` and
-   `Move`. Nothing is built for them.
+None open. The one this note carried, whether a new note and a move are proposals, is
+settled (below).
+
+1. **Create and move as proposals.** The owner decided in P3-06b: **every change stays a
+   proposal the user accepts**, rule 1 of this note, with no exception for a new note or a
+   move. They are built as proposals of the kinds `create` and `move` in the store the
+   `kind` column reserved ([Create and move](#create-and-move-p3-06b)). A tool that creates
+   or moves a note on its own is not offered in v1.
 
 ## The advisor's first review
 

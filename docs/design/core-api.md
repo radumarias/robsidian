@@ -378,6 +378,11 @@ impl Vault {
     /// Accepts only these hunks (P3-09): the same flow, all or nothing.
     pub async fn accept_edit_hunks(&self, id: ProposalId, hunks: Vec<u32>) -> Result<ProposedEdit>;
     pub async fn reject_edit(&self, id: ProposalId) -> Result<ProposedEdit>;
+    // Proposals of other kinds (P3-06b): decided whole, with `accept_edit` and `reject_edit`.
+    pub async fn propose_create(&self, path: VaultPath, text: String, summary: Option<String>,
+        key: Option<String>) -> Result<ProposedEdit>;
+    pub async fn propose_move(&self, id: FileId, to: VaultPath, summary: Option<String>,
+        key: Option<String>) -> Result<ProposedEdit>;
 
     // Added by later rows in the same style:
     // P1-03:         resolve_link, resolve_target, resolve_all_links (link-resolution.md)
@@ -714,7 +719,7 @@ unknown code as `other` and an unknown kind as `internal`.
 | `notFound` | `file`, `folder`, `session`, `subscription`, `vault`, `upload`, `proposal` | no |
 | `alreadyExists` | `file`, `folder`, `vault` | no |
 | `invalid` | `pathEmpty`, `pathSegment`, `pathNotUtf8`, `idMalformed`, `notANote`, `updateMalformed`, `badMessage`, `vaultMismatch`, `notABoard`, `badBoardEdit`, the proposal codes `editNotFound`, `editAmbiguous`, `editOverlap`, `editNoChange`, `editTooLarge`, `keyReused` (their `detail` holds the 0-based edit indexes, P3-06a), and from storage `notADirectory`, `isADirectory`, `notEmpty`, `pathRejected`, `nameTooLong`, `nameCollision` | no |
-| `conflict` | `changedInStorage`, `lineageChanged`, `boardChanged`, `proposalStale` (its `detail` holds the stale hunk indexes, P3-06a); in `Warning`s only: `conflictCopy`, `collisionRenamed`, `resurrected`, `massDeleteHeld` | no: the caller must refetch first |
+| `conflict` | `changedInStorage`, `lineageChanged`, `boardChanged`, `proposalStale` (its `detail` holds the stale hunk indexes, P3-06a; for a create or move proposal, P3-06b, the one change is index `0`); in `Warning`s only: `conflictCopy`, `collisionRenamed`, `resurrected`, `massDeleteHeld` | no: the caller must refetch first |
 | `unsupported` | `unknownRequest`, `capability`, `protocolVersion` | no |
 | `denied` | `readOnlyVault` (a write on a vault opened read-only), `permissionLost` (the OS or browser revoked access; the UI asks the user to grant it again, then reopens), `permissionDenied` (the OS refused one file), `notEditable` (a note held as bytes, its file not UTF-8; also sent in a `Warning` when a note turns into one), `outOfReach` (an agent tool named a hidden path), `tooManyProposals` (the bound on open proposals, P3-06a) | no |
 | `closed` | `vaultClosed` | no |
@@ -1233,11 +1238,14 @@ proposal's base text.
 
 | Rust type | Serialized shape (TypeScript) | U | Crosses | Row |
 |---|---|---|---|---|
-| `ProposedEdit` | `{ id: ProposalId, fileId: FileId, path: VaultPath, created: Timestamp, summary: string \| null, hunks: EditHunk[], closed: boolean }` | record | W T U | P3-06a |
+| `ProposedEdit` | `{ id: ProposalId, fileId: FileId, path: VaultPath, created: Timestamp, summary: string \| null, hunks: EditHunk[], closed: boolean, change: ProposedChange }` | record | W T U | P3-06a, P3-06b |
+| `ProposedChange` | `{ type: "edit" } \| { type: "create", text: string, state: HunkState } \| { type: "move", from: VaultPath, to: VaultPath, state: HunkState }` | enum | W T U | P3-06b |
 | `EditHunk` | `{ index, line, start, end: number, removed, inserted, lead, trail: string, state: HunkState }` | record | W T U | P3-06a |
 | `HunkState` | `"open" \| "stale" \| "accepted" \| "rejected"` | enum | W T U | P3-06a |
 
-The protocol requests that carry them are P3-09's.
+The protocol requests that carry them are P3-09's, and `proposeCreate` and `proposeMove` of P3-06b.
+A create and a move have no hunks: `change` carries their state, `open`, `stale` (the path is taken
+now, or the note is no longer where the move was proposed from), `accepted` or `rejected`.
 
 ### Events
 

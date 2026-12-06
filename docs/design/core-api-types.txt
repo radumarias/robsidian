@@ -102,10 +102,11 @@ Resolution
 ResolvedTarget
 SuggestionKind
 
-# Proposed edits (P3-06a)
+# Proposed edits (P3-06a, P3-06b)
 EditHunk
 EditRequest
 HunkState
+ProposedChange
 ProposedEdit
 TextEdit
 

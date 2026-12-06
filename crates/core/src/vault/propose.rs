@@ -14,11 +14,11 @@ use yrs::{GetString, Text, Transact};
 
 use super::model::Model;
 use super::persist::{Row, Source};
-use super::proposals::{self, Record, Stored};
+use super::proposals::{self, Kind, Record, Stored};
 use super::{VaultInner, ops, outside};
 use crate::api::{
-    DeleteMode, EditHunk, ErrorCode, Event, FileId, HunkState, Origin, ProposalId, ProposedEdit,
-    VaultPath,
+    DeleteMode, EditHunk, ErrorCode, Event, FileId, FileKind, HunkState, Origin, ProposalId,
+    ProposedChange, ProposedEdit, VaultPath,
 };
 use crate::error::{Error, Result, Target};
 use crate::model::client::{self, full_state, text_of};
@@ -45,6 +45,49 @@ pub const MAX_OPEN_PER_NOTE: usize = 8;
 pub const MAX_KEY_BYTES: usize = 256;
 
 pub use crate::api::{EditRequest, TextEdit};
+
+/// A tool call's idempotency key. A tool that derives its edits from its own arguments (a
+/// tag, a link) gives the hash of those arguments too, so that a replay looks the proposal
+/// up by the arguments the model wrote and not by edits made from the note as it is now.
+#[derive(Clone, Debug)]
+pub(crate) struct CallKey {
+    pub(crate) key: String,
+    pub(crate) args: Option<[u8; 32]>,
+}
+
+impl CallKey {
+    pub(crate) fn plain(key: Option<String>) -> Option<Self> {
+        key.map(|key| Self { key, args: None })
+    }
+}
+
+fn out_of_reach() -> Error {
+    Error::Denied {
+        code: ErrorCode::OutOfReach,
+        target: Target::None,
+    }
+}
+
+/// SHA-256 of a proposal kind's checked arguments, each length-prefixed.
+fn hash_parts(domain: &str, parts: &[&[u8]]) -> [u8; 32] {
+    let mut h = Sha256::new();
+    let mut put = |bytes: &[u8]| {
+        h.update((bytes.len() as u64).to_le_bytes());
+        h.update(bytes);
+    };
+    put(domain.as_bytes());
+    for p in parts {
+        put(p);
+    }
+    h.finalize().into()
+}
+
+fn key_ok(key: Option<&CallKey>) -> Result<()> {
+    if key.is_some_and(|k| k.key.is_empty() || k.key.len() > MAX_KEY_BYTES) {
+        return Err(invalid(ErrorCode::BadMessage, Vec::new()));
+    }
+    Ok(())
+}
 
 fn invalid(code: ErrorCode, indexes: Vec<u32>) -> Error {
     Error::Invalid {
@@ -167,6 +210,9 @@ async fn current_text(m: &mut Model, file: FileId) -> Option<String> {
 
 /// The proposal as the API shows it, with stale hunks worked out against the note's text.
 async fn view(m: &mut Model, r: &Record) -> ProposedEdit {
+    if r.kind != Kind::Edit {
+        return whole_view(m, r);
+    }
     let accepted = |i: usize| r.states[i] == Stored::Accepted;
     let open: Vec<usize> = (0..r.hunks.len())
         .filter(|&i| r.states[i] == Stored::Open)
@@ -222,6 +268,85 @@ async fn view(m: &mut Model, r: &Record) -> ProposedEdit {
         summary: r.summary.clone(),
         hunks,
         closed: r.closed.is_some(),
+        change: ProposedChange::Edit,
+    }
+}
+
+/// Where the move a proposal asks for would go, and where the note is now.
+fn move_to(r: &Record) -> Option<VaultPath> {
+    VaultPath::new(&r.base).ok()
+}
+
+/// Whether a create or a move cannot be accepted as it is: the new path is taken, or the
+/// note is no longer where the move was proposed from.
+fn blocked(m: &Model, r: &Record) -> bool {
+    match r.kind {
+        Kind::Edit => false,
+        Kind::Create => ops::check_free(
+            m,
+            r.path.parent().as_ref(),
+            r.path.file_name(),
+            ops::Except::None,
+        )
+        .is_err(),
+        Kind::Move => {
+            let Some(to) = move_to(r) else {
+                return true;
+            };
+            let id = m.resolve(r.file_id);
+            match ops::entry(m, id) {
+                Err(_) => true,
+                Ok(e) => {
+                    e.path != r.path
+                        || ops::check_free(
+                            m,
+                            to.parent().as_ref(),
+                            to.file_name(),
+                            ops::Except::File(id),
+                        )
+                        .is_err()
+                }
+            }
+        }
+    }
+}
+
+/// A create or a move as the API shows it: no hunks, one state.
+fn whole_view(m: &Model, r: &Record) -> ProposedEdit {
+    let state = match r.states.first().copied().unwrap_or(Stored::Rejected) {
+        Stored::Open if blocked(m, r) => HunkState::Stale,
+        Stored::Open => HunkState::Open,
+        Stored::Accepted => HunkState::Accepted,
+        Stored::Rejected => HunkState::Rejected,
+    };
+    let (path, change) = if r.kind == Kind::Create {
+        (
+            r.path.clone(),
+            ProposedChange::Create {
+                text: r.base.clone(),
+                state,
+            },
+        )
+    } else {
+        let now = ops::entry(m, m.resolve(r.file_id)).map_or_else(|_| r.path.clone(), |e| e.path);
+        (
+            now,
+            ProposedChange::Move {
+                from: r.path.clone(),
+                to: move_to(r).unwrap_or_else(|| r.path.clone()),
+                state,
+            },
+        )
+    };
+    ProposedEdit {
+        id: r.id,
+        file_id: r.file_id,
+        path,
+        created: r.created,
+        summary: r.summary.clone(),
+        hunks: Vec::new(),
+        closed: r.closed.is_some(),
+        change,
     }
 }
 
@@ -233,10 +358,10 @@ async fn load(m: &Model, id: ProposalId) -> Result<Option<Record>> {
 /// for others.
 async fn replayed(
     m: &mut Model,
-    key: Option<&String>,
+    key: Option<&str>,
     hash: &[u8; 32],
 ) -> Result<Option<ProposedEdit>> {
-    let Some(key) = key.cloned() else {
+    let Some(key) = key.map(str::to_owned) else {
         return Ok(None);
     };
     let Some(found) = m
@@ -259,18 +384,15 @@ pub(crate) async fn propose(
     cx: &Arc<VaultInner>,
     file: FileId,
     request: EditRequest,
-    key: Option<String>,
+    key: Option<CallKey>,
 ) -> Result<ProposedEdit> {
     let args = check_args(file, request)?;
-    if key
-        .as_ref()
-        .is_some_and(|k| k.is_empty() || k.len() > MAX_KEY_BYTES)
-    {
-        return Err(invalid(ErrorCode::BadMessage, Vec::new()));
-    }
+    key_ok(key.as_ref())?;
+    let hash = key.as_ref().and_then(|k| k.args).unwrap_or(args.hash);
+    let key = key.map(|k| k.key);
     let target = {
         let mut m = cx.lock_model().await;
-        if let Some(found) = replayed(&mut m, key.as_ref(), &args.hash).await? {
+        if let Some(found) = replayed(&mut m, key.as_deref(), &hash).await? {
             return Ok(found);
         }
         resolve(&m, file)?.0
@@ -280,7 +402,7 @@ pub(crate) async fn propose(
     }
     let mut m = cx.lock_model().await;
     cx.check_writable(&m)?;
-    if let Some(found) = replayed(&mut m, key.as_ref(), &args.hash).await? {
+    if let Some(found) = replayed(&mut m, key.as_deref(), &hash).await? {
         return Ok(found);
     }
     let (target, path) = resolve(&m, file)?;
@@ -330,8 +452,9 @@ pub(crate) async fn propose(
     }
     let record = Record {
         id: ProposalId::generate(cx.env()),
+        kind: Kind::Edit,
         key,
-        args: args.hash,
+        args: hash,
         file_id: target,
         path,
         created: cx.env().now(),
@@ -350,6 +473,321 @@ pub(crate) async fn propose(
     Ok(view(&mut m, &record).await)
 }
 
+/// The proposal a key made before, looked up by the hash of the tool's own arguments: the
+/// same proposal for the same arguments, `keyReused` for others, `None` for a new key.
+#[cfg(feature = "agent")]
+pub(crate) async fn replay(
+    cx: &Arc<VaultInner>,
+    key: &str,
+    args: [u8; 32],
+) -> Result<Option<ProposedEdit>> {
+    let mut m = cx.lock_model().await;
+    replayed(&mut m, Some(key), &args).await
+}
+
+/// A note's path and text for an agent tool: the note a path argument names must be
+/// readable, in reach and held as text; the text is read as any read does, after an outside
+/// change is merged.
+#[cfg(feature = "agent")]
+pub(crate) async fn read_in_reach(
+    cx: &Arc<VaultInner>,
+    file: FileId,
+) -> Result<(VaultPath, String)> {
+    {
+        let m = cx.lock_model().await;
+        resolve(&m, file)?;
+    }
+    let text = ops::read_text(cx, file).await?;
+    // The path after the merge: a note that moved into a hidden folder meanwhile is out of
+    // reach.
+    let m = cx.lock_model().await;
+    let path = resolve(&m, file)?.1;
+    Ok((path, text))
+}
+
+/// Checks the summary and the cap on open proposals in the vault.
+fn check_summary(summary: Option<String>) -> Result<Option<String>> {
+    if summary
+        .as_ref()
+        .is_some_and(|s| s.chars().count() > MAX_SUMMARY_CHARS)
+    {
+        return Err(too_large());
+    }
+    Ok(summary.filter(|s| !s.is_empty()))
+}
+
+fn vault_full(m: &Model) -> Result<()> {
+    if m.track.proposals.open.len() >= MAX_OPEN_PER_VAULT {
+        return Err(Error::Denied {
+            code: ErrorCode::TooManyProposals,
+            target: Target::None,
+        });
+    }
+    Ok(())
+}
+
+/// A proposal of a whole change (a create or a move): one pseudo-hunk holds its state.
+#[allow(clippy::too_many_arguments, reason = "the row's fields")]
+fn whole_record(
+    cx: &Arc<VaultInner>,
+    kind: Kind,
+    key: Option<String>,
+    args: [u8; 32],
+    file_id: FileId,
+    path: VaultPath,
+    summary: Option<String>,
+    base: String,
+) -> Record {
+    Record {
+        id: ProposalId::generate(cx.env()),
+        kind,
+        key,
+        args,
+        file_id,
+        path,
+        created: cx.env().now(),
+        summary,
+        base,
+        hunks: vec![pure::Hunk {
+            start: 0,
+            end: 0,
+            inserted: String::new(),
+        }],
+        states: vec![Stored::Open],
+        closed: None,
+    }
+}
+
+/// `vault_create_note`: a new note, stored as a proposal. Nothing is created until the
+/// user accepts.
+pub(crate) async fn propose_create(
+    cx: &Arc<VaultInner>,
+    path: VaultPath,
+    text: String,
+    summary: Option<String>,
+    key: Option<CallKey>,
+) -> Result<ProposedEdit> {
+    if path.is_hidden() {
+        return Err(out_of_reach());
+    }
+    if !path.is_note() {
+        return Err(Error::Invalid {
+            code: ErrorCode::NotANote,
+            target: Target::Path(path),
+        });
+    }
+    if text.len() > MAX_NEW_BYTES {
+        return Err(too_large());
+    }
+    let summary = check_summary(summary)?;
+    key_ok(key.as_ref())?;
+    let text = canonical_breaks(&text);
+    let hash = key.as_ref().and_then(|k| k.args).unwrap_or_else(|| {
+        hash_parts(
+            "robsidian/proposal/create/v1",
+            &[
+                path.as_str().as_bytes(),
+                text.as_bytes(),
+                summary.as_deref().unwrap_or("\u{0}none").as_bytes(),
+            ],
+        )
+    });
+    let key = key.map(|k| k.key);
+    let mut m = cx.lock_model().await;
+    if let Some(found) = replayed(&mut m, key.as_deref(), &hash).await? {
+        return Ok(found);
+    }
+    cx.check_writable(&m)?;
+    ops::check_free(
+        &m,
+        path.parent().as_ref(),
+        path.file_name(),
+        ops::Except::None,
+    )?;
+    vault_full(&m)?;
+    let record = whole_record(
+        cx,
+        Kind::Create,
+        key,
+        hash,
+        // The note does not exist yet: the row names no file.
+        FileId::generate(cx.env()),
+        path,
+        summary,
+        text,
+    );
+    m.commit(vec![Row::PutProposal(Box::new(record.clone()))])
+        .await?;
+    cx.emit(&Event::ProposalChanged {
+        id: record.id,
+        file_id: record.file_id,
+    });
+    Ok(view(&mut m, &record).await)
+}
+
+/// `vault_move_note`: a move of one note, stored as a proposal. The note stays where it
+/// is until the user accepts.
+pub(crate) async fn propose_move(
+    cx: &Arc<VaultInner>,
+    file: FileId,
+    to: VaultPath,
+    summary: Option<String>,
+    key: Option<CallKey>,
+) -> Result<ProposedEdit> {
+    if to.is_hidden() {
+        return Err(out_of_reach());
+    }
+    if !to.is_note() {
+        return Err(Error::Invalid {
+            code: ErrorCode::NotANote,
+            target: Target::Path(to),
+        });
+    }
+    let summary = check_summary(summary)?;
+    key_ok(key.as_ref())?;
+    let hash = key.as_ref().and_then(|k| k.args).unwrap_or_else(|| {
+        hash_parts(
+            "robsidian/proposal/move/v1",
+            &[
+                file.to_string().as_bytes(),
+                to.as_str().as_bytes(),
+                summary.as_deref().unwrap_or("\u{0}none").as_bytes(),
+            ],
+        )
+    });
+    let key = key.map(|k| k.key);
+    let mut m = cx.lock_model().await;
+    if let Some(found) = replayed(&mut m, key.as_deref(), &hash).await? {
+        return Ok(found);
+    }
+    cx.check_writable(&m)?;
+    let id = m.resolve(file);
+    let entry = ops::entry(&m, id)?;
+    if entry.kind != FileKind::Note {
+        return Err(Error::Invalid {
+            code: ErrorCode::NotANote,
+            target: Target::File(id),
+        });
+    }
+    if entry.path.is_hidden() {
+        return Err(out_of_reach());
+    }
+    if entry.path == to {
+        return Err(invalid(ErrorCode::EditNoChange, Vec::new()));
+    }
+    ops::check_free(
+        &m,
+        to.parent().as_ref(),
+        to.file_name(),
+        ops::Except::File(id),
+    )?;
+    vault_full(&m)?;
+    if m.track
+        .proposals
+        .open_for(id, |f| ops::resolve_for_doc(&m, f))
+        >= MAX_OPEN_PER_NOTE
+    {
+        return Err(Error::Denied {
+            code: ErrorCode::TooManyProposals,
+            target: Target::None,
+        });
+    }
+    let record = whole_record(
+        cx,
+        Kind::Move,
+        key,
+        hash,
+        id,
+        entry.path,
+        summary,
+        to.as_str().to_owned(),
+    );
+    m.commit(vec![Row::PutProposal(Box::new(record.clone()))])
+        .await?;
+    cx.emit(&Event::ProposalChanged {
+        id: record.id,
+        file_id: id,
+    });
+    Ok(view(&mut m, &record).await)
+}
+
+/// Accepts a create or a move: the note is made (or moved) through the vault's own path,
+/// and the proposal's new state is committed in the same transaction. All or nothing. A
+/// path taken, or a source that moved since, refuses with `proposalStale` and writes
+/// nothing.
+async fn accept_whole(
+    cx: &Arc<VaultInner>,
+    id: ProposalId,
+    chosen: Option<Vec<u32>>,
+) -> Result<ProposedEdit> {
+    let mut m = cx.lock_model().await;
+    cx.check_writable(&m)?;
+    let r = load(&m, id).await?.ok_or_else(no_proposal)?;
+    if r.closed.is_some() {
+        return Ok(view(&mut m, &r).await);
+    }
+    // The one decision is hunk 0.
+    if let Some(list) = &chosen {
+        if list.iter().any(|&i| i != 0) {
+            return Err(invalid(ErrorCode::BadMessage, Vec::new()));
+        }
+        if list.is_empty() {
+            return Ok(view(&mut m, &r).await);
+        }
+    }
+    let stale = || Error::Conflict {
+        code: ErrorCode::ProposalStale,
+        target: Target::Indexes(vec![0]),
+    };
+    let record = vec![Row::ProposalStates {
+        id,
+        states: vec![(0, Stored::Accepted)],
+        closed: Some(cx.env().now()),
+    }];
+    match r.kind {
+        Kind::Create => {
+            if blocked(&m, &r) {
+                return Err(stale());
+            }
+            ops::create_note(
+                cx,
+                &mut m,
+                r.path.clone(),
+                r.base.clone(),
+                ops::Via::accepted(record),
+            )
+            .await?;
+        }
+        Kind::Move => {
+            let file = m.resolve(r.file_id);
+            let entry = ops::entry(&m, file)?;
+            if entry.path.is_hidden() {
+                return Err(out_of_reach());
+            }
+            let to = move_to(&r).ok_or_else(damaged_row)?;
+            if blocked(&m, &r) {
+                return Err(stale());
+            }
+            ops::rename(cx, &mut m, file, to, true, ops::Via::accepted(record)).await?;
+        }
+        Kind::Edit => return Err(damaged_row()),
+    }
+    cx.emit(&Event::ProposalChanged {
+        id,
+        file_id: r.file_id,
+    });
+    let r = load(&m, id).await?.ok_or_else(no_proposal)?;
+    Ok(view(&mut m, &r).await)
+}
+
+fn damaged_row() -> Error {
+    Error::Corrupt {
+        code: ErrorCode::StateStore,
+        target: Target::None,
+        source: None,
+    }
+}
+
 /// Accepts the hunks in `chosen` that are still open, or every open hunk. The note's text
 /// `C` is merged with `T`, the base with the accepted and the chosen hunks applied, against
 /// `B'`, the base with the accepted hunks applied. When `C` is `B'`, the hunks are applied
@@ -359,6 +797,13 @@ pub(crate) async fn accept(
     id: ProposalId,
     chosen: Option<Vec<u32>>,
 ) -> Result<ProposedEdit> {
+    let kind = {
+        let m = cx.lock_model().await;
+        load(&m, id).await?.ok_or_else(no_proposal)?.kind
+    };
+    if kind != Kind::Edit {
+        return accept_whole(cx, id, chosen).await;
+    }
     let file = {
         let mut m = cx.lock_model().await;
         let r = load(&m, id).await?.ok_or_else(no_proposal)?;
@@ -580,6 +1025,7 @@ mod tests {
         let hunks = pure::hunks(base, proposed);
         Record {
             id: ProposalId::parse("6f1c0b9f-6a2e-4d0e-9a51-2c7f3e8b1d44").unwrap(),
+            kind: Kind::Edit,
             key: None,
             args: [0; 32],
             file_id: FileId::parse("0b9f6a2e-6f1c-4d0e-9a51-2c7f3e8b1d44").unwrap(),

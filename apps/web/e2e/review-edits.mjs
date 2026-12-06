@@ -9,6 +9,11 @@
 // plain text (a proposed image loads nothing), bidi and zero-width characters are shown as markers and
 // are not in the page as themselves, a stale hunk is shown as stale and a refused accept says which
 // hunk and writes nothing, and proposals for other notes are listed on request.
+//
+// P3-06b adds the proposals of two other kinds, a new note and a move (`proposeCreate`, `proposeMove`):
+// each is one card with the path (or both paths) and the text as plain text, "Create note" or "Move
+// note" and "Reject". The note does not exist, and does not move, until it is accepted; a path taken
+// or a note moved since is shown as stale, refused with nothing written, and can be rejected.
 // Usage: pnpm --filter web build && node e2e/review-edits.mjs   (starts `vite preview` unless E2E_URL is set)
 import { createRequire } from "node:module";
 import assert from "node:assert/strict";
@@ -215,6 +220,73 @@ try {
   await third.getByRole("button", { name: "Reject" }).click();
   await eventually(async () => assert.equal(await third.count(), 0), "the other proposal is rejected");
   assert.equal(await textOf("Third.md"), THIRD);
+
+  // ---- A new note: nothing exists until it is accepted ----
+  const TRIP = `# Trip\nPack ${SNEAKY}\n![x](${IMAGE})\n`;
+  const madeNote = await request({ type: "proposeCreate", path: "Ideas/Trip.md", text: TRIP, summary: "A note for the trip \u202E" });
+  assert.equal(madeNote.change.type, "create");
+  assert.equal(madeNote.hunks.length, 0);
+  assert.equal(await idOf("Ideas/Trip.md"), null, "the proposed note does not exist");
+  const createCard = panel.locator('[data-testid="review-proposal"][data-kind="create"]');
+  await createCard.waitFor();
+  assert.equal(await createCard.getByTestId("review-whole-title").innerText().then((t) => t.replace(/\s+/g, " ")), "New note Ideas/Trip.md");
+  const tripAdded = await createCard.getByTestId("review-added").innerText();
+  assert.ok(tripAdded.includes("# Trip") && tripAdded.includes("![x](" + IMAGE + ")"), "the new text is shown as text");
+  assert.equal(await createCard.getByTestId("review-removed").count(), 0, "a new note removes nothing");
+  assert.equal(await createCard.locator("img, a, h1, em").count() + (await createCard.locator("strong").count()) - 1, 0, "nothing is rendered (the one strong is the card title)");
+  const tripMarks = await createCard.getByTestId("review-mark").allInnerTexts();
+  for (const code of ["<U+202E>", "<U+200B>", "<U+2060>"]) assert.ok(tripMarks.includes(code), `${code} is shown in the new note`);
+  assert.ok(!/[\u202A-\u202E\u2066-\u2069\u200B-\u200F\u2060\uFEFF]/u.test(await createCard.innerText()), "no hidden character is in the card");
+  assert.match(await createCard.getByTestId("review-summary").innerText(), /The model's words, not the app's/);
+  assert.equal(await createCard.getByTestId("review-whole-state").innerText(), "open");
+  await createCard.getByRole("button", { name: "Create note" }).click();
+  await eventually(async () => assert.equal(await textOf("Ideas/Trip.md"), TRIP), "the accepted note is created with the proposed text");
+  await eventually(async () => assert.equal(await createCard.count(), 0), "the decided card leaves the panel");
+  assert.ok(!requested.some((u) => u.includes("pixel.png")), "nothing was loaded from the new note's image");
+
+  // A path taken since: shown as stale, refused, nothing written, then rejected.
+  await request({ type: "proposeCreate", path: "Clash.md", text: "the agent's\n", summary: null });
+  const clash = panel.locator('[data-testid="review-proposal"][data-kind="create"]');
+  await clash.waitFor();
+  await create("Clash.md", "mine\n");
+  await eventually(async () => assert.equal(await clash.getByTestId("review-whole-state").innerText(), "stale"), "a taken path is shown as stale");
+  await clash.getByRole("button", { name: "Create note" }).click();
+  await clash.getByTestId("review-stale").waitFor();
+  assert.match(await clash.getByTestId("review-stale").innerText(), /Nothing was written/);
+  assert.equal(await textOf("Clash.md"), "mine\n", "a refused accept writes nothing");
+  await clash.getByRole("button", { name: "Reject" }).click();
+  await eventually(async () => assert.equal(await clash.count(), 0), "the stale proposal is rejected");
+  assert.equal(await textOf("Clash.md"), "mine\n");
+
+  // ---- A move: the note stays until it is accepted ----
+  const thirdId = await idOf("Third.md");
+  const proposedMove = await request({ type: "proposeMove", id: thirdId, to: "Archive/Third.md", summary: "Tidy up" });
+  assert.equal(proposedMove.change.type, "move");
+  assert.equal(await idOf("Third.md"), thirdId, "the note has not moved");
+  assert.equal(await idOf("Archive/Third.md"), null);
+  const moveCard = panel.locator('[data-testid="review-proposal"][data-kind="move"]');
+  await moveCard.waitFor();
+  assert.equal(await moveCard.getByTestId("review-whole-title").innerText().then((t) => t.replace(/\s+/g, " ")), "Move note Third.md → Archive/Third.md");
+  assert.match(await moveCard.getByTestId("review-removed").innerText(), /Third\.md/);
+  assert.match(await moveCard.getByTestId("review-added").innerText(), /Archive\/Third\.md/);
+  await moveCard.getByRole("button", { name: "Move note" }).click();
+  await eventually(async () => assert.equal(await idOf("Archive/Third.md"), thirdId), "the accepted move keeps the note's id");
+  assert.equal(await idOf("Third.md"), null);
+  assert.equal(await textOf("Archive/Third.md"), THIRD);
+  await eventually(async () => assert.equal(await moveCard.count(), 0), "the decided card leaves the panel");
+
+  // A note moved by the user since: stale, refused, nothing written.
+  const secondId = await idOf("Second.md");
+  await request({ type: "proposeMove", id: secondId, to: "Elsewhere.md", summary: null });
+  await moveCard.waitFor();
+  await request({ type: "rename", id: secondId, to: "Mine.md", options: { updateLinks: true } });
+  await eventually(async () => assert.equal(await moveCard.getByTestId("review-whole-state").innerText(), "stale"), "a note that moved is shown as stale");
+  await moveCard.getByRole("button", { name: "Move note" }).click();
+  await moveCard.getByTestId("review-stale").waitFor();
+  assert.equal(await idOf("Elsewhere.md"), null, "a refused accept moves nothing");
+  assert.equal(await idOf("Mine.md"), secondId);
+  await moveCard.getByRole("button", { name: "Reject" }).click();
+  await eventually(async () => assert.equal(await moveCard.count(), 0), "the stale move is rejected");
 
   assert.deepEqual(problems, [], "no page or console errors");
   console.log("review-edits: ok");

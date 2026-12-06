@@ -29,6 +29,9 @@ ticked and accepted and the note is the base plus exactly that hunk; Ctrl-Z in t
 and Ctrl-Y restores it; after a typed edit elsewhere a second hunk is accepted and the rest rejected.
 Hostile text (Markdown, HTML, bidi and zero-width characters, an image) is drawn as plain text with
 visible markers and nothing is loaded; a stale hunk is shown as stale and a refused accept writes nothing.
+P3-06b adds a proposed new note (its path and hostile text drawn as plain text, accepted into a real note)
+and a proposed move (accepted with the note's id kept), each also in the conflict case (the path taken, or
+the source moved): the card is shown as stale, the accept is refused and writes nothing, and a reject drops it.
 
 `two-tabs.mjs` is P1-01d's check: two browser tabs edit one note in one OPFS vault and
 converge, and when the leader tab closes the other takes over. It prints the takeover time

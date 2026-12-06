@@ -113,9 +113,13 @@ describe("CoreClient", () => {
     const pop = { type: "delete", name: "a" } as const;
     await expect(ask(client.propertyEdit(id, pop), { type: "propertyEdit", id, op: pop }, { type: "noteProperties", value: props })).resolves.toEqual(props);
     const pid = "6f1c0b9f-6a2e-4d0e-9a51-2c7f3e8b1d44";
-    const edit = { id: pid, fileId: id, path: "A.md", created: 1, summary: null, hunks: [], closed: false };
+    const edit = { id: pid, fileId: id, path: "A.md", created: 1, summary: null, hunks: [], closed: false, change: { type: "edit" } as const };
     const change = { edits: [{ old: "a", new: "b" }], append: null, summary: null };
     await expect(ask(client.proposeEdit(id, change), { type: "proposeEdit", id, request: change }, { type: "proposedEdit", value: edit })).resolves.toEqual(edit);
+    const made = { ...edit, path: "B.md", change: { type: "create", text: "x\n", state: "open" } as const };
+    await expect(ask(client.proposeCreate("B.md", "x\n", "why"), { type: "proposeCreate", path: "B.md", text: "x\n", summary: "why" }, { type: "proposedEdit", value: made })).resolves.toEqual(made);
+    const moved = { ...edit, change: { type: "move", from: "A.md", to: "C/A.md", state: "open" } as const };
+    await expect(ask(client.proposeMove(id, "C/A.md"), { type: "proposeMove", id, to: "C/A.md", summary: null }, { type: "proposedEdit", value: moved })).resolves.toEqual(moved);
     await expect(ask(client.proposal(pid), { type: "proposal", id: pid }, { type: "proposedEdit", value: edit })).resolves.toEqual(edit);
     await expect(ask(client.proposals(null), { type: "proposals", file: null }, { type: "proposedEdits", value: [edit] })).resolves.toEqual([edit]);
     await expect(ask(client.acceptEdit(pid, [0, 2]), { type: "acceptEdit", id: pid, hunks: [0, 2] }, { type: "proposedEdit", value: edit })).resolves.toEqual(edit);
