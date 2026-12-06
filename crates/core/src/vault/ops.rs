@@ -414,11 +414,37 @@ pub(crate) async fn read_bytes(cx: &Arc<VaultInner>, m: &mut Model, id: FileId) 
     Ok(cx.files().read(&path).await?)
 }
 
+/// How a create or a move is made: by the user (the app's own call), or by the user's
+/// accept of a proposal, which commits the proposal's new state in the same transaction.
+pub(crate) struct Via {
+    pub(crate) source: Source,
+    pub(crate) also: Vec<Row>,
+}
+
+impl Via {
+    /// The app's own call.
+    pub(crate) fn user() -> Self {
+        Self {
+            source: Source::Local,
+            also: Vec::new(),
+        }
+    }
+
+    /// An accepted proposal of an agent tool, with the rows that record the accept.
+    pub(crate) fn accepted(also: Vec<Row>) -> Self {
+        Self {
+            source: Source::Agent,
+            also,
+        }
+    }
+}
+
 pub(crate) async fn create_note(
     cx: &Arc<VaultInner>,
     m: &mut Model,
     path: VaultPath,
     text: String,
+    via: Via,
 ) -> Result<FileEntry> {
     cx.check_writable(m)?;
     if !path.is_note() {
@@ -431,10 +457,11 @@ pub(crate) async fn create_note(
     let rev = m.vault.snapshot.max_rev() + 1;
     let mut new = Vec::new();
     ensure_folders(m, path.parent().as_ref(), rev, true, &mut new)?;
-    let (id, rows) = new_note_rows(cx, m, &path, &text, Source::Local)?;
+    let (id, mut rows) = new_note_rows(cx, m, &path, &text, via.source)?;
+    rows.extend(via.also);
     m.hints.insert(id, (envelope, text));
     m.commit(rows).await?;
-    after::after_change(cx, m, Origin::Local).await?;
+    after::after_change(cx, m, via.source.origin()).await?;
     entry(m, id)
 }
 
@@ -767,6 +794,7 @@ pub(crate) async fn rename(
     id: FileId,
     to: VaultPath,
     update_links: bool,
+    via: Via,
 ) -> Result<FileEntry> {
     cx.check_writable(m)?;
     let (id, rec) = visible_file(m, id)?;
@@ -802,7 +830,7 @@ pub(crate) async fn rename(
         kept.extend(super::relink::kept_of(&rec.name));
     }
     let mut written = (None, None);
-    let commit = m.change_vault(Source::Local, |vd, txn| {
+    let commit = m.change_vault(via.source, |vd, txn| {
         insert_folders(vd, txn, &new);
         if name != rec.name.value {
             let mut reg = Reg::user(name, rev, rec.name.rev);
@@ -826,8 +854,9 @@ pub(crate) async fn rename(
         rewritten.spans,
         kept,
     ));
+    rows.extend(via.also);
     m.commit(rows).await?;
-    after::after_change(cx, m, Origin::Local).await?;
+    after::after_change(cx, m, via.source.origin()).await?;
     entry(m, id)
 }
 

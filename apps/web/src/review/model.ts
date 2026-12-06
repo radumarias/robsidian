@@ -1,7 +1,7 @@
 // The pure part of the review of agent edits (row P3-09, docs/design/agent-tools.md, "Notes for the
 // review UI"): what a hunk shows, with every invisible character made visible, and which hunks a
 // stale refusal names. Nothing here touches the DOM, so the rules are tested on their own.
-import type { CoreError, EditHunk, ProposedEdit } from "../core/protocol.gen.ts";
+import type { CoreError, EditHunk, HunkState, ProposedChange, ProposedEdit } from "../core/protocol.gen.ts";
 
 /** A run of text, or one character shown as a marker because it would not show as itself. */
 export type Part = { kind: "text"; text: string } | { kind: "mark"; code: string; name: string };
@@ -154,4 +154,42 @@ export function staleIndexes(error: Pick<CoreError, "kind" | "code" | "detail">)
 /** "Hunk 2" (1-based, as the person counts) with the line of the base text it starts at. */
 export function hunkTitle(h: EditHunk): string {
   return `Hunk ${h.index + 1}, line ${h.line}`;
+}
+
+/** A proposal of a new note or a move: decided whole, with no hunks (docs/design/agent-tools.md, "Create and move"). */
+export type WholeProposal = ProposedEdit & { change: Exclude<ProposedChange, { type: "edit" }> };
+
+/** True for a create or a move. */
+export function isWhole(p: ProposedEdit): p is WholeProposal {
+  return p.change.type !== "edit";
+}
+
+/** Where a create or a move stands: open, stale (the path is taken or the note moved), accepted or rejected. */
+export function wholeState(p: WholeProposal): HunkState {
+  return p.change.state;
+}
+
+/** One line of text drawn as a changed piece: every character visible, none hidden. */
+function changedLine(text: string): Line {
+  return [{ parts: visible(text), changed: true }];
+}
+
+/**
+ * The two sides of a create or a move. A create has nothing before and the new text after, line by
+ * line (a closing line break does not make an empty last line). A move shows the old path before and
+ * the new one after. Everything goes through `visible`, and nothing is cut short.
+ */
+export function wholeLines(p: WholeProposal): { before: Line[]; after: Line[] } {
+  if (p.change.type === "create") {
+    const lines = p.change.text.split("\n");
+    if (lines.length > 1 && lines[lines.length - 1] === "") lines.pop();
+    return { before: [], after: lines.map(changedLine) };
+  }
+  return { before: [changedLine(p.change.from)], after: [changedLine(p.change.to)] };
+}
+
+/** What a create or a move says it does, for a heading: the paths as parts, hidden characters marked. */
+export function wholeTitle(p: WholeProposal): { label: string; paths: Part[][] } {
+  if (p.change.type === "create") return { label: "New note", paths: [visible(p.path)] };
+  return { label: "Move note", paths: [visible(p.change.from), visible(p.change.to)] };
 }

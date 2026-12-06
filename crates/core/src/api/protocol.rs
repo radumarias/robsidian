@@ -542,6 +542,34 @@ pub enum Request {
         /// The replacements, the text to append and the summary.
         request: EditRequest,
     },
+    /// Proposes a new note, with the checks of the agent's `vault_create_note` tool. The note
+    /// is created when the proposal is accepted (`acceptEdit`), in one transaction with the
+    /// proposal's new state. Reply `proposedEdit`, with `change` `create` and no hunks.
+    ///
+    /// Fails with `denied`/`outOfReach` for a hidden path, `invalid`/`notANote` for a path
+    /// that is not `.md`, `invalid`/`editTooLarge`, `alreadyExists` or `invalid`/`nameCollision`
+    /// when the path is taken now, and `denied`/`tooManyProposals` past the cap.
+    ProposeCreate {
+        /// Where the note goes.
+        path: VaultPath,
+        /// Its text.
+        text: String,
+        /// The model's own words about the change.
+        summary: Option<String>,
+    },
+    /// Proposes moving a note, with the checks of the agent's `vault_move_note` tool. The
+    /// note is moved when the proposal is accepted, with the links to it rewritten as the
+    /// app's own move does. Reply `proposedEdit`, with `change` `move` and no hunks.
+    ///
+    /// Fails as `proposeCreate` does, and `notFound` for a note that is not there.
+    ProposeMove {
+        /// The note.
+        id: FileId,
+        /// Where it goes.
+        to: VaultPath,
+        /// The model's own words about the change.
+        summary: Option<String>,
+    },
     /// One proposed edit, with its stale hunks worked out against the note as it is. Reply
     /// `proposedEdit`.
     Proposal {
@@ -554,8 +582,11 @@ pub enum Request {
         /// The note; `null` for the whole vault.
         file: Option<FileId>,
     },
-    /// Accepts hunks of a proposal into the note: the ones in `hunks`, or every open one
-    /// when `hunks` is `null`. All or nothing: when the note changed where a chosen hunk
+    /// Accepts a proposal. For an edit, hunks of it into the note: the ones in `hunks`, or
+    /// every open one when `hunks` is `null`. A create or a move has the one decision, hunk 0:
+    /// `null` or `[0]` accepts it; when its path is taken, or the note is no longer where the
+    /// move was proposed from, the request fails with `conflict`/`proposalStale` and nothing
+    /// is written. All or nothing: when the note changed where a chosen hunk
     /// applies, nothing is written and the request fails with `conflict`/`proposalStale`,
     /// the stale hunks' indexes in `detail`. The text is written as an edit by the agent,
     /// accepted by the user: sessions on the note receive it with origin `agent`. Hunks
@@ -713,6 +744,8 @@ impl Request {
         RequestSpec::new("properties", "noteProperties", Read, false),
         RequestSpec::new("propertyEdit", "noteProperties", Write, false),
         RequestSpec::new("proposeEdit", "proposedEdit", Write, false),
+        RequestSpec::new("proposeCreate", "proposedEdit", Write, false),
+        RequestSpec::new("proposeMove", "proposedEdit", Write, false),
         RequestSpec::new("proposal", "proposedEdit", Read, false),
         RequestSpec::new("proposals", "proposedEdits", Read, false),
         RequestSpec::new("acceptEdit", "proposedEdit", Write, false),
@@ -798,6 +831,12 @@ impl Request {
             }
             Self::ProposeEdit { .. } => {
                 RequestSpec::new("proposeEdit", "proposedEdit", Write, false)
+            }
+            Self::ProposeCreate { .. } => {
+                RequestSpec::new("proposeCreate", "proposedEdit", Write, false)
+            }
+            Self::ProposeMove { .. } => {
+                RequestSpec::new("proposeMove", "proposedEdit", Write, false)
             }
             Self::Proposal { .. } => RequestSpec::new("proposal", "proposedEdit", Read, false),
             Self::Proposals { .. } => RequestSpec::new("proposals", "proposedEdits", Read, false),

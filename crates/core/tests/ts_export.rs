@@ -19,12 +19,12 @@ use robsidian_core::api::{
     Heading, HunkState, KanbanBoard, KanbanCard, KanbanLane, KanbanOp, LineageId, Link, LinkKind,
     LinkOrigin, LinkRef, LinkSuggestion, LinkTarget, ListedFile, Mention, NoteMetadata,
     NoteProperties, Origin, Outcome, PROTOCOL_VERSION, PropertyEntry, PropertyKind, PropertyLink,
-    PropertyOp, PropertyValue, ProposalId, ProposedEdit, QueryError, QueryErrorKind, QueryOrder,
-    QueryReply, QueryRequest, RenameOptions, Reply, Request, RequestId, Resolution, ResolvedTarget,
-    Role, SearchHit, ServerMessage, SessionId, Snippet, SnippetMark, Span, StatusType, StorageCaps,
-    StorageSpec, SubscriptionId, SuggestionKind, TabMessage, Tag, TagCount, Task, TaskFields,
-    TaskRef, TaskRow, TextEdit, Timestamp, UploadId, VaultGraph, VaultId, VaultInfo, VaultOptions,
-    VaultPath, VaultState, VaultSummary,
+    PropertyOp, PropertyValue, ProposalId, ProposedChange, ProposedEdit, QueryError,
+    QueryErrorKind, QueryOrder, QueryReply, QueryRequest, RenameOptions, Reply, Request, RequestId,
+    Resolution, ResolvedTarget, Role, SearchHit, ServerMessage, SessionId, Snippet, SnippetMark,
+    Span, StatusType, StorageCaps, StorageSpec, SubscriptionId, SuggestionKind, TabMessage, Tag,
+    TagCount, Task, TaskFields, TaskRef, TaskRow, TextEdit, Timestamp, UploadId, VaultGraph,
+    VaultId, VaultInfo, VaultOptions, VaultPath, VaultState, VaultSummary,
 };
 use robsidian_core::markdown::{OnCompletion, Priority};
 use ts_rs::{Config, TS};
@@ -130,6 +130,7 @@ macro_rules! for_each_type {
             EditHunk,
             EditRequest,
             HunkState,
+            ProposedChange,
             ProposedEdit,
             TextEdit,
             // Documents

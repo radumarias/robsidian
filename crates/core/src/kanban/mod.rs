@@ -35,6 +35,12 @@ use crate::markdown::parse_note;
 #[cfg(test)]
 mod tests;
 
+/// Names a text: the first bytes of its SHA-256, in hex. Not a secret and not stored; it
+/// only tells a client (or an agent tool) whether the note changed under its board.
+pub(crate) fn rev_of(text: &str) -> String {
+    format!("{:?}", crate::model::Hash::of(text.as_bytes()))
+}
+
 /// The heading text of the archive section. The plugin translates it; this is the English
 /// label the plugin writes by default.
 const ARCHIVE_LABEL: &str = "Archive";

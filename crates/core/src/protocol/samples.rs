@@ -16,11 +16,12 @@ use crate::api::{
     GraphNode, GraphNodeKind, GraphOptions, HunkState, KanbanBoard, KanbanCard, KanbanLane,
     KanbanOp, LineageId, LinkKind, LinkOrigin, LinkRef, LinkSuggestion, LinkTarget, ListedFile,
     Mention, NoteProperties, Origin, Outcome, PROTOCOL_VERSION, PropertyEntry, PropertyKind,
-    PropertyOp, ProposalId, ProposedEdit, QueryError, QueryErrorKind, QueryOrder, QueryReply,
-    QueryRequest, RenameOptions, Reply, Request, RequestId, Resolution, ResolvedTarget, Role,
-    SearchHit, ServerMessage, SessionId, Snippet, SnippetMark, Span, StorageCaps, StorageSpec,
-    SubscriptionId, SuggestionKind, TabMessage, TagCount, TaskRef, TaskRow, TextEdit, Timestamp,
-    UploadId, VaultGraph, VaultId, VaultInfo, VaultOptions, VaultPath, VaultState, VaultSummary,
+    PropertyOp, ProposalId, ProposedChange, ProposedEdit, QueryError, QueryErrorKind, QueryOrder,
+    QueryReply, QueryRequest, RenameOptions, Reply, Request, RequestId, Resolution, ResolvedTarget,
+    Role, SearchHit, ServerMessage, SessionId, Snippet, SnippetMark, Span, StorageCaps,
+    StorageSpec, SubscriptionId, SuggestionKind, TabMessage, TagCount, TaskRef, TaskRow, TextEdit,
+    Timestamp, UploadId, VaultGraph, VaultId, VaultInfo, VaultOptions, VaultPath, VaultState,
+    VaultSummary,
 };
 use crate::markdown::{NoteMetadata, PropertyValue, StatusType, parse_note, parse_task_text};
 
@@ -100,6 +101,44 @@ pub fn proposed_edit() -> ProposedEdit {
             },
         ],
         closed: false,
+        change: ProposedChange::Edit,
+    }
+}
+
+/// A proposed new note, waiting.
+#[must_use]
+pub fn proposed_create() -> ProposedEdit {
+    ProposedEdit {
+        id: proposal_id(),
+        file_id: other_file_id(),
+        path: path("Ideas/New.md"),
+        created: timestamp(),
+        summary: None,
+        hunks: Vec::new(),
+        closed: false,
+        change: ProposedChange::Create {
+            text: "# New\n".to_owned(),
+            state: HunkState::Open,
+        },
+    }
+}
+
+/// A proposed move, found stale.
+#[must_use]
+pub fn proposed_move() -> ProposedEdit {
+    ProposedEdit {
+        id: proposal_id(),
+        file_id: file_id(),
+        path: path("Plan.md"),
+        created: timestamp(),
+        summary: Some("Archive it".to_owned()),
+        hunks: Vec::new(),
+        closed: false,
+        change: ProposedChange::Move {
+            from: path("Plan.md"),
+            to: path("Archive/Plan.md"),
+            state: HunkState::Stale,
+        },
     }
 }
 
@@ -442,6 +481,16 @@ pub fn requests() -> Vec<Request> {
                 summary: Some("Make it today".to_owned()),
             },
         },
+        Request::ProposeCreate {
+            path: path("Ideas/New.md"),
+            text: "# New\n".to_owned(),
+            summary: Some("A note for the idea".to_owned()),
+        },
+        Request::ProposeMove {
+            id: file_id(),
+            to: path("Archive/Plan.md"),
+            summary: None,
+        },
         Request::Proposal { id: proposal_id() },
         Request::Proposals {
             file: Some(file_id()),
@@ -700,7 +749,7 @@ pub fn replies() -> Vec<Reply> {
             value: proposed_edit(),
         },
         Reply::ProposedEdits {
-            value: vec![proposed_edit()],
+            value: vec![proposed_edit(), proposed_create(), proposed_move()],
         },
         Reply::ResolvedTargets {
             value: vec![

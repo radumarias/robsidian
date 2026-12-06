@@ -966,7 +966,7 @@ fn t13_a_proposal_on_a_twin_goes_to_the_keeper() {
 }
 
 /// Polls two futures together.
-fn join2<A: core::future::Future, B: core::future::Future>(
+pub(super) fn join2<A: core::future::Future, B: core::future::Future>(
     a: A,
     b: B,
 ) -> impl core::future::Future<Output = (A::Output, B::Output)> {

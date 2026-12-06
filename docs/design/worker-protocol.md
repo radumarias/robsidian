@@ -160,6 +160,8 @@ change fail with `interrupted`/`leaderChanged` (see [Leader change](#leader-chan
 | `kanbanBoard` | `id` | `kanbanBoard` | read | | `Vault::kanban_board` (P5-04b) |
 | `kanbanEdit` | `id`, `rev`, `op` | `kanbanBoard` | write | | `Vault::kanban_edit` (P5-04b) |
 | `proposeEdit` | `id`, `request` | `proposedEdit` | write | | `Vault::propose_edit`, no key (P3-09) |
+| `proposeCreate` | `path`, `text`, `summary` | `proposedEdit` | write | | `Vault::propose_create`, no key; the note is created when `acceptEdit` accepts it (P3-06b) |
+| `proposeMove` | `id`, `to`, `summary` | `proposedEdit` | write | | `Vault::propose_move`, no key; the note moves when `acceptEdit` accepts it (P3-06b) |
 | `proposal` | `id` | `proposedEdit` | read | | `Vault::proposal` (P3-09) |
 | `proposals` | `file` (or `null`) | `proposedEdits` | read | | `Vault::proposals` (P3-09) |
 | `acceptEdit` | `id`, `hunks` (or `null`) | `proposedEdit` | write | | `Vault::accept_edit`, or `accept_edit_hunks` with a list (P3-09) |

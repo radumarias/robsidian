@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { EditHunk } from "../core/protocol.gen.ts";
-import { hasHidden, hunkLines, lineText, openIndexes, selectable, staleIndexes, visible } from "./model.ts";
+import type { EditHunk, ProposedEdit } from "../core/protocol.gen.ts";
+import { hasHidden, hunkLines, isWhole, lineText, openIndexes, selectable, staleIndexes, visible, wholeLines, wholeState, wholeTitle, type WholeProposal } from "./model.ts";
 
 const hunk = (over: Partial<EditHunk> = {}): EditHunk => ({
   index: 0,
@@ -84,5 +84,41 @@ describe("hunks and errors", () => {
     expect(staleIndexes({ kind: "conflict", code: "proposalStale", detail: "1,3" })).toEqual([1, 3]);
     expect(staleIndexes({ kind: "conflict", code: "proposalStale", detail: null })).toEqual([]);
     expect(staleIndexes({ kind: "conflict", code: "boardChanged", detail: "1" })).toEqual([]);
+  });
+});
+
+describe("a new note and a move", () => {
+  const base = { id: "p", fileId: "f", path: "Ideas/Trip.md", created: 1, summary: null, hunks: [] as never[], closed: false };
+  const create = (text: string, state: "open" | "stale" = "open"): WholeProposal => ({ ...base, change: { type: "create", text, state } }) as unknown as WholeProposal;
+  const move = (from: string, to: string): WholeProposal => ({ ...base, path: from, change: { type: "move", from, to, state: "stale" } }) as unknown as WholeProposal;
+
+  it("tells a whole proposal from an edit", () => {
+    expect(isWhole({ ...base, change: { type: "edit" } } as unknown as ProposedEdit)).toBe(false);
+    expect(isWhole(create("x"))).toBe(true);
+    expect(isWhole(move("A.md", "B.md"))).toBe(true);
+    expect(wholeState(create("x", "stale"))).toBe("stale");
+    expect(wholeState(move("A.md", "B.md"))).toBe("stale");
+  });
+
+  it("shows the text of a new note after, with nothing before, line by line", () => {
+    const { before, after } = wholeLines(create("# Trip\nPack.\n\nEnd\n"));
+    expect(before).toEqual([]);
+    expect(after.map(lineText)).toEqual(["# Trip", "Pack.", "", "End"]);
+    expect(after.every((l) => l.every((s) => s.changed))).toBe(true);
+    expect(wholeLines(create("")).after.map(lineText)).toEqual([""]);
+    expect(wholeLines(create("one line")).after.map(lineText)).toEqual(["one line"]);
+  });
+
+  it("shows a move as the old path and the new one, never cut short and with hidden characters marked", () => {
+    const { before, after } = wholeLines(move("Plan.md", `Archive/${"x".repeat(5000)}\u202E.md`));
+    expect(before.map(lineText)).toEqual(["Plan.md"]);
+    expect(lineText(after[0] ?? [])).toBe(`Archive/${"x".repeat(5000)}<U+202E>.md`);
+    expect(wholeTitle(move("A\u200B.md", "B.md")).paths.map((p) => p.map((x) => (x.kind === "mark" ? x.code : x.text)))).toEqual([["A", "U+200B", ".md"], ["B.md"]]);
+    expect(wholeTitle(create("x")).label).toBe("New note");
+    expect(wholeTitle(move("A.md", "B.md")).label).toBe("Move note");
+  });
+
+  it("makes hidden characters in the text of a new note visible", () => {
+    expect(wholeLines(create("ok\u202E\u200Bgo")).after.map(lineText)).toEqual(["ok<U+202E><U+200B>go"]);
   });
 });

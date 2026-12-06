@@ -50,8 +50,46 @@ pub struct ProposedEdit {
     pub summary: Option<String>,
     /// Its hunks, in text order.
     pub hunks: Vec<EditHunk>,
-    /// Every hunk accepted or rejected.
+    /// Every hunk accepted or rejected; for a create or a move, decided.
     pub closed: bool,
+    /// What the proposal changes: the text of a note (`edit`, the `hunks`), or a new note
+    /// or a move, which have no hunks.
+    pub change: ProposedChange,
+}
+
+/// What a proposal changes. An `edit` is decided hunk by hunk (`ProposedEdit::hunks`); a
+/// `create` and a `move` are decided whole, and have no hunks (docs/design/agent-tools.md,
+/// "Create and move").
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum ProposedChange {
+    /// Changes the text of the note at `ProposedEdit::path`.
+    Edit,
+    /// Creates the note at `ProposedEdit::path` with this text. The note does not exist
+    /// until the user accepts.
+    Create {
+        /// The new note's text.
+        text: String,
+        /// `open`, or `stale` when the path is taken now; `accepted` or `rejected` once
+        /// decided.
+        state: HunkState,
+    },
+    /// Moves a note. Links to it in other notes are rewritten, as the app's own move does.
+    Move {
+        /// Where the note was when the move was proposed. The move applies only while it
+        /// is still there.
+        from: VaultPath,
+        /// Where it goes.
+        to: VaultPath,
+        /// `open`, or `stale` when the note is no longer at `from` or `to` is taken now;
+        /// `accepted` or `rejected` once decided.
+        state: HunkState,
+    },
 }
 
 /// One part of a proposal: a range of the base text and the text that takes its place.

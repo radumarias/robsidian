@@ -15,15 +15,8 @@ use super::relink;
 use super::{Vault, model::Model};
 use crate::api::{ErrorCode, FileId, KanbanBoard, KanbanOp};
 use crate::error::{Error, Result, Target};
-use crate::kanban::parse_board;
-use crate::model::Hash;
+use crate::kanban::{parse_board, rev_of};
 use crate::model::client::text_of;
-
-/// Names a text: the first bytes of its SHA-256, in hex. Not a secret and not stored; it
-/// only tells a client whether the note changed under its board.
-fn rev_of(text: &str) -> String {
-    format!("{:?}", Hash::of(text.as_bytes()))
-}
 
 fn invalid(code: ErrorCode, id: FileId) -> Error {
     Error::Invalid {
