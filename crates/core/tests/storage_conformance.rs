@@ -15,6 +15,7 @@ use robsidian_core::api::{StorageCaps, Timestamp};
 use robsidian_core::env::{BlockingTask, BoxFuture, Env};
 use robsidian_core::storage::conformance::{
     Fixture, MemoryFixture, SqliteFileFixture, SqliteMemoryFixture, block_on, differential,
+    hot_paths,
 };
 use robsidian_core::storage::{MemoryOptions, SqliteVault, Storage};
 use robsidian_core::storage_conformance;
@@ -168,4 +169,29 @@ fn differential_sqlite_file() {
             panic!("{why}");
         }
     }
+}
+
+/// Row P5-09h: the storage's hot paths, with every statement's
+/// `sqlite3_stmt_status(SQLITE_STMTSTATUS_REPREPARE)` read after each of its runs: none is
+/// prepared again.
+fn prepared_once(vault: &SqliteVault) {
+    let log = vault.record_statements().expect("a trace callback");
+    if let Err(why) = block_on(hot_paths(&vault.files, 20)) {
+        panic!("{why:?}");
+    }
+    assert_eq!(log.reprepared(), Vec::new());
+    assert!(log.repeated_runs() >= 500, "{:#?}", log.statements());
+}
+
+#[test]
+fn sqlite_memory_prepares_each_statement_once() {
+    prepared_once(&SqliteMemoryFixture::new(env()).vault());
+}
+
+#[test]
+fn sqlite_file_prepares_each_statement_once() {
+    // A file has a writer and a reader connection: both are watched.
+    let fixture = block_on(SqliteFileFixture::new(env()));
+    prepared_once(&fixture.vault());
+    block_on(fixture.cleanup());
 }

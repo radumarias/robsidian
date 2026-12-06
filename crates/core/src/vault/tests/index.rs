@@ -231,3 +231,49 @@ fn five_thousand_notes_created_one_by_one() {
         );
     }
 }
+
+/// Row P5-09h: in a vault whose files and state share one SQLite database, no statement of
+/// the storage, the vault's state or the index is prepared again after its first run
+/// (`sqlite3_stmt_status(SQLITE_STMTSTATUS_REPREPARE)`, read after each run): outside writes
+/// and a rescan, creates, edits, renames and deletes. The log starts after a first note, as
+/// in `index::tests::the_index_prepares_each_statement_once`.
+#[test]
+fn no_statement_is_prepared_again() {
+    let env = env(43);
+    let d = Device::new(&env, Backend::Colocated);
+    let warm = d.create("Warm.md", "# Warm\n\n会議 [[Note 1]] #edited\n");
+    d.append(warm, "\nmore\n");
+    d.settle();
+    let storage = d.sqlite().unwrap().record_statements().unwrap();
+    let index = d.vault.index().record_statements().unwrap();
+    let vault = synthetic_vault(60, 4);
+    for (path, text) in &vault.notes {
+        d.write_outside(path.as_str(), text.as_bytes());
+    }
+    d.run(d.vault.rescan()).unwrap();
+    d.settle();
+    for (i, (path, _)) in vault.notes.iter().enumerate().take(20) {
+        let id = d.id(path.as_str());
+        d.append(id, &format!("\nEdit {i} [[Note 1]] #edited\n"));
+        let new = d.create(
+            &format!("New/N{i}.md"),
+            &format!("# N{i}\n[[{}]]\n", path.as_str()),
+        );
+        d.run(d.vault.rename(
+            new,
+            Device::path(&format!("Moved/N{i}.md")),
+            RenameOptions::default(),
+        ))
+        .unwrap();
+        d.run(d.vault.delete(new, DeleteMode::Trash)).unwrap();
+    }
+    d.settle();
+    assert_eq!(storage.reprepared(), Vec::new());
+    assert_eq!(index.reprepared(), Vec::new());
+    assert!(
+        storage.repeated_runs() >= 500 && index.repeated_runs() >= 500,
+        "storage {}, index {}",
+        storage.repeated_runs(),
+        index.repeated_runs()
+    );
+}

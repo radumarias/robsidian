@@ -301,6 +301,22 @@ impl Db {
         out.unwrap_or_else(|e| Err(StorageError::with_source(StorageErrorKind::Io, e)))
     }
 
+    /// Attaches `log` to the writer and the reader (feature `test-util`).
+    #[cfg(any(test, feature = "test-util"))]
+    pub(super) fn record_statements(
+        &self,
+        log: &crate::storage::StatementLog,
+    ) -> Result<(), StorageError> {
+        for conn in std::iter::once(&self.writer).chain(self.reader.as_ref()) {
+            let mut guard = lock(conn);
+            let conn = guard
+                .as_mut()
+                .ok_or_else(|| StorageError::new(StorageErrorKind::Closed))?;
+            log.attach(conn)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn close(&self) -> Result<(), StorageError> {
         let reader = self.reader.as_ref().and_then(|reader| lock(reader).take());
         if let Some(conn) = reader {
@@ -355,6 +371,7 @@ pub(super) fn init(
     env: &dyn Env,
     want: Option<VaultId>,
 ) -> Result<Opened, StorageError> {
+    crate::sqlite_conn::configure(&conn)?;
     let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     if version > SCHEMA_VERSION {
         return Err(StorageError::with_source(

@@ -430,10 +430,11 @@ fn read_q(conn: &Connection, path: &VaultPath) -> Result<Vec<u8>, StorageError> 
 /// row and the chunks of the range come in one statement, so a file costs one query, not one for
 /// each segment of its path and one for its chunks.
 ///
-/// The statement is one of the batch's own, not the connection's cache: a cached statement is
-/// returned to the cache with its bindings cleared, which marks every statement that has an
-/// equality on a variable for a re-prepare, and the join was prepared again for each file,
-/// 5,000 times in an export (116 of 176 ms in a profile of the worker).
+/// The statement is one of the batch's own, held for the batch, not taken from the connection's
+/// cache for each file. P5-09g made it so because a cached statement was prepared again after
+/// each run (5,000 times in an export, 116 of 176 ms in a profile of the worker); since P5-09h
+/// no statement is (`crate::sqlite_conn::configure`), and holding it still saves a cache
+/// lookup and a reset of the bindings for each file.
 struct Folders<'c> {
     folders: std::collections::HashMap<String, i64>,
     statement: rusqlite::Statement<'c>,

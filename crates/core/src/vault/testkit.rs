@@ -153,6 +153,11 @@ impl Device {
         settle(&self.env);
     }
 
+    /// The database of a `Colocated` device.
+    pub(crate) fn sqlite(&self) -> Option<&SqliteVault> {
+        self.sqlite.as_ref()
+    }
+
     /// The vault's files, as the core sees them.
     pub(crate) fn files(&self) -> Arc<dyn Storage> {
         Arc::clone(&self.vault.inner().config.files)

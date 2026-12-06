@@ -1339,7 +1339,7 @@ them, and on the web SQLite is also where the files and state live (P0-S1).
 | `ts` | no | `ts-rs` derives (with `ts-rs/indexmap-impl` for frontmatter properties) and the export test (P0-03b) | all (dev and CI) |
 | `rt-tokio` | no | `TokioEnv` | native; `compile_error!` on Wasm |
 | `fs` | no | real-folder `Storage` with `notify` (P2-04) | native; `compile_error!` on Wasm |
-| `test-util` | no | `ManualEnv` (P0-03b), `protocol::samples` (P0-05a), storage fault injection (P1-01b) | all |
+| `test-util` | no | `ManualEnv` (P0-03b), `protocol::samples` (P0-05a), storage fault injection (P1-01b), `StatementLog` with rusqlite's `trace` feature (P5-09h) | all |
 | `uniffi` | no | Added by A-02, not P0-03b | native; `compile_error!` on Wasm |
 | `agent` | no | Agent tools (P3-06a, no dependencies yet); `rig-core` and `rig-durable` with P3-07. The proposal types, tables and `Vault` methods are not behind it | all |
 | `sync` | no | sync engine and crypto through `rencfs` (P4) | all |
