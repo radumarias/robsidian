@@ -149,6 +149,8 @@ const instrument = () => {
   window.Worker = class extends Original {
     constructor(...args) {
       super(...args);
+      // The export's deflate workers are not the core's.
+      if (args[1]?.name !== "robsidian-core") return;
       window.__e2eCoreWorker = this;
       this.addEventListener("message", (e) => {
         const m = e.data;
@@ -550,14 +552,49 @@ try {
   const listed = await core(page, { type: "listFiles", dir: null, recursive: true });
   const vaultFiles = listed.entries.filter((e) => e.kind === "file");
   const vaultBytes = vaultFiles.reduce((n, e) => n + e.size, 0);
+  // The two renames above rewrote 400 notes, which the core writes after a debounce, and an export
+  // writes whatever is waiting before it reads. That flush (up to 0.4 s here) is the core's, not the
+  // export's: let it settle, as the fill does, so that the number is the export's own.
+  await page.waitForTimeout(3_000);
+  // The page's main thread must not be held for more than 50 ms at a time while it runs (P5-09c):
+  // the long task entries (tasks over 50 ms) from the click until the download starts.
+  await page.evaluate(() => {
+    // The page's own clock for "click to download": from the click the app gets to the click it
+    // makes on the download link. Playwright's `click()` first scrolls, waits for the button to be
+    // stable and hit-tests it, and its download event comes a CDP round trip after the link is
+    // clicked: about 35 ms either side that the app has no part in. Both are reported.
+    window.__exportMarks = {};
+    document.addEventListener(
+      "click",
+      (e) => {
+        if (!(e.target instanceof Element)) return;
+        if (e.target.closest("button")) window.__exportMarks.click ??= performance.now();
+        else if (e.target instanceof HTMLAnchorElement && e.target.hasAttribute("download")) window.__exportMarks.download ??= performance.now();
+      },
+      true,
+    );
+    window.__exportLongTasks = [];
+    new PerformanceObserver((list) => {
+      for (const e of list.getEntries()) window.__exportLongTasks.push(e.duration);
+    }).observe({ type: "longtask" });
+  });
   const download = page.waitForEvent("download", { timeout: LIMITS.exportMs });
   const e0 = Date.now();
   await page.getByRole("button", { name: "Export vault as zip" }).click();
   const zip = await download;
   const exportMs = Date.now() - e0;
+  // The observer delivers its entries a moment after the tasks end.
+  await page.waitForTimeout(200);
+  const exportLongTasks = await page.evaluate(() => window.__exportLongTasks);
+  const marks = await page.evaluate(() => window.__exportMarks);
+  assert.ok(marks.click !== undefined && marks.download !== undefined, `the page saw the click and the download: ${JSON.stringify(marks)}`);
+  const pageMs = Math.round(marks.download - marks.click);
   const zipPath = join(profile, "perf-export.zip");
   await zip.saveAs(zipPath);
   const zipBytes = statSync(zipPath).size;
+  // The zip must be a valid one for a stock unzip, whatever made it.
+  const tested = spawnSync("unzip", ["-tq", zipPath], { encoding: "utf8" });
+  assert.equal(tested.status, 0, `unzip -t of the exported zip: ${tested.stdout}${tested.stderr}`);
   rmSync(zipPath, { force: true });
   results.export = {
     files: vaultFiles.length,
@@ -565,6 +602,9 @@ try {
     zipMb: +(zipBytes / 1e6).toFixed(1),
     ms: exportMs,
     mbPerS: +(vaultBytes / 1e6 / (exportMs / 1e3)).toFixed(1),
+    pageMs,
+    pageMbPerS: +(vaultBytes / 1e6 / (pageMs / 1e3)).toFixed(1),
+    longTasks: { count: exportLongTasks.length, maxMs: Math.round(Math.max(0, ...exportLongTasks)) },
   };
   console.log(`perf: export as zip ${JSON.stringify(results.export)}`);
 

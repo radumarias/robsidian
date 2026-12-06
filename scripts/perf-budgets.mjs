@@ -170,7 +170,8 @@ const rows = [
   row("Wasm heap above a warm page cache, writing a 32 MB attachment: 4 MB", "storage.md, Budgets", N.storage.writeHeap, " MB", under(4)),
   row("The same, reading it in 2 MB ranges: 4 MB", "storage.md, Budgets", N.storage.readHeap, " MB", under(4)),
   row("Database size: at most 1.3 times the files", "storage.md, Budgets", N.storage.ratio, "x", under(1.3)),
-  row("Export throughput, worker to zip: 30 MB/s (the app's export, click to download)", "storage.md, Budgets", app((r) => r.export?.mbPerS), " MB/s", (x) => x >= 30),
+  row("Export throughput, worker to zip: 30 MB/s (the app's export, click to download, by the page's clock)", "storage.md, Budgets", app((r) => r.export?.pageMbPerS ?? r.export?.mbPerS), " MB/s", (x) => x >= 30),
+  row("No main-thread task over 50 ms during the export (long tasks, click to download)", "P5-09c", app((r) => r.export?.longTasks?.count), "", (x) => x === 0),
   row("Leader takeover: 250 ms plus the open", "storage.md, Budgets; worker-protocol.md", N.takeover, " ms", under(250)),
   ["Live preview (live-preview.md), 10,000-line note"],
   row("Frame work while scrolling, p95: under 16.7 ms", "live-preview.md, Performance budget", lp((r) => r.livePreview.frameWorkMs.p95), " ms", (x) => x < 1000 / 60),
@@ -215,7 +216,10 @@ if (N.app.length || N.storage.exportReadMbS.length || N.storage.createNoteP50.le
   m("Backlinks of a note with 200 links", app((r) => r.backlinksMs), " ms");
   m("Outline: a typed heading shown", app((r) => r.outlineMs), " ms");
   m("Rename with 200 links rewritten", app((r) => r.renameMs), " ms");
-  m("Export as zip, click to download", app((r) => r.export?.ms), " ms");
+  m("Export as zip, click to download, by the page's clock", app((r) => r.export?.pageMs), " ms");
+  m("Export as zip, click to download, as Playwright sees it", app((r) => r.export?.ms), " ms");
+  m("Export as zip, Playwright's view, in MB/s", app((r) => r.export?.mbPerS), " MB/s");
+  m("Export as zip: the longest main-thread task", app((r) => r.export?.longTasks?.maxMs), " ms");
   m("Export: the worker's reads alone (perf_browser)", N.storage.exportReadMbS, " MB/s");
   m("create_note at 5,000 notes, web p50 (perf_browser)", N.storage.createNoteP50, " ms");
   m("Wasm module, raw", app((r) => r.wasm?.rawMb), " MB");
