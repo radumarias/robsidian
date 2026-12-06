@@ -58,9 +58,10 @@ wasm module 85 KiB larger, started at a load average of 1.2:
 
 The budget is met in every run of both sets by the page's clock, which is the one the harness
 reports (P5-09c: 362 to 480 ms, 28 to 37 MB/s, met in four of six); by Playwright's clock the
-first run of the second set is 28.6 MB/s. As in P5-09c, the first run of a set is the slowest
-(432 and 322 to 339 ms against 332 to 353 ms), and the margin over 30 MB/s (450 ms) is 18 ms
-there: on a busier machine that run can miss. `e2e/export-zip.mjs` passes, and so do its two fallbacks. The machine is the
+first run of the second set is 28.6 MB/s. The first run of the second set was the slowest (432
+ms against 353 and 332 ms), as in P5-09c's sets, whose cause was not found; in the first set the
+runs were 322 to 339 ms. The margin over 30 MB/s (450 ms) is 18 ms in that run: on a busier
+machine a run like it can miss. `e2e/export-zip.mjs` passes, and so do its two fallbacks. The machine is the
 one of P5-09b and P5-09c (4 vCPUs, shared with other sessions' builds, Chromium 158
 headless); the three runs started at a load average of 1.1 to 1.4 (0.8 to 1.4 at the end).
 The 3 s wait and the page's clock (`pageMbPerS`) of P5-09c are unchanged.
