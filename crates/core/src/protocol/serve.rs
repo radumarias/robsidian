@@ -258,6 +258,16 @@ impl Vaults {
             R::ProposeEdit { id, request } => Reply::ProposedEdit {
                 value: vault.propose_edit(id, request, None).await?,
             },
+            R::ProposeCreate {
+                path,
+                text,
+                summary,
+            } => Reply::ProposedEdit {
+                value: vault.propose_create(path, text, summary, None).await?,
+            },
+            R::ProposeMove { id, to, summary } => Reply::ProposedEdit {
+                value: vault.propose_move(id, to, summary, None).await?,
+            },
             R::Proposal { id } => Reply::ProposedEdit {
                 value: vault.proposal(id).await?,
             },

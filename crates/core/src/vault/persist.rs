@@ -768,7 +768,7 @@ pub(crate) struct Loaded {
     /// The link-rewrite journal's entries, by key, as stored.
     pub(crate) journal: Vec<(String, Vec<u8>)>,
     /// Every proposed edit's id, note and closing time (agent-tools.md).
-    pub(crate) proposals: Vec<(crate::api::ProposalId, FileId, Option<i64>)>,
+    pub(crate) proposals: Vec<super::proposals::Summary>,
 }
 
 /// The vault document's remembered registers, encoded; no bytes when there are none. A

@@ -38,6 +38,7 @@ import {
   type TaskRef,
   type TaskRow,
   type VaultGraph,
+  type VaultPath,
 } from "./protocol.gen.ts";
 
 /** The part of a `Worker` the client uses, so a test can pass a mock. */
@@ -301,6 +302,19 @@ export class CoreClient {
    */
   async proposeEdit(id: FileId, edit: EditRequest, request?: RequestOptions): Promise<ProposedEdit> {
     return (await this.request<"proposeEdit">({ type: "proposeEdit", id, request: edit }, request)).value;
+  }
+
+  /**
+   * Proposes a new note (row P3-06b). Nothing is created until `acceptEdit`; the reply has `change`
+   * `create` and no hunks.
+   */
+  async proposeCreate(path: VaultPath, text: string, summary: string | null = null, request?: RequestOptions): Promise<ProposedEdit> {
+    return (await this.request<"proposeCreate">({ type: "proposeCreate", path, text, summary }, request)).value;
+  }
+
+  /** Proposes moving a note (row P3-06b). The note stays until `acceptEdit`; `change` is `move`. */
+  async proposeMove(id: FileId, to: VaultPath, summary: string | null = null, request?: RequestOptions): Promise<ProposedEdit> {
+    return (await this.request<"proposeMove">({ type: "proposeMove", id, to, summary }, request)).value;
   }
 
   /** One proposal, with its stale hunks worked out against the note as it is. */
