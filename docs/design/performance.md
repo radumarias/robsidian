@@ -47,8 +47,20 @@ the download by the page's clock:
 | 2 | 332 ms, 40.8 MB/s | 362 ms, 37.4 MB/s | 0 |
 | 3 | 339 ms, 39.9 MB/s | 370 ms, 36.6 MB/s | 0 |
 
-The budget is met in every run, by either clock (P5-09c: 362 to 480 ms, 28 to 37 MB/s, met in
-four of six). `e2e/export-zip.mjs` passes, and so do its two fallbacks. The machine is the
+The same command again on the branch after `origin/main` (P3-06b and P5-08) was merged in, the
+wasm module 85 KiB larger, started at a load average of 1.2:
+
+| Run | The page's clock | Playwright's | Long tasks over 50 ms |
+|---|---|---|---|
+| 1 | 432 ms, 31.3 MB/s | 474 ms, 28.6 MB/s | 0 |
+| 2 | 353 ms, 38.4 MB/s | 396 ms, 34.2 MB/s | 0 |
+| 3 | 332 ms, 40.8 MB/s | 369 ms, 36.7 MB/s | 0 |
+
+The budget is met in every run of both sets by the page's clock, which is the one the harness
+reports (P5-09c: 362 to 480 ms, 28 to 37 MB/s, met in four of six); by Playwright's clock the
+first run of the second set is 28.6 MB/s. As in P5-09c, the first run of a set is the slowest
+(432 and 322 to 339 ms against 332 to 353 ms), and the margin over 30 MB/s (450 ms) is 18 ms
+there: on a busier machine that run can miss. `e2e/export-zip.mjs` passes, and so do its two fallbacks. The machine is the
 one of P5-09b and P5-09c (4 vCPUs, shared with other sessions' builds, Chromium 158
 headless); the three runs started at a load average of 1.1 to 1.4 (0.8 to 1.4 at the end).
 The 3 s wait and the page's clock (`pageMbPerS`) of P5-09c are unchanged.
