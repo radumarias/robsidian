@@ -112,6 +112,7 @@ impl Index {
         // (three for each table of `NOTE_TABLES`, and the file and FTS ones), so the cache
         // evicted and prepared them again for each note: 11 percent of a build (P5-09b).
         conn.set_prepared_statement_cache_capacity(STATEMENT_CACHE);
+        crate::sqlite_conn::configure(&conn)?;
         conn.execute_batch(schema::SCHEMA)?;
         conn.execute_batch(&format!("PRAGMA user_version = {};", schema::VERSION))?;
         #[allow(
@@ -187,6 +188,19 @@ impl Index {
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = cached;
         Ok(out)
+    }
+
+    /// Watches every statement the index runs from now on (feature `test-util`, row
+    /// P5-09h): runs and re-prepares, by SQL text.
+    ///
+    /// # Errors
+    ///
+    /// When SQLite refuses the trace callback.
+    #[cfg(any(test, feature = "test-util"))]
+    pub fn record_statements(&self) -> Result<crate::storage::StatementLog> {
+        let log = crate::storage::StatementLog::default();
+        log.attach(&mut self.conn())?;
+        Ok(log)
     }
 
     /// Runs `f` on the index's connection. Blocking.

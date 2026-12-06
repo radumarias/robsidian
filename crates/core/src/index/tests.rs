@@ -449,3 +449,105 @@ fn the_fixture_vault_indexes() {
         files.len()
     );
 }
+
+/// Row P5-09h: no statement the index runs is prepared again after its first run. A build in
+/// batches, edits, renames and removals, and the vault's queries, each many times, with the
+/// statements' `sqlite3_stmt_status(SQLITE_STMTSTATUS_REPREPARE)` read after every run.
+///
+/// The log starts after a first run of each kind: a note written and the queries run once.
+/// FTS5 prepares some statements of its own while `CREATE VIRTUAL TABLE` runs, and SQLite
+/// prepares each of them again, once, at its next run; and the first query creates the
+/// executor's table in `temp`, after which SQLite prepares every statement of the connection
+/// again, once (any change to the `temp` schema does that).
+#[test]
+fn the_index_prepares_each_statement_once() {
+    use crate::query::{QueryOrder, QueryRequest};
+
+    fn queries(index: &Index, id: FileId) {
+        index
+            .read(|c| {
+                query::backlinks(c, id)?;
+                query::outgoing_links(c, id)?;
+                query::unresolved_links(c, Some(id))?;
+                query::outline(c, id)?;
+                query::tasks(c, Some(id))?;
+                query::aliases(c, Some(id))?;
+                query::unlinked_mentions(c, id)?;
+                query::tags(c)?;
+                query::files_with_tag(c, "moved")?;
+                query::search(c, "note", 20)?;
+                for query in ["tag:#moved", "path:Moved", "task:task", "note -moved"] {
+                    let request = QueryRequest {
+                        query: query.to_owned(),
+                        match_case: false,
+                        order: QueryOrder::Best,
+                        limit: 10,
+                    };
+                    crate::query::exec::run(c, &request)?;
+                }
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    let mut f = Fixture::new();
+    f.put("Warm.md", "# Warm\n\n会議 [[Note 1]] #moved\n- [ ] task\n");
+    queries(&f.index, f.ids["Warm.md"]);
+    let log = f.index.record_statements().unwrap();
+    let vault = synthetic_vault(300, 42);
+    let paths: Vec<Change> = vault
+        .attachments
+        .iter()
+        .chain(vault.notes.iter().map(|(p, _)| p))
+        .map(|path| Change::Put {
+            id: f.id(path.as_str()),
+            path: path.clone(),
+            text: None,
+        })
+        .collect();
+    f.index.apply(paths).unwrap();
+    let texts: Vec<Change> = vault
+        .notes
+        .iter()
+        .map(|(path, text)| Change::Put {
+            id: f.ids[path.as_str()],
+            path: path.clone(),
+            text: Some(text.clone()),
+        })
+        .collect();
+    for batch in texts.chunks(50) {
+        f.index.apply(batch.to_vec()).unwrap();
+    }
+    for (i, (path, text)) in vault.notes.iter().enumerate().take(40) {
+        let path = path.as_str();
+        f.put(
+            path,
+            &format!("{text}\n\nEdited #tag{i} [[{path}]] - [ ] task {i}\n"),
+        );
+    }
+    for (path, _) in vault.notes.iter().skip(40).take(10) {
+        let id = f.ids[path.as_str()];
+        f.index
+            .apply(vec![Change::Put {
+                id,
+                path: p(&format!("Moved/{}", path.as_str())),
+                text: Some("# Moved\n[[Hub]] #moved".to_owned()),
+            }])
+            .unwrap();
+    }
+    for (path, _) in vault.notes.iter().skip(50).take(10) {
+        let id = f.ids[path.as_str()];
+        f.index.apply(vec![Change::Remove { id }]).unwrap();
+    }
+    for (path, _) in vault.notes.iter().skip(60).take(20) {
+        queries(&f.index, f.ids[path.as_str()]);
+    }
+    assert_eq!(log.reprepared(), Vec::new());
+    let statements = log.statements();
+    assert!(
+        statements.len() >= 20 && log.repeated_runs() >= 5_000,
+        "{} statements, {} runs",
+        statements.len(),
+        log.repeated_runs()
+    );
+}

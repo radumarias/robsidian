@@ -27,8 +27,147 @@ results are in [Across web and desktop (P5-09b)](#across-web-and-desktop-p5-09b)
 after it are P1-16b's and P1-15c's, kept as they wrote them. Row P5-09c (issue #278) then
 took the one miss that was a matter of threads, export throughput, and its result comes
 first: [Export in Web Workers (P5-09c)](#export-in-web-workers-p5-09c). Row P5-09g (issue
-#287) then took the reads that were left, and its result is first of all:
-[Batched reads for export (P5-09g)](#batched-reads-for-export-p5-09g).
+#287) then took the reads that were left, and its result comes next:
+[Batched reads for export (P5-09g)](#batched-reads-for-export-p5-09g). Row P5-09h (issue #292)
+took the finding P5-09g left, statements prepared again at every run, for every statement of
+the core; its result is first of all:
+[Statements prepared once (P5-09h)](#statements-prepared-once-p5-09h).
+
+## Statements prepared once (P5-09h)
+
+Row P5-09h (issue #292). Done when: "A test reads `sqlite3_stmt_status(SQLITE_STMTSTATUS_REPREPARE)`
+and shows no re-prepare after the first run for the index and storage hot paths; the index
+build and storage budgets in `scripts/perf-budgets.mjs` are no slower."
+
+**Summary.** Every SQLite connection of the core (the index's, and the storage's in memory, in
+OPFS and natively the writer and the reader) is opened with SQLite's query planner stability
+guarantee, `SQLITE_DBCONFIG_ENABLE_QPSG` (`crates/core/src/sqlite_conn.rs`). No statement is
+prepared again at each run any more, natively or on Wasm. A file's read in the browser went from
+0.17 to 0.05 ms at the median, and the storage harness's export read from 21 to 30 MB/s to 28 to
+47 MB/s; the other budgets are the same or better.
+
+### The cause
+
+P5-09g's profile showed `sqlite3Reprepare` in 5,251 of 5,252 runs of a statement. Checked here
+against the SQLite the core builds (3.54.1, natively from `libsqlite3-sys` with `bundled`, on
+Wasm from `sqlite-wasm-rs`):
+
+- When the planner uses a bound value to choose a plan, it marks that parameter
+  (`sqlite3VdbeReprepareOnBind`). A later bind of that parameter, and any
+  `sqlite3_clear_bindings`, whatever the value, mark the statement expired, and its next step
+  prepares it again (`SQLITE_STMTSTATUS_REPREPARE` counts these). rusqlite calls
+  `sqlite3_clear_bindings` on every statement it returns to its cache (`prepare_cached`), so a
+  marked statement was prepared again at every run, the first one too (binding a fresh
+  statement marks it as well).
+- It is not every equality on a variable. In 3.54.1 the planner looks at a bound value for a
+  `LIKE ?` pattern, for `LIMIT ?`, for a `column = ?` term the chosen index does not use (to
+  guess whether it is 0 or 1), for a partial index, and natively, with STAT4, for sampled
+  estimates. A scratch test on a two-table schema: `WHERE id = ?1`, `WHERE parent = ?1 AND
+  name = ?2` and `DELETE ... WHERE entry = ?1` were never prepared again; `WHERE entry = ?1
+  ORDER BY seq`, `WHERE parent = ?1 LIMIT ?2`, `WHERE name LIKE ?1` and P5-09g's join were
+  prepared again at every run.
+- STAT4 is not the cause: the native build has it but the core never runs `ANALYZE`, so there are
+  no samples, and the Wasm build has no STAT4. Both builds behave the same.
+- In the core, with the guarantee off, the new tests find: the storage's read of a file's chunks
+  (`fs_chunk WHERE entry = ?1 AND seq BETWEEN ?2 AND ?3 ORDER BY seq`, every read and every
+  `readFileRange`), the index's lookups by `name_key` and by link `key` (in every apply), the
+  query language's read of a note's tasks (`task:`), and FTS5's own `SELECT pgno FROM ..._idx WHERE segid=? AND term<=? ORDER BY term
+  DESC LIMIT 1` (every FTS5 term lookup, in a build and in a search), each prepared again at
+  every run.
+
+### The fix and what it costs
+
+The QPSG makes the planner ignore bound values, so no parameter is marked and nothing expires
+on a bind or a clear. It is one `sqlite3_db_config` call when a connection opens, through
+rusqlite's `set_db_config`, and it works on Wasm (the variadic call goes through
+`sqlite-wasm-rs`). It covers every statement, cached or not, the core's and FTS5's. Keeping
+statements outside rusqlite's cache would have needed a cache of the core's own at every call
+site and would still leave FTS5's statements and the `LIKE ?`/`LIMIT ?` rebinds.
+
+What the QPSG costs: a plan never uses a bound value. For the core's statements that means:
+a `LIKE ?` cannot use an index range on its pattern's prefix (the core's one `LIKE ?`, on the
+`fts_cjk` trigram table, has a leading `%` and never could); a `LIMIT ?` is read when the
+statement runs instead of being coded as a constant; the guess that `column = ?` bound to 0 or
+1 is less selective is not made; and STAT4 samples would not be used for bound values (there
+are none). The QPSG also keeps a plan once made when `sqlite_stat1` changes, which the core never
+writes. No measured number got slower (below).
+
+P5-09g's batch read keeps its statement of its own for the batch: it was there to avoid the
+re-prepare, which no longer happens, but holding it for the batch still saves a cache lookup and
+a clearing of the bindings for each file, and its folder cache and one join for each file are
+unchanged.
+
+### The check
+
+`StatementLog` (feature `test-util`) watches a connection through SQLite's profile trace and
+reads each statement's `sqlite3_stmt_status(SQLITE_STMTSTATUS_REPREPARE)` at the end of every
+run; `SqliteVault::record_statements` and `Index::record_statements` attach it. The tests:
+
+| Test | Runs | What it covers |
+|---|---|---|
+| `sqlite_conn::tests::cached_statements_are_prepared_again_without_the_qpsg_only` | 10 of each | The cause: three statement shapes prepared again at all 10 runs without the QPSG, never with it |
+| `index::tests::the_index_prepares_each_statement_once` | over 5,000 | An index build of 300 notes in batches, edits, renames, removals, and every query of the vault (backlinks, outline, tasks, tags, search, the query language), many times |
+| `vault::tests::index::no_statement_is_prepared_again` | over 500 on each connection | A vault on one SQLite database: outside writes and a rescan, creates, edits, renames and deletes; the storage, the vault's state and the index |
+| `sqlite_memory_prepares_each_statement_once`, `sqlite_file_prepares_each_statement_once` (`tests/storage_conformance.rs`) | over 500 | The storage's hot paths (`conformance::hot_paths`: writes plain, new, unchanged, streamed and batched, `stat`, reads whole, in a range and in a batch, listings, renames, removals), in memory and in a file (writer and reader) |
+| `sqlite_prepares_each_statement_once` (`tests/storage_browser.rs`, Chromium) | over 500, over 1,000 | The same hot paths on OPFS, and an index build and edits, on Wasm |
+
+Each asserts that no statement was prepared again after its first run, and that the runs
+happened. With the QPSG turned off, every one of them fails, natively and in the browser, on
+the statements listed above. Two re-prepares are left, once each and not at every run, and the
+tests start their log after a first write and a first query because of them:
+
+- FTS5 prepares a few statements of its own while `CREATE VIRTUAL TABLE` runs (writing the
+  table's first structure record), and SQLite prepares each of them again once, in the first
+  writes after the schema is built.
+- The query language's executor creates its table in `temp` at the first query
+  (`query::exec`), and any change to the `temp` schema expires every statement of the
+  connection, so each is prepared again once, at its next run.
+
+### Before and after
+
+`node scripts/perf-budgets.mjs --run native|index|storage|app --runs 1`, three times each, on
+`origin/main` (P5-09g merged) and on this branch, the same machine (4 vCPUs, nothing else
+running), each run started at a load average under 1.5 (0.7 to 1.5 at the starts). The app
+runs use a kept profile of the 5,000-note vault (`PERF_PROFILE`), the same for both.
+
+| Measure (5,000-note vault unless named) | Before | After |
+|---|---|---|
+| Native index build (budget 1.5 s) | 1,005 to 1,137 ms | 1,031 to 1,125 ms |
+| Native edit of a 20 KB note (budget 4 ms) | 1.63 to 2.25 ms | 1.99 to 2.23 ms |
+| Native reopen to `Ready` (budget 3 s) | 1,758 to 2,166 ms | 1,837 to 1,934 ms |
+| Web index build (budget 3 s) | 1,790 to 1,858 ms | 1,554 to 1,713 ms |
+| Web edit of a 20 KB note (budget 8 ms) | 4.67 to 4.86 ms | 4.73 to 6.20 ms |
+| Web index phase of a reopen (budget 5 s) | 2,772 to 3,088 ms | 3,096 to 3,500 ms |
+| Storage: first open of the stores (budget 150 ms) | 76 to 84 ms | 53 to 75 ms |
+| Storage: reopen p95 (budget 150 ms) | 31.2 to 36.0 ms | 22.4 to 27.6 ms |
+| Storage: recursive list p95 (budget 30 ms) | 39.2 to 42.3 ms | 23.6 to 33.6 ms |
+| Storage: read of a 20 KB note, p50 / p95 (budget p95 2 ms) | 0.16 to 0.17 / 0.27 to 0.34 ms | 0.04 to 0.06 / 0.06 to 0.11 ms |
+| Storage: durable write p95 (budget 50 ms) | 25.1 to 30.0 ms | 14.5 to 24.7 ms |
+| Storage: import of 1,000 notes (budget 1.5 s) | 331 to 416 ms | 220 to 319 ms |
+| Storage: rename of a folder of 1,000 notes (budget 10 ms) | 10.1 to 12.3 ms | 7.1 to 13.3 ms |
+| Storage: export read in 2 MB ranges (no budget) | 536 to 778 ms, 21 to 30 MB/s | 347 to 582 ms, 28 to 47 MB/s |
+| Storage: `create_note` p50 (no budget) | 47.4 to 56.4 ms | 36.3 to 45.7 ms |
+| App: `Ready` after the scan, 3 opens a run (index on open) | 1,660 to 2,058 ms | 1,660 to 2,653 ms |
+| App: export, click to download, page's clock (budget 30 MB/s) | 290 to 335 ms, 40.4 to 46.7 MB/s | 272 to 378 ms, 35.8 to 49.8 MB/s |
+
+The web index phase of a reopen and the app's `Ready` after the scan were higher in this set, in
+one run each by 0.4 to 0.6 s. The index harness was run again three times on each side,
+alternating base and branch, each started at a load average under 1.2:
+
+| Measure | Before | After |
+|---|---|---|
+| Web index build | 1,774 to 2,232 ms | 1,515 to 1,698 ms |
+| Web edit of a 20 KB note | 4.13 to 4.89 ms | 4.24 to 4.57 ms |
+| Web index phase of a reopen | 3,530 to 3,576 ms | 2,655 to 3,581 ms |
+| Web import of 5,000 notes | 7,315 to 8,178 ms | 6,012 to 6,602 ms |
+
+So the reopen's index phase is not slower; its spread on this machine is about 0.9 s. The app's
+open is the same work (decode the stored documents, build the index) with the page around it;
+its outlier was the third open of one run. The export through `readFiles` did not change: it
+already used a statement of its own (P5-09g). Two budgets that missed before are met in some
+runs now and still missed in others: the recursive list (30 ms; 23.6 to 33.6 ms) and the folder
+rename (10 ms; 7.1 to 13.3 ms). They were misses before this row (P5-09b) and are left as
+they were.
 
 ## Batched reads for export (P5-09g)
 
@@ -132,7 +271,8 @@ unchanged); the peak during an export was not measured separately: it is bounded
 - The re-prepare after `clear_bindings` is in every cached statement of the core that has an
   equality on a variable. A profile of the open, the scan and the index may show the same. It
   is a finding for a row of its own (`SQLITE_DBCONFIG_ENABLE_QPSG`, or caching the statement
-  outside rusqlite's cache) and was not changed here.
+  outside rusqlite's cache) and was not changed here. Done by P5-09h, with the QPSG:
+  [Statements prepared once (P5-09h)](#statements-prepared-once-p5-09h).
 - Files over a range still go by `readFileRange`; a vault of attachments reads at 40 to 50 MB/s
   as before.
 

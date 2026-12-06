@@ -14,8 +14,9 @@ workspace = true
 # Features add code and never change behaviour (docs/design/core-api.md, "Feature flags").
 # `rt-tokio`, `fs`, `uniffi` and `sync` are added by the rows that add their code.
 ts = ["dep:ts-rs", "ts-rs/indexmap-impl"]
-# Test tools: `MemoryStorage`'s fault tools, `ManualEnv`, the storage conformance suite.
-test-util = ["dep:futures-executor"]
+# Test tools: `MemoryStorage`'s fault tools, `ManualEnv`, the storage conformance suite, and
+# `StatementLog` (SQLite's statement counters, through rusqlite's `trace`).
+test-util = ["dep:futures-executor", "rusqlite/trace"]
 # The agent's tools (docs/design/agent-tools.md). No dependencies yet: P3-07 adds Rig and
 # rig-durable. The proposal store and the `Vault` methods are not behind it.
 agent = []

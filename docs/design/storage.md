@@ -828,6 +828,13 @@ CREATE TABLE fs_meta (key TEXT PRIMARY KEY, value) WITHOUT ROWID;
   `UNIQUE (parent, name)` index. P1-01b built no path-to-id cache, so nothing has to be
   undone on rollback; P1-16b adds one, updated after commit, only if the budgets need it.
   A recursive `list` is one recursive CTE.
+- **Plans do not depend on bound values** (P5-09h). Every connection (in memory, OPFS, and
+  natively the writer and the reader) is opened with SQLite's query planner stability
+  guarantee, `SQLITE_DBCONFIG_ENABLE_QPSG`. Without it, a statement whose plan looked at a
+  bound value was prepared again at every run, because rusqlite clears the bindings of each
+  statement it returns to its cache: the read of a file's chunks (`fs_chunk WHERE entry = ?1
+  ... ORDER BY seq`) was one of them. What the guarantee costs, and the numbers:
+  [performance.md, Statements prepared once (P5-09h)](performance.md#statements-prepared-once-p5-09h).
 - **`fs_meta`** holds `next_version`, `name_key_unicode` (the normalization and
   case-folding table versions) and `vault_id`. A new database has `PRAGMA user_version`
   1; the vault migrates it to 2 at open (see [`StateStore`](#statestore)).
@@ -1508,11 +1515,11 @@ in one round trip, and `Storage` has a `read_ranges` for it.
   flush of pending edits (the one `ReadFileRange` makes) fails.
 - **SQLite reads a batch in one hop.** `SqliteStorage::read_ranges` runs all of a batch's reads
   in one call to the database, walks each folder once for the batch, and reads a file's row and
-  chunks with one prepared statement of the batch's own. The connection's statement cache is
-  not used for it: a cached statement is returned with its bindings cleared, which makes
-  SQLite prepare any statement with an equality on a variable again at its next step (5,251 of
-  5,252 runs in the browser; 116 of 176 ms of the worker's time in a profile). Other statements
-  of the core that are cached and have such a term pay the same; that is not changed here.
+  chunks with one prepared statement of the batch's own. The connection's statement cache was
+  not used for it because a cached statement was then prepared again at each run (5,251 of
+  5,252 runs in the browser; 116 of 176 ms of the worker's time in a profile). P5-09h stopped
+  that for every statement (the bullet on plans above); the batch keeps its own statement,
+  which still saves a cache lookup and a clearing of the bindings for each file.
 - **The page.** `FileBatcher` (`apps/web/src/export/vaultExport.ts`) turns the reads of one turn
   of the event loop into `readFiles` requests within the same caps, cuts each reply into one
   result per read (views of the reply's buffer, no copy), and asks again for what the core did

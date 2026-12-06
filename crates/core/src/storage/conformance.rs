@@ -1755,6 +1755,12 @@ impl SqliteMemoryFixture {
             vault: super::SqliteVault::memory(env).expect("an in-memory SQLite database"),
         }
     }
+
+    /// The vault under test.
+    #[must_use]
+    pub fn vault(&self) -> super::SqliteVault {
+        self.vault.clone()
+    }
 }
 
 impl Fixture for SqliteMemoryFixture {
@@ -1789,6 +1795,12 @@ impl SqliteFileFixture {
     pub async fn new(env: Arc<dyn Env>) -> Self {
         let dir = Self::temp_dir(&*env);
         Self::open(dir, env).await
+    }
+
+    /// The vault under test, as opened last.
+    #[must_use]
+    pub fn vault(&self) -> super::SqliteVault {
+        lock(&self.vault).clone()
     }
 
     /// A database laid out as vaults made before P1-15c were: 4 KB pages and `fs_chunk` a
@@ -1922,6 +1934,12 @@ impl BrowserFixture {
             env,
             vault: Mutex::new(vault),
         }
+    }
+
+    /// The vault under test, as opened last.
+    #[must_use]
+    pub fn vault(&self) -> super::SqliteVault {
+        lock(&self.vault).clone()
     }
 }
 
@@ -2179,5 +2197,82 @@ pub async fn differential(
             ));
         }
     }
+    Ok(())
+}
+
+/// The storage's hot paths, `rounds` times over (row P5-09h): writes (plain, new, unchanged,
+/// streamed, batched), `stat`, reads whole, in a range and in a batch, listings, renames of a
+/// file and of a folder, and removals. Not a conformance case: a backend's test watches what
+/// its database does while this runs (for SQLite, that no statement is prepared again).
+///
+/// # Errors
+///
+/// [`Outcome::Fail`] when an operation fails.
+pub async fn hot_paths(s: &dyn Storage, rounds: usize) -> Result<(), Outcome> {
+    let big = pattern(CHUNK + 300, 9);
+    mkdir(s, "hot/sub").await?;
+    for i in 0..rounds {
+        let a = format!("hot/sub/a{i}.md");
+        let b = format!("hot/b{i}.md");
+        let stat_a = put(s, &a, format!("# A {i}").as_bytes()).await?;
+        ok(
+            s.write(&p(&b), big.clone(), WriteCondition::CreateNew)
+                .await,
+            "create new",
+        )?;
+        ok(
+            s.write(
+                &p(&a),
+                b"# A again".to_vec(),
+                WriteCondition::Unchanged(stat_a),
+            )
+            .await,
+            "write unchanged",
+        )?;
+        let streamed = p(&format!("hot/w{i}.bin"));
+        let mut writer = ok(
+            s.create_writer(&streamed, WriteCondition::Any, None).await,
+            "create_writer",
+        )?;
+        ok(writer.write(&big[..CHUNK]).await, "writer chunk")?;
+        ok(writer.write(&big[CHUNK..]).await, "writer chunk")?;
+        ok(writer.commit().await, "writer commit")?;
+        ensure!(stat(s, &a).await?.is_some(), "stat {a}");
+        ensure!(get(s, &a).await? == b"# A again", "read {a}");
+        ok(
+            s.read_range(&p(&b), CHUNK as u64 - 5, 10).await,
+            "read_range",
+        )?;
+        let reads = [(p(&a), 0, 4), (p(&b), 7, 100), (p("hot/gone.md"), 0, 4)];
+        let (_, results) = s.read_ranges(&reads).await;
+        ensure!(results.len() == 3, "read_ranges");
+        ok(s.list(Some(&p("hot")), false).await, "list")?;
+        ok(s.list(None, true).await, "list everything")?;
+        ok(
+            s.rename(&p(&a), &p(&format!("hot/c{i}.md")), false).await,
+            "rename",
+        )?;
+        let batch = vec![
+            BatchOp::CreateDirAll {
+                path: p(&format!("hot/d{i}")),
+            },
+            BatchOp::Write {
+                path: p(&format!("hot/d{i}/e.md")),
+                data: b"e".to_vec(),
+                when: WriteCondition::Any,
+                modified: None,
+            },
+            BatchOp::RemoveFile {
+                path: p(&format!("hot/c{i}.md")),
+            },
+        ];
+        ok(s.batch(batch).await.map_err(|e| e.error), "batch")?;
+        ok(s.remove_file(&p(&b)).await, "remove_file")?;
+    }
+    ok(
+        s.rename(&p("hot/sub"), &p("hot/moved"), false).await,
+        "rename a folder",
+    )?;
+    ok(s.remove_dir(&p("hot"), true).await, "remove_dir")?;
     Ok(())
 }

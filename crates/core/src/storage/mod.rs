@@ -35,6 +35,8 @@ mod fault;
 #[cfg(any(test, feature = "test-util"))]
 pub use fault::CrashPoint;
 
+#[cfg(any(test, feature = "test-util"))]
+pub use crate::sqlite_conn::{StatementLog, StatementRuns};
 pub use memory::{MemoryOptions, MemoryStorage};
 #[cfg(any(test, feature = "test-util"))]
 pub use memory::{OpKind, OpRecord};

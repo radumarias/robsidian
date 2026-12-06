@@ -36,6 +36,7 @@ pub(crate) mod model;
 pub mod properties;
 pub mod protocol;
 pub mod query;
+mod sqlite_conn;
 pub mod storage;
 pub mod vault;
 
