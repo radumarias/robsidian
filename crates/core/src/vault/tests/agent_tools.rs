@@ -14,10 +14,11 @@ use serde_json::{Value, json};
 
 use super::{Backend, Device, env};
 use crate::agent::{
-    ProposeEdit, ProposeEditArgs, ReplayClass, TOOLS, ToolCallKey, ToolOutput, ToolScope,
-    VaultCreateNote, VaultCreateNoteArgs, VaultLink, VaultLinkArgs, VaultMoveNote,
-    VaultMoveNoteArgs, VaultRead, VaultReadArgs, VaultSearch, VaultSearchArgs, VaultTag,
-    VaultTagArgs,
+    BoardMoveCard, BoardMoveCardArgs, BoardRead, BoardReadArgs, ProposeEdit, ProposeEditArgs,
+    ReplayClass, TOOLS, TaskSetStatus, TaskSetStatusArgs, TasksList, TasksListArgs, ToolCallKey,
+    ToolOutput, ToolScope, VaultCreateNote, VaultCreateNoteArgs, VaultLink, VaultLinkArgs,
+    VaultMoveNote, VaultMoveNoteArgs, VaultQuery, VaultQueryArgs, VaultRead, VaultReadArgs,
+    VaultSearch, VaultSearchArgs, VaultTag, VaultTagArgs,
 };
 use crate::api::{
     DeleteMode, ErrorCode, Event, FileKind, HunkState, Origin, ProposalId, ProposedChange,
@@ -64,6 +65,26 @@ fn dispatch(d: &Device, name: &str, key: &str, args: Value) -> Result<ToolOutput
             let a: VaultMoveNoteArgs = serde_json::from_value(args).map_err(bad)?;
             d.run(VaultMoveNote.call(&scope, &key, a)).map_err(fail)
         }
+        "tasks_list" => {
+            let a: TasksListArgs = serde_json::from_value(args).map_err(bad)?;
+            d.run(TasksList.call(&scope, &key, a)).map_err(fail)
+        }
+        "board_read" => {
+            let a: BoardReadArgs = serde_json::from_value(args).map_err(bad)?;
+            d.run(BoardRead.call(&scope, &key, a)).map_err(fail)
+        }
+        "vault_query" => {
+            let a: VaultQueryArgs = serde_json::from_value(args).map_err(bad)?;
+            d.run(VaultQuery.call(&scope, &key, a)).map_err(fail)
+        }
+        "task_set_status" => {
+            let a: TaskSetStatusArgs = serde_json::from_value(args).map_err(bad)?;
+            d.run(TaskSetStatus.call(&scope, &key, a)).map_err(fail)
+        }
+        "board_move_card" => {
+            let a: BoardMoveCardArgs = serde_json::from_value(args).map_err(bad)?;
+            d.run(BoardMoveCard.call(&scope, &key, a)).map_err(fail)
+        }
         other => Err(format!("no tool {other}")),
     }
 }
@@ -107,6 +128,7 @@ fn valid(schema: &Value, v: &Value) -> bool {
         let matches = match t {
             "string" => v.is_string(),
             "integer" => v.is_i64() || v.is_u64(),
+            "boolean" => v.is_boolean(),
             "object" => v.is_object(),
             "array" => v.is_array(),
             other => panic!("the validator does not know type {other}"),
@@ -185,6 +207,16 @@ fn accepts(name: &str, args: &Value) -> bool {
             .is_ok_and(|a| a.validate().is_ok()),
         "vault_move_note" => serde_json::from_value::<VaultMoveNoteArgs>(args.clone())
             .is_ok_and(|a| a.validate().is_ok()),
+        "tasks_list" => serde_json::from_value::<TasksListArgs>(args.clone())
+            .is_ok_and(|a| a.validate().is_ok()),
+        "board_read" => serde_json::from_value::<BoardReadArgs>(args.clone())
+            .is_ok_and(|a| a.validate().is_ok()),
+        "vault_query" => serde_json::from_value::<VaultQueryArgs>(args.clone())
+            .is_ok_and(|a| a.validate().is_ok()),
+        "task_set_status" => serde_json::from_value::<TaskSetStatusArgs>(args.clone())
+            .is_ok_and(|a| a.validate().is_ok()),
+        "board_move_card" => serde_json::from_value::<BoardMoveCardArgs>(args.clone())
+            .is_ok_and(|a| a.validate().is_ok()),
         other => panic!("no tool {other}"),
     }
 }
@@ -225,6 +257,11 @@ fn the_tools_are_listed_with_valid_schemas() {
             "vault_link",
             "vault_create_note",
             "vault_move_note",
+            "tasks_list",
+            "board_read",
+            "vault_query",
+            "task_set_status",
+            "board_move_card",
         ]
     );
     for t in &TOOLS {
@@ -251,12 +288,17 @@ fn the_tools_are_listed_with_valid_schemas() {
     let replay = |n: &str| TOOLS.iter().find(|t| t.name == n).unwrap().replay;
     assert_eq!(replay("vault_search"), ReplayClass::Read);
     assert_eq!(replay("vault_read"), ReplayClass::Read);
+    for read in ["tasks_list", "board_read", "vault_query"] {
+        assert_eq!(replay(read), ReplayClass::Read, "{read}");
+    }
     for keyed in [
         "vault_propose_edit",
         "vault_tag",
         "vault_link",
         "vault_create_note",
         "vault_move_note",
+        "task_set_status",
+        "board_move_card",
     ] {
         assert_eq!(replay(keyed), ReplayClass::Keyed, "{keyed}");
     }
@@ -267,6 +309,11 @@ fn the_tools_are_listed_with_valid_schemas() {
         VaultLink::REPLAY_SAFE,
         VaultCreateNote::REPLAY_SAFE,
         VaultMoveNote::REPLAY_SAFE,
+        TasksList::REPLAY_SAFE,
+        BoardRead::REPLAY_SAFE,
+        VaultQuery::REPLAY_SAFE,
+        TaskSetStatus::REPLAY_SAFE,
+        BoardMoveCard::REPLAY_SAFE,
     ];
     assert!(safe.iter().all(|s| *s));
 }
@@ -1651,7 +1698,7 @@ fn reads_replay_to_the_same_answer_also_after_a_restart() {
             .iter()
             .filter(|t| t.replay == ReplayClass::Read)
             .count(),
-        2
+        5
     );
 }
 
@@ -1801,6 +1848,7 @@ fn the_tools_name_neither_the_vault_module_nor_its_handle() {
         ("read.rs", include_str!("../../agent/read.rs")),
         ("change.rs", include_str!("../../agent/change.rs")),
         ("anchor.rs", include_str!("../../agent/anchor.rs")),
+        ("work.rs", include_str!("../../agent/work.rs")),
     ] {
         let code: String = source
             .lines()
@@ -1815,4 +1863,531 @@ fn the_tools_name_neither_the_vault_module_nor_its_handle() {
             "{file}"
         );
     }
+}
+
+// ---- tasks, boards and queries (row P5-08) ----
+
+const TASKS: &str = "# Plan\n\n- [ ] call Ana 📅 2026-12-10 ⏫ #work\n- [ ] call Ana 📅 2026-12-10 ⏫ #work\n- [x] done one ✅ 2026-12-01\n- [/] later 📅 2027-01-05 #home/pets\n- [-] dropped\n";
+
+const BOARD: &str = "---\n\nkanban-plugin: board\n\n---\n\n## Todo\n\n- [ ] Write\n- [ ] Ship\n\n\n\n## Doing\n\n- [ ] Test\n\n\n\n## Done\n\n**Complete**\n\n\n\n";
+
+fn rev_of_output(out: &ToolOutput) -> String {
+    let text = out.text();
+    let at = text.find("rev ").expect("rev") + 4;
+    text[at..].split(',').next().unwrap().to_owned()
+}
+
+#[test]
+fn schema_tasks_list() {
+    agree(
+        "tasks_list",
+        &[
+            (json!({}), true),
+            (json!({"status": "todo", "limit": 100}), true),
+            (json!({"due": "before", "due_date": "2026-12-31"}), true),
+            (
+                json!({"due": "none", "priority": "high", "tag": "#work", "path": "Plan"}),
+                true,
+            ),
+            (json!({"status": "open"}), false),
+            (json!({"due": "soon"}), false),
+            (json!({"priority": "urgent"}), false),
+            (json!({"limit": 0}), false),
+            (json!({"limit": 101}), false),
+            (json!({"limit": "ten"}), false),
+            (json!({"tag": long(101)}), false),
+            (json!({"path": long(1025)}), false),
+            (json!({"due": "before", "due_date": "2026-1-3"}), false),
+            (json!({"query": "x"}), false),
+        ],
+    );
+    // What a schema cannot say: a date is needed with before, after and on, and only then.
+    assert!(!accepts("tasks_list", &json!({"due": "on"})));
+    assert!(!accepts("tasks_list", &json!({"due_date": "2026-12-01"})));
+    assert!(!accepts(
+        "tasks_list",
+        &json!({"due": "on", "due_date": "tomorrow!!"})
+    ));
+}
+
+#[test]
+fn schema_board_read() {
+    agree(
+        "board_read",
+        &[
+            (json!({"path": "Board.md"}), true),
+            (json!({"path": ""}), false),
+            (json!({}), false),
+            (json!({"path": long(1025)}), false),
+            (json!({"path": "B", "lane": 1}), false),
+            (json!({"path": 3}), false),
+        ],
+    );
+}
+
+#[test]
+fn schema_vault_query() {
+    agree(
+        "vault_query",
+        &[
+            (json!({"query": "tag:#a"}), true),
+            (
+                json!({"query": "a", "order": "path", "limit": 50, "match_case": true}),
+                true,
+            ),
+            (json!({"query": long(1024)}), true),
+            (json!({"query": long(1025)}), false),
+            (json!({"query": ""}), false),
+            (json!({"query": "a", "order": "newest"}), false),
+            (json!({"query": "a", "limit": 51}), false),
+            (json!({"query": "a", "limit": 0}), false),
+            (json!({"query": "a", "match_case": "yes"}), false),
+            (json!({"limit": 5}), false),
+            (json!({"query": "a", "extra": 1}), false),
+        ],
+    );
+}
+
+#[test]
+fn schema_task_set_status() {
+    let base = json!({"path": "Plan.md", "line": 3, "text": "call", "status": "x"});
+    let with = |k: &str, v: Value| {
+        let mut b = base.clone();
+        b[k] = v;
+        b
+    };
+    agree(
+        "task_set_status",
+        &[
+            (base.clone(), true),
+            (with("status", json!(" ")), true),
+            (with("status", json!("/")), true),
+            (with("text", json!("")), true),
+            (with("summary", json!("done it")), true),
+            (with("status", json!("")), false),
+            (with("status", json!("xx")), false),
+            (with("line", json!(0)), false),
+            (with("line", json!("3")), false),
+            (with("path", json!("")), false),
+            (with("text", json!(long(4097))), false),
+            (with("summary", json!(long(501))), false),
+            (with("extra", json!(1)), false),
+            (json!({"path": "Plan.md", "line": 3, "status": "x"}), false),
+            (
+                json!({"path": "Plan.md", "text": "a", "status": "x"}),
+                false,
+            ),
+        ],
+    );
+    // Brackets and line breaks are not statuses; the schema cannot say it.
+    for bad in ["[", "]", "\n", "\t"] {
+        assert!(
+            !accepts("task_set_status", &with("status", json!(bad))),
+            "{bad:?}"
+        );
+    }
+}
+
+#[test]
+fn schema_board_move_card() {
+    let base = json!({"path": "B.md", "rev": "ab", "from_lane": 0, "from_card": 1, "to_lane": 2, "to_card": 0});
+    let with = |k: &str, v: Value| {
+        let mut b = base.clone();
+        b[k] = v;
+        b
+    };
+    agree(
+        "board_move_card",
+        &[
+            (base.clone(), true),
+            (with("summary", json!("why")), true),
+            (with("to_card", json!(100_000)), true),
+            (with("to_card", json!(100_001)), false),
+            (with("from_lane", json!(-1)), false),
+            (with("from_card", json!("1")), false),
+            (with("rev", json!("")), false),
+            (with("rev", json!(long(65))), false),
+            (with("path", json!("")), false),
+            (with("lane", json!(1)), false),
+            (
+                json!({"path": "B.md", "from_lane": 0, "from_card": 1, "to_lane": 2, "to_card": 0}),
+                false,
+            ),
+            (json!({"path": "B.md", "rev": "ab", "from_lane": 0}), false),
+        ],
+    );
+}
+
+#[test]
+fn tasks_list_filters_like_the_panel_and_hides_what_is_out_of_reach() {
+    let env = env(0x6b60);
+    let d = Device::new(&env, Backend::Memory);
+    d.create("Plan.md", TASKS);
+    d.create(
+        "Other/Misc.md",
+        "- [ ] misc\n- [ ] hidden-ish 📅 2026-12-10\n",
+    );
+    d.create(".secret/Hid.md", "- [ ] hidden task\n");
+    d.settle();
+    let list = |args: Value| ok(&d, "tasks_list", "k/t", args).text().to_owned();
+    let all = list(json!({}));
+    assert!(all.starts_with("7 tasks match."), "{all}");
+    assert!(
+        !all.contains("hidden task") && !all.contains(".secret"),
+        "{all}"
+    );
+    assert!(
+        all.contains("Plan.md:3 [ ] call Ana 📅 2026-12-10 ⏫ #work"),
+        "{all}"
+    );
+    // To do includes in progress; cancelled is only in all.
+    let todo = list(json!({"status": "todo", "path": "plan"}));
+    assert!(todo.starts_with("3 tasks"), "{todo}");
+    assert!(
+        todo.contains("[/] later") && !todo.contains("dropped"),
+        "{todo}"
+    );
+    assert!(list(json!({"status": "done"})).starts_with("1 task matches"));
+    assert!(list(json!({"due": "before", "due_date": "2027-01-01"})).starts_with("3 tasks"));
+    assert!(list(json!({"due": "after", "due_date": "2026-12-10"})).contains("later"));
+    assert!(list(json!({"due": "on", "due_date": "2026-12-10"})).starts_with("3 tasks"));
+    assert!(list(json!({"due": "none"})).starts_with("3 tasks"));
+    assert!(list(json!({"priority": "high"})).starts_with("2 tasks"));
+    assert!(list(json!({"tag": "#HOME"})).contains("later"));
+    assert!(list(json!({"tag": "work"})).starts_with("2 tasks"));
+    let cut = list(json!({"limit": 2}));
+    assert!(
+        cut.contains("the first 2 are shown") && cut.lines().count() == 3,
+        "{cut}"
+    );
+    assert_eq!(list(json!({"tag": "none"})), "No tasks match.");
+    assert_eq!(proposals(&d).len(), 0);
+}
+
+#[test]
+fn board_read_numbers_lanes_and_cards_and_refuses_other_notes() {
+    let env = env(0x6b61);
+    let d = Device::new(&env, Backend::Memory);
+    d.create("Board.md", BOARD);
+    d.create("Plain.md", "# hi\n");
+    d.create(".hid/Board.md", BOARD);
+    d.settle();
+    let out = ok(&d, "board_read", "k/b", json!({"path": "Board"}));
+    let t = out.text();
+    assert!(t.starts_with("Board Board.md, rev "), "{t}");
+    assert!(t.contains("3 lanes, 0 archived cards"), "{t}");
+    assert!(
+        t.contains("\nLane 0: Todo\n  0: [ ] Write\n  1: [ ] Ship"),
+        "{t}"
+    );
+    assert!(t.contains("Lane 1: Doing\n  0: [ ] Test"), "{t}");
+    assert!(
+        t.contains("Lane 2: Done [complete: cards moved here are checked] - no cards"),
+        "{t}"
+    );
+    let not = dispatch(&d, "board_read", "k/b2", json!({"path": "Plain"})).unwrap_err();
+    assert_eq!(not, "that note is not a Kanban board");
+    assert_eq!(
+        dispatch(&d, "board_read", "k/b3", json!({"path": ".hid/Board"})).unwrap_err(),
+        "that path is out of reach"
+    );
+}
+
+#[test]
+fn vault_query_runs_the_language_and_reports_a_bad_query() {
+    let env = env(0x6b62);
+    let d = Device::new(&env, Backend::Memory);
+    d.create("A.md", "---\ntags: [project]\n---\nalpha beta\n");
+    d.create("B.md", "alpha only\n");
+    d.create(".hid/C.md", "alpha hidden\n");
+    d.settle();
+    let q = |args: Value| ok(&d, "vault_query", "k/q", args).text().to_owned();
+    let hits = q(json!({"query": "alpha", "order": "path"}));
+    assert!(hits.starts_with("2 results"), "{hits}");
+    assert!(!hits.contains(".hid"), "{hits}");
+    let tagged = q(json!({"query": "tag:#project alpha"}));
+    assert!(
+        tagged.starts_with("1 result ") && tagged.contains("A.md"),
+        "{tagged}"
+    );
+    assert!(q(json!({"query": "nothing-like-this"})).starts_with("No notes match"));
+    let bad = dispatch(&d, "vault_query", "k/q2", json!({"query": "alpha )"})).unwrap_err();
+    assert!(bad.starts_with("the query does not run:"), "{bad}");
+    assert_eq!(proposals(&d).len(), 0);
+}
+
+#[test]
+fn task_set_status_changes_one_character_after_the_user_accepts() {
+    let env = env(0x6b63);
+    let d = Device::new(&env, Backend::Memory);
+    let id = d.create("Plan.md", TASKS);
+    d.settle();
+    // Two lines are the same; the line number tells them apart.
+    let out = ok(
+        &d,
+        "task_set_status",
+        "k/s1",
+        json!({"path": "Plan", "line": 4, "text": "call Ana 📅 2026-12-10 ⏫ #work", "status": "x", "summary": "called"}),
+    );
+    assert!(
+        out.text()
+            .starts_with("Proposed an edit to Plan.md: 1 change."),
+        "{}",
+        out.text()
+    );
+    assert_eq!(d.text(id), TASKS, "nothing changes before the user accepts");
+    let p = only(&d);
+    assert_eq!(p.hunks.len(), 1);
+    let text = accepted_text(&d, "Plan.md");
+    let want = TASKS.replace(
+        "#work\n- [ ] call Ana 📅 2026-12-10 ⏫ #work\n- [x]",
+        "#work\n- [x] call Ana 📅 2026-12-10 ⏫ #work\n- [x]",
+    );
+    assert_eq!(text, want);
+    // Reopen it, and put a custom status on another: each touches its one character.
+    ok(
+        &d,
+        "task_set_status",
+        "k/s2",
+        json!({"path": "Plan.md", "line": 6, "text": "later 📅 2027-01-05 #home/pets", "status": " "}),
+    );
+    let text = accepted_text(&d, "Plan.md");
+    assert_eq!(text, want.replace("- [/] later", "- [ ] later"));
+}
+
+#[test]
+fn task_set_status_refuses_a_stale_line_and_a_no_op() {
+    let env = env(0x6b64);
+    let d = Device::new(&env, Backend::Memory);
+    d.create("Plan.md", TASKS);
+    d.settle();
+    let stale = "no task with that line number and text is in the note now; read the tasks again with tasks_list";
+    // The text is not on that line, the line is not a task, the note changed since.
+    for (line, text) in [
+        (3, "call Bo"),
+        (1, "Plan"),
+        (99, "call Ana 📅 2026-12-10 ⏫ #work"),
+    ] {
+        let e = dispatch(
+            &d,
+            "task_set_status",
+            "k/x",
+            json!({"path": "Plan.md", "line": line, "text": text, "status": "x"}),
+        )
+        .unwrap_err();
+        assert_eq!(e, stale, "{line} {text}");
+    }
+    let e = dispatch(
+        &d,
+        "task_set_status",
+        "k/y",
+        json!({"path": "Plan.md", "line": 5, "text": "done one ✅ 2026-12-01", "status": "x"}),
+    )
+    .unwrap_err();
+    assert_eq!(e, "the change leaves the note as it is");
+    // The note changes under the model: the task moves down a line.
+    let id = d.id("Plan.md");
+    d.insert(id, 0, "new line\n");
+    let e = dispatch(&d, "task_set_status", "k/z", json!({"path": "Plan.md", "line": 3, "text": "call Ana 📅 2026-12-10 ⏫ #work", "status": "x"})).unwrap_err();
+    assert_eq!(e, stale);
+    assert_eq!(proposals(&d).len(), 0);
+    assert_eq!(
+        dispatch(
+            &d,
+            "task_set_status",
+            "k/h",
+            json!({"path": ".hid/P.md", "line": 1, "text": "a", "status": "x"})
+        )
+        .unwrap_err(),
+        "that path is out of reach"
+    );
+}
+
+/// The board as the lanes and cards the view draws.
+fn lanes(text: &str) -> Vec<(String, Vec<(String, bool)>)> {
+    crate::kanban::parse_board(text)
+        .expect("a board")
+        .lanes
+        .iter()
+        .map(|l| {
+            (
+                l.title.clone(),
+                l.cards
+                    .iter()
+                    .map(|c| (c.text.clone(), c.checked()))
+                    .collect(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn board_move_card_changes_only_the_lines_of_the_card_and_the_board_still_parses() {
+    let env = env(0x6b65);
+    let d = Device::new(&env, Backend::Memory);
+    let id = d.create("Board.md", BOARD);
+    d.settle();
+    let rev = rev_of_output(&ok(&d, "board_read", "k/r", json!({"path": "Board.md"})));
+    // Ship (lane 0, card 1) to the complete lane: checked on the way.
+    let out = ok(
+        &d,
+        "board_move_card",
+        "k/m1",
+        json!({"path": "Board.md", "rev": rev, "from_lane": 0, "from_card": 1, "to_lane": 2, "to_card": 0, "summary": "shipped"}),
+    );
+    assert!(
+        out.text().starts_with("Proposed an edit to Board.md"),
+        "{}",
+        out.text()
+    );
+    assert_eq!(d.text(id), BOARD, "nothing changes before the user accepts");
+    let p = only(&d);
+    assert!(matches!(p.change, ProposedChange::Edit));
+    // Only the card's own lines are in the hunks.
+    for h in &p.hunks {
+        let touched = format!("{}{}", h.removed, h.inserted);
+        assert!(
+            touched.contains("Ship") || touched.trim().is_empty(),
+            "{touched:?}"
+        );
+    }
+    let text = accepted_text(&d, "Board.md");
+    let board = crate::kanban::parse_board(BOARD).unwrap();
+    let want = crate::kanban::apply_edits(BOARD, &board.move_card(0, 1, 2, 0).unwrap());
+    assert_eq!(text, want, "the same text the board's own move makes");
+    assert_eq!(
+        lanes(&text),
+        [
+            ("Todo".to_owned(), vec![("Write".to_owned(), false)]),
+            ("Doing".to_owned(), vec![("Test".to_owned(), false)]),
+            ("Done".to_owned(), vec![("Ship".to_owned(), true)]),
+        ]
+    );
+    // Within a lane: the new rev reads the board as it is now.
+    let rev = rev_of_output(&ok(&d, "board_read", "k/r2", json!({"path": "Board.md"})));
+    assert_ne!(rev, "");
+    let before = d.text(id);
+    ok(
+        &d,
+        "board_move_card",
+        "k/m2",
+        json!({"path": "Board.md", "rev": rev, "from_lane": 2, "from_card": 0, "to_lane": 0, "to_card": 0}),
+    );
+    let text = accepted_text(&d, "Board.md");
+    assert_ne!(text, before);
+    assert_eq!(
+        lanes(&text)[0].1,
+        [("Ship".to_owned(), false), ("Write".to_owned(), false)]
+    );
+    assert_eq!(lanes(&text)[2].1.len(), 0);
+}
+
+#[test]
+fn board_move_card_refuses_a_changed_board_and_a_bad_move() {
+    let env = env(0x6b66);
+    let d = Device::new(&env, Backend::Memory);
+    let id = d.create("Board.md", BOARD);
+    d.create("Plain.md", "# hi\n");
+    d.settle();
+    let rev = rev_of_output(&ok(&d, "board_read", "k/r", json!({"path": "Board.md"})));
+    let mv = |key: &str, rev: &str, fl: u32, fc: u32, tl: u32, tc: u32| {
+        dispatch(
+            &d,
+            "board_move_card",
+            key,
+            json!({"path": "Board.md", "rev": rev, "from_lane": fl, "from_card": fc, "to_lane": tl, "to_card": tc}),
+        )
+    };
+    assert_eq!(
+        mv("k/1", &rev, 9, 0, 0, 0).unwrap_err(),
+        "no lane 9; read the board again with board_read"
+    );
+    assert_eq!(
+        mv("k/2", &rev, 0, 5, 1, 0).unwrap_err(),
+        "no card 5 in lane 0; read the board again with board_read"
+    );
+    assert_eq!(
+        mv("k/3", &rev, 0, 0, 7, 0).unwrap_err(),
+        "no lane 7; read the board again with board_read"
+    );
+    assert_eq!(
+        mv("k/4", &rev, 0, 0, 0, 0).unwrap_err(),
+        "the change leaves the note as it is"
+    );
+    assert_eq!(
+        dispatch(&d, "board_move_card", "k/5", json!({"path": "Plain.md", "rev": rev, "from_lane": 0, "from_card": 0, "to_lane": 1, "to_card": 0})).unwrap_err(),
+        "that note is not a Kanban board"
+    );
+    // The board changes after it was read: the move is refused, nothing is proposed.
+    d.append(id, "- [ ] Late\n");
+    let stale =
+        "the board changed since it was read; call board_read again and use the rev it gives";
+    assert_eq!(mv("k/6", &rev, 0, 0, 1, 0).unwrap_err(), stale);
+    assert_eq!(proposals(&d).len(), 0);
+}
+
+#[test]
+fn a_replayed_task_set_status_returns_the_first_proposal() {
+    let env = env(0x6b67);
+    let mut d = Device::new(&env, Backend::Memory);
+    d.create("Plan.md", TASKS);
+    d.settle();
+    replays(
+        &mut d,
+        "task_set_status",
+        json!({"path": "Plan.md", "line": 3, "text": "call Ana 📅 2026-12-10 ⏫ #work", "status": "x"}),
+        json!({"path": "Plan.md", "line": 3, "text": "call Ana 📅 2026-12-10 ⏫ #work", "status": "-"}),
+        // The task is done now: a new call would be a no-op.
+        |d| {
+            assert!(
+                d.text(d.id("Plan.md"))
+                    .contains("- [x] call Ana 📅 2026-12-10 ⏫ #work\n- [ ]")
+            );
+        },
+    );
+}
+
+#[test]
+fn a_replayed_board_move_card_returns_the_first_proposal() {
+    let env = env(0x6b68);
+    let mut d = Device::new(&env, Backend::Memory);
+    d.create("Board.md", BOARD);
+    d.settle();
+    let rev = rev_of_output(&ok(&d, "board_read", "k/r", json!({"path": "Board.md"})));
+    replays(
+        &mut d,
+        "board_move_card",
+        json!({"path": "Board.md", "rev": rev, "from_lane": 0, "from_card": 0, "to_lane": 1, "to_card": 0}),
+        json!({"path": "Board.md", "rev": rev, "from_lane": 0, "from_card": 0, "to_lane": 2, "to_card": 0}),
+        // The board has another rev now: a new call would be refused as stale.
+        |d| assert_eq!(lanes(&d.text(d.id("Board.md")))[1].1[0].0, "Write"),
+    );
+}
+
+#[test]
+fn the_new_reads_replay_to_the_same_answer_also_after_a_restart() {
+    let env = env(0x6b69);
+    let mut d = Device::new(&env, Backend::Memory);
+    d.create("Plan.md", TASKS);
+    d.create("Board.md", BOARD);
+    d.settle();
+    let calls = [
+        ("tasks_list", json!({"status": "todo"})),
+        ("board_read", json!({"path": "Board"})),
+        ("vault_query", json!({"query": "call"})),
+    ];
+    let first: Vec<ToolOutput> = calls
+        .iter()
+        .enumerate()
+        .map(|(i, (n, a))| ok(&d, n, &format!("run/2/1/{i}"), a.clone()))
+        .collect();
+    d.restart();
+    for (i, (n, a)) in calls.iter().enumerate() {
+        assert_eq!(
+            ok(&d, n, &format!("run/2/1/{i}"), a.clone()),
+            first[i],
+            "{n} after a restart"
+        );
+    }
+    assert_eq!(proposals(&d).len(), 0);
 }

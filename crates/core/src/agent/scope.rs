@@ -4,8 +4,8 @@
 use core::fmt;
 
 use crate::api::{
-    DirListing, ErrorCode, FileEntry, FileId, LinkRef, LinkTarget, ProposedEdit, Resolution,
-    SearchHit, VaultPath,
+    DirListing, ErrorCode, FileEntry, FileId, LinkRef, LinkTarget, ProposedEdit, QueryReply,
+    QueryRequest, Resolution, SearchHit, TaskRow, VaultPath,
 };
 use crate::error::{Error, Target};
 use crate::vault::{CallKey, MAX_EDITS, MAX_HUNKS, MAX_NOTE_BYTES, Vault};
@@ -112,6 +112,13 @@ impl ToolError {
             ErrorCode::KeyReused => {
                 "this tool call was made before with other arguments".to_owned()
             }
+            ErrorCode::TaskChanged => "no task with that line number and text is in the note \
+                now; read the tasks again with tasks_list"
+                .to_owned(),
+            ErrorCode::BoardChanged => "the board changed since it was read; call board_read \
+                again and use the rev it gives"
+                .to_owned(),
+            ErrorCode::NotABoard => "that note is not a Kanban board".to_owned(),
             ErrorCode::ReadOnlyVault => "the vault is read-only".to_owned(),
             other => format!("the call failed ({other})"),
         };
@@ -346,6 +353,34 @@ impl ToolScope {
         hits.retain(|h| !h.path.is_hidden());
         hits.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
         Ok(hits)
+    }
+
+    /// Every task of the vault with its fields, hidden paths removed.
+    pub(crate) async fn task_rows(&self) -> Result<Vec<TaskRow>, ToolError> {
+        let mut rows = self
+            .vault
+            .task_rows()
+            .await
+            .map_err(|e| ToolError::from_core(&e))?;
+        rows.retain(|r| !r.path.is_hidden());
+        Ok(rows)
+    }
+
+    /// Runs a query of the search language, hidden paths removed from the hits. Asks for
+    /// more than `limit` so that hits under hidden paths do not use up the limit.
+    pub(crate) async fn query(&self, mut request: QueryRequest) -> Result<QueryReply, ToolError> {
+        let limit = request.limit;
+        request.limit = limit.saturating_mul(4).clamp(limit, 500);
+        let mut reply = self
+            .vault
+            .query(request)
+            .await
+            .map_err(|e| ToolError::from_core(&e))?;
+        if let QueryReply::Hits { hits, .. } = &mut reply {
+            hits.retain(|h| !h.path.is_hidden());
+            hits.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
+        }
+        Ok(reply)
     }
 
     /// The links to a note from other notes, hidden paths removed.

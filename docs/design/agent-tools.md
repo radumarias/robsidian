@@ -102,7 +102,7 @@ Through `ToolScope`, and only for paths a tool may reach (decision 5):
 | Search | `Vault::search`, hidden paths removed | P3-06b (`vault_search`) |
 | Links, backlinks | The index queries of P1-04b, hidden paths removed | P3-06b (`vault_read`, view `metadata`) |
 | Tags, outline, tasks, aliases, properties | Parsed from the note's text with the same parser the index uses (`markdown::parse_note`), so no second read of the index | P3-06b (`vault_read`, view `metadata`) |
-| Tasks, boards and queries as tools of their own | The index queries of P1-04b and P5 | P5-08 |
+| Tasks, boards and queries as tools of their own | `Vault::task_rows`, the note's text parsed with `parse_board`, and `Vault::query`, hidden paths removed | P5-08 |
 
 A tool may not read:
 
@@ -684,6 +684,42 @@ lines, "Create note" and "Reject". A move shows both paths as a removed and an a
 markers, nothing is cut short, a summary is marked as the model's words. A stale card
 says why when accept is tried, and can be rejected. A proposed note belongs to no note, so
 the card is listed with "Other notes and new notes", on request.
+
+## Tasks, boards and queries (P5-08)
+
+Five more tools, listed after the seven of P3-06b in `agent::TOOLS` (twelve in all). The
+code is `agent/work.rs`. The same rules hold: hidden paths are removed from every result,
+and the proposing tools never write.
+
+| Tool | Class | Arguments | What it does |
+|---|---|---|---|
+| `tasks_list` | read | `status` (`all`, `todo`, `done`), `due` (`any`, `before`, `after`, `on`, `none`) with `due_date`, `priority`, `tag`, `path`, `limit` (1 to 100, default 30) | `Vault::task_rows`, filtered as the Tasks panel filters (`todo` includes in progress, cancelled is in `all` only; a tag also matches its children). One line each: `path:line [status] text` |
+| `board_read` | read | `path` | The lanes and cards of a Kanban note, numbered from 0, and the board's `rev` |
+| `vault_query` | read | `query` (up to 1024 characters), `order`, `limit` (1 to 50, default 20), `match_case` | `Vault::query`, the search language. A query that does not parse is a tool error carrying the parser's messages |
+| `task_set_status` | keyed proposal | `path`, `line`, `text`, `status` (one character), `summary` | An edit of the one character between the task's brackets |
+| `board_move_card` | keyed proposal | `path`, `rev`, `from_lane`, `from_card`, `to_lane`, `to_card`, `summary` | An edit made of the board's own `move_card` text edits |
+
+**Proposals.** Neither tool has a new proposal kind: each builds its replacements from the
+note's text with the core's parsers (`parse_tasks`, `parse_board`), turns them into exact
+`old`/`new` pairs with `agent::anchor`, and goes through `propose_edit`, so the Review panel
+shows an ordinary edit diff and accept merges it as for any edit. Only the card's lines (or
+the status character, widened to its line) are in the hunks. Moving a card into a lane marked
+complete checks it, as in the board's own move.
+
+**Naming what to change.** A task is named by `path`, `line` and `text` as `tasks_list`
+gives them, the way `taskSetStatus` does; no task with that line and text now is `taskChanged`
+("read the tasks again with tasks_list"). A card is named by lane and card numbers and the
+`rev` `board_read` gave; a board whose text has changed since is `boardChanged`, a note that
+is no board is `notABoard`, and a lane or card that does not exist is refused with the
+board's own message. A change that leaves the note as it is is `editNoChange`. The tool does
+not run the Tasks plugin's completion rules (a done date, the next occurrence of a recurring
+task): it changes the character and nothing else.
+
+**Replay.** Both look the key up first, by the hash of the model's own arguments (`rev`
+included), before they read the note. A replay after a restart, after a crash, or once the
+user accepted the proposal returns the first proposal, although the line or the board is
+different now. The same key with other arguments is `keyReused`. The three reads are
+`ReplayClass::Read`.
 
 ## What never crosses
 
