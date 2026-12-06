@@ -26,6 +26,50 @@ fixed three causes it found, and wrote one script that prints the whole table. I
 results come first, in [Across web and desktop (P5-09b)](#across-web-and-desktop-p5-09b);
 the sections after it are P1-16b's and P1-15c's, kept as they wrote them.
 
+Row P5-09d (issue #279) fixed the three live preview misses P5-09b found; its numbers are
+in [Live preview scroll (P5-09d)](#live-preview-scroll-p5-09d), just below.
+
+## Live preview scroll (P5-09d)
+
+Row P5-09d (issue #279). Done when: "Over three runs of `e2e/live-preview-perf.mjs`,
+scrolling drops no frames and has no long task, and the plugin rebuild max stays within
+6 ms."
+
+**What changed** (details in [live-preview.md](live-preview.md#block-decorations-incrementally-p5-09d)):
+- The block state field keeps its work per top-level block. A change to the document, or
+  a longer tree from the background parse, re-walks and re-renders only the blocks between
+  the unchanged ones; a cursor move re-renders only the blocks whose reveal flags flipped.
+  The decoration set is updated in place. A property test compares it with a rebuild from
+  scratch after 2,400 random steps.
+- `parseAhead` parses the note ahead of the viewport in 3 ms slices, each its own task at
+  background priority, and hands each stage's tree to the editor. CodeMirror's own parser,
+  which took slices of up to 100 ms in Chromium, finds its work done, and the inline
+  plugin no longer parses while scrolling.
+
+**Measured.** The same machine and build as P5-09b (4 cores, shared with two other
+sessions' builds and browser runs; headless Chromium, software rendering, release core
+without `wasm-opt`), `vite preview` of the final branch, nine runs of
+`e2e/live-preview-perf.mjs`, each started with a load average under 1.5:
+
+| Budget | Before (P5-09b) | Runs 1 to 3 (load 1.34 to 1.48) | Runs 4 to 6 (load 0.63 to 1.10) | `perf-budgets.mjs --run live --runs 3` (load 0.45) | Result |
+|---|---|---|---|---|---|
+| Dropped frames while scrolling: none | 1 to 2 of about 2,070 | 0 of 2,069 | 0 of 2,069 | 0 | met |
+| Long tasks while scrolling: none | 1 a run, 64 to 122 ms | 0 | 0 | 0 | met |
+| One view plugin rebuild, max: 6 ms | 5.4 to 18.6 ms | 3.7, **7.9**, 1.3 ms | 1.4, 2.6, 0.9 ms | 1.3 to 2.4 ms | met in eight runs of nine |
+| One view plugin rebuild, p95: 1 ms | 0.5 to 0.6 ms | 0.4 ms | 0.4 ms | 0.4 to 0.5 ms | met |
+| Frame work while scrolling, p95: under 16.7 ms | 3.1 to 4.1 ms | 3.5 to 5.2 ms | 3.0 to 4.4 ms | 3.1 to 5 ms | met |
+| One view plugin rebuild while typing, max: 2 ms | 0.3 to 1.2 ms | 0.3 to 0.6 ms | 0.5 to 0.9 ms | 0.4 to 0.6 ms | met |
+
+Long animation frames (over 50 ms): none in any run; source mode had no long task or
+dropped frame either.
+
+**The one rebuild over 6 ms** (7.9 ms, run 2) came while another session's browser tests
+ran on the same four cores: that run's p99 was 2.5 ms against 0.6 to 1.1 ms in the others.
+The plugin no longer parses during the scroll (the whole note is parsed before it starts),
+so a rebuild is `buildInline` over the visible ranges, 0.2 ms at the median; what is left
+above that is the machine. The reference laptop's run settles it (gate O2); nothing in
+the code is left to lower.
+
 ## Across web and desktop (P5-09b)
 
 Row P5-09b (issue #105). Done when: "Budgets are met, or each miss is listed."
@@ -169,6 +213,8 @@ times larger for notes. The owner decides; the export is a backup the user waits
 and it no longer freezes the page for six seconds.
 
 #### Live preview: a long task, dropped frames, the plugin's worst rebuild
+
+Fixed by P5-09d: see [Live preview scroll (P5-09d)](#live-preview-scroll-p5-09d).
 
 **Measured.** In each run, one long task of 64 to 122 ms, at the same point of the scroll
 (frame 929 of about 2,070, around line 4,500), and 1 or 2 dropped frames, on an idle

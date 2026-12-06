@@ -22,8 +22,11 @@ function lineFor(cls: string): Decoration {
   return d;
 }
 
-/** Collects what renderers add. One per build; `revealed` is set before each render call. */
-class Collector implements RenderContext {
+/**
+ * Collects what renderers add. One per build; `revealed` is set before each render call, and
+ * pushed to `flags` when the caller keeps them.
+ */
+export class Collector implements RenderContext {
   readonly ranges: Range<Decoration>[] = [];
   revealed = false;
   current = "";
@@ -31,6 +34,7 @@ class Collector implements RenderContext {
   constructor(
     readonly state: EditorState,
     readonly kind: RendererKind,
+    readonly flags?: boolean[],
   ) {}
 
   touches(from: number, to: number): boolean {
@@ -79,6 +83,7 @@ class Collector implements RenderContext {
   run(r: ResolvedRenderer, node: SyntaxNodeRef): boolean {
     this.current = r.renderer.name;
     this.revealed = isRevealed(r.reveal, this.state, node.from, node.to);
+    this.flags?.push(this.revealed);
     return r.renderer.render(node, this) !== false;
   }
 
@@ -120,6 +125,39 @@ export interface BlockItem {
 }
 
 /**
+ * Decides, node by node, which nodes are block items and whether the walk goes inside. Node
+ * types are looked up once, not per node.
+ */
+export class BlockMatcher {
+  private readonly types = new Map<NodeType, { list: readonly ResolvedRenderer[] | undefined; select: boolean; stop: boolean }>();
+  private readonly deep: boolean;
+
+  constructor(
+    readonly registry: RendererRegistry,
+    readonly doc?: Text,
+  ) {
+    this.deep = registry.scanInline;
+  }
+
+  /** Adds the node to `items` if a renderer takes it; returns whether to visit its children. */
+  visit(node: SyntaxNodeRef, items: BlockItem[]): boolean {
+    let t = this.types.get(node.type);
+    if (!t) {
+      const list = this.registry.block.get(node.name);
+      t = { list, select: !!this.doc && !!list?.some((r) => r.renderer.select), stop: !this.deep && node.type.is("LeafBlock") };
+      this.types.set(node.type, t);
+    }
+    if (t.list) {
+      const doc = this.doc;
+      // A renderer with a `select` keeps only the nodes it accepts.
+      const list = t.select && doc ? t.list.filter((r) => !r.renderer.select || r.renderer.select(node, doc)) : t.list;
+      if (list.length) items.push({ node: node.node, renderers: list });
+    }
+    return !t.stop;
+  }
+}
+
+/**
  * Every node of the document that has a block renderer. The walk skips the inside of leaf
  * blocks (paragraphs, headings, code) unless a renderer asked for `scanInline`, so it costs
  * about one step per block, not per character run.
@@ -127,25 +165,8 @@ export interface BlockItem {
 export function collectBlocks(tree: Tree, registry: RendererRegistry, doc?: Text): BlockItem[] {
   const items: BlockItem[] = [];
   if (registry.block.size === 0) return items;
-  const deep = registry.scanInline;
-  // Per node type: its renderers, and whether to stop at it. Looked up once per type, not per node.
-  const types = new Map<NodeType, { list: readonly ResolvedRenderer[] | undefined; select: boolean; stop: boolean }>();
-  tree.iterate({
-    enter: (node) => {
-      let t = types.get(node.type);
-      if (!t) {
-        const list = registry.block.get(node.name);
-        t = { list, select: !!doc && !!list?.some((r) => r.renderer.select), stop: !deep && node.type.is("LeafBlock") };
-        types.set(node.type, t);
-      }
-      if (t.list) {
-        // A renderer with a `select` keeps only the nodes it accepts.
-        const list = t.select && doc ? t.list.filter((r) => !r.renderer.select || r.renderer.select(node, doc)) : t.list;
-        if (list.length) items.push({ node: node.node, renderers: list });
-      }
-      return t.stop ? false : undefined;
-    },
-  });
+  const matcher = new BlockMatcher(registry, doc);
+  tree.iterate({ enter: (node) => (matcher.visit(node, items) ? undefined : false) });
   return items;
 }
 
