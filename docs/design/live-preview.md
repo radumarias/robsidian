@@ -65,14 +65,22 @@ once. It asks for the tree up to the end of the viewport with `ensureSyntaxTree`
 5 ms budget; if parsing is not done by then it uses the tree it has, and the language's
 background parse triggers the next rebuild.
 
-The **block state field** keeps a list of the nodes that have a block renderer. The list
-is collected again when the document, tree, mode or registry changes; the walk does not
-enter leaf blocks (paragraphs, headings, code, tables), so it takes about one step per
+The **block state field** keeps the nodes that have a block renderer, grouped by the
+top-level block they are in, with each group's reveal flags and decorations. The walk does
+not enter leaf blocks (paragraphs, headings, code, tables), so it takes about one step per
 block. A block renderer can set `scanInline` to be looked for inside leaf blocks too,
-which an embed alone on its line needs. A selection change only re-evaluates each
-item's reveal flag and rebuilds the set when a flag flipped, so moving the cursor through
-ordinary text costs a comparison per block item. With no block renderer registered the
-field does nothing.
+which an embed alone on its line needs. A change to the document or a longer syntax tree
+re-walks and re-renders only the top-level blocks it reached, and a selection change only
+the groups whose reveal flags flipped (see
+[Block decorations, incrementally](#block-decorations-incrementally-p5-09d)). The mode,
+the registry and `refreshLivePreview` rebuild everything. With no block renderer
+registered the field does nothing.
+
+A block renderer's output may depend only on its node, the text of the lines the node is
+on, its reveal flag, and state that comes with `refreshLivePreview`. It must not read
+other blocks, or the selection beyond `revealed`, and its decorations stay on its block's
+lines; a renderer that breaks the last rule makes the field rebuild everything on every
+change, as it did before P5-09d.
 
 **Widgets** extend `LivePreviewWidget`: two widgets of the same class with the same `key`
 are equal, so a rebuilt decoration set keeps the existing DOM instead of calling `toDOM`
@@ -153,6 +161,61 @@ which runs after the frame's rendering.
 The numbers above are from headless Chromium in a 4-core Xeon container with software
 rendering. They are not the reference laptop's. The row is signed off by running the
 script there: `pnpm --filter web build && node e2e/live-preview-perf.mjs`.
+
+## Block decorations, incrementally (P5-09d)
+
+P5-09b found that each tree CodeMirror's background parse handed over made the block field
+walk the whole note again and rebuild every block decoration: 18 ms on the 10,000-line
+note, inside the long task of the scroll. The field (`blocks.ts`) now keeps its work per
+top-level block.
+
+- **Groups.** The unit is a top-level block of the tree, a child of `Document` (the
+  balancing nodes Lezer adds are looked through). A block that holds block items is a
+  group: its items, as offsets from the block's start, its reveal flags, and the extent of
+  its decorations.
+- **What a transaction re-renders.** When the document or the tree changed, the top-level
+  blocks of the old and new trees are compared from both ends. A block is kept when its
+  subtree is the same object, at the same (mapped) place, on lines no change touched;
+  Lezer reuses the subtrees of the blocks a change does not reach, so this keeps every
+  block but the ones near the edit, and, for a longer tree, every block it already had but
+  the last one or two. The blocks between the kept ones are walked and rendered. The
+  decoration set is mapped through the change and updated in place (`RangeSet.update`
+  with a filter over the changed window), so its chunks outside the window are shared
+  with the old set and CodeMirror's comparison skips them.
+- **Reveal flags.** Every reveal rule asks whether a selection range touches the node or
+  its lines, so only a group that an old or new selection range touches can flip. Those
+  groups are checked and, if a flag flipped, rendered again on their own.
+- **Proof, or a rebuild.** A kept group's decorations are equal to a fresh render only if
+  they stay on the lines of its block, and the window that is filtered must hold no other
+  group's decorations. Both are checked on every update; when either fails, the field
+  rebuilds from scratch, so a renderer that breaks the contract is slower, not wrong.
+- **Checks.** `blocks.test.ts` compares the field with a rebuild from scratch after each of
+  2,400 random steps over 40 seeded notes: edits that open and close fences, tables,
+  callouts, math and lists, two changes at once, selections, longer trees and mode
+  switches. It also checks that the groups before an edit are the same objects after it,
+  and that a longer tree keeps the groups it had. A bug seeded in the reveal check (one candidate group skipped) fails it
+  within a few steps.
+
+Measured in Node (vitest) on the 10,000-line note of `live-preview-perf.mjs`, fully
+parsed (`LP_BENCH=1 pnpm exec vitest run src/editor/livepreview/blocks.test.ts`): a rebuild
+from scratch, which every keystroke and every new tree cost before, takes 7.4 ms; a
+keystroke in the middle of the note, the whole transaction with CodeMirror's re-parse,
+1.35 ms (median of 21; max 2.5 ms); a cursor move across the note 0.07 ms.
+
+## Parsing ahead (P5-09d)
+
+`parse.ts` adds `parseAhead` to `livePreview()`: a view plugin that parses the note ahead of
+the viewport with `ensureSyntaxTree`, 3 ms at a time, each slice its own task
+(`scheduler.postTask` at background priority where the browser has it, so rendering and
+input go first; `setTimeout` elsewhere). When a stage is parsed it hands the tree to the
+editor with an empty transaction, as CodeMirror's `forceParsing` does. The stages end
+20,000, 100,000 and 1,000,000 characters past the viewport: the lines in view get their
+block widgets soon, CodeMirror's own parser, which goes 100,000 characters ahead, finds
+its work done, and a scroll through any usual note never reaches unparsed text.
+
+`requestIdleCallback` was tried first: when the page is idle Chromium runs one callback per
+50 ms idle period, so 3 ms slices parsed at 6 percent of the time, and longer ones would
+block input for as long.
 
 ## How the next rows plug in
 
@@ -294,14 +357,13 @@ screenshots with `e2e/snapshots/` (`E2E_UPDATE_SNAPSHOTS=1` rewrites them).
   would be approximate.
 - An inline renderer cannot hide a line break; CodeMirror rejects that from a plugin. A
   node that needs it is a block renderer.
-- The block walk covers the whole document on every edit. At 1.4 ms for 10,000 lines that
-  is inside budget; if a later row's block renderers push it over, the fix is to map the
-  item list through the change and walk only the changed blocks.
-- The block walk and every block decoration are also rebuilt when only the syntax tree
-  grows, each time CodeMirror's background parse hands over a new tree: 18 ms on the
-  10,000-line note in P5-09b's profile, inside a 100 ms parse slice that Chromium allows
-  when no input is pending. That is the long task and the dropped frames of
-  [performance.md](performance.md#across-web-and-desktop-p5-09b).
+- Lezer reuses a block's subtree only when the parse can prove it unchanged; when it
+  cannot (an edit that opens a code fence re-parses the rest of the note), the field
+  re-renders every block after the edit, which is a full rebuild's cost.
+- CodeMirror's own parser still runs: 100 ms after a change it takes one slice of up to
+  100 ms if `parseAhead` has not yet reached 100,000 characters past the viewport. After
+  loading the 10,000-line note, three tries showed no long task in the next 1.5 s; a main
+  thread busy with other work during those 100 ms could still meet it once.
 - Revealing syntax shifts text while a mouse drag is selecting, as it does in Obsidian.
 - The end-to-end scripts reach the page's `EditorView` through `cmTile` on the content
   element, a CodeMirror internal (it is what `EditorView.findFromDOM` reads). A CodeMirror

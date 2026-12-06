@@ -23,7 +23,8 @@
 // notes): PERF_PROFILE=/some/dir keeps the browser profile there and fills it only once, so a
 // later run with the same folder measures at once. PERF_TRACE=1 prints, for the first open,
 // the core requests the page made before `Ready` and how long each waited for its reply.
-// Fails only on a clear regression: the limits below are several times today's numbers, so
+// Fails only on a clear regression: the limits below are several times today's numbers (the Wasm
+// ones are the budgets in scripts/wasm-budgets.mjs, set about 10 % above today's), so
 // a noisy machine does not fail it. It is not part of `pnpm e2e` (it takes minutes).
 import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
@@ -32,12 +33,13 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { brotliCompressSync, gzipSync } from "node:zlib";
+import { WASM_BUDGETS } from "../../../scripts/wasm-budgets.mjs";
 import assert from "node:assert/strict";
 
 const { chromium } = createRequire(import.meta.url)("playwright");
 const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, "../../..");
-const PORT = 4450;
+const PORT = Number(process.env.PERF_PORT ?? 4450);
 const url = process.env.E2E_URL ?? `http://127.0.0.1:${PORT}/`;
 const NOTES = Number(process.env.PERF_NOTES ?? 5000);
 const OPENS = Number(process.env.PERF_OPENS ?? 3);
@@ -59,9 +61,10 @@ const LIMITS = {
   outlineMs: 3_000,
   renameMs: 30_000,
   treeFrameP95Ms: 50,
-  wasmMemoryMb: 512,
+  wasmMemoryMb: WASM_BUDGETS.memoryMb, // the budget, scripts/wasm-budgets.mjs
   pageHeapMb: 256,
-  wasmBytesMb: 16,
+  wasmBytesMb: WASM_BUDGETS.rawMb,
+  wasmGzipMb: WASM_BUDGETS.gzipMb,
   exportMs: 300_000,
 };
 
@@ -643,7 +646,8 @@ const checks = [
   ["a tree scroll frame, p95", results.treeScroll.p95, LIMITS.treeFrameP95Ms],
   ["Wasm memory", results.memory.wasmMemoryMb ?? 0, LIMITS.wasmMemoryMb],
   ["page JS heap", results.memory.pageHeapMb ?? 0, LIMITS.pageHeapMb],
-  ["the Wasm module", results.wasm?.rawMb ?? 0, LIMITS.wasmBytesMb],
+  ["the Wasm module, raw", results.wasm?.rawMb ?? 0, LIMITS.wasmBytesMb],
+  ["the Wasm module, gzip", results.wasm?.gzipMb ?? 0, LIMITS.wasmGzipMb],
   ["an export as zip", results.export.ms, LIMITS.exportMs],
 ];
 const failed = checks.filter(([, got, limit]) => !(got <= limit));
