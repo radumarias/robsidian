@@ -105,6 +105,7 @@ fn classes_and_the_editor_host_subset_follow_the_note() {
             "readText",
             "readBytes",
             "readFileRange",
+            "readFiles",
             "metadata",
             "backlinks",
             "outgoingLinks",

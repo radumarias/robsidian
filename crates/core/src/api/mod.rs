@@ -34,7 +34,8 @@ pub use path::{PathKey, PathWarning, VaultPath};
 pub use properties::{NoteProperties, PropertyEntry, PropertyKind, PropertyOp};
 pub use proposal::{EditHunk, EditRequest, HunkState, ProposedChange, ProposedEdit, TextEdit};
 pub use protocol::{
-    ClientMessage, ControlMessage, FileList, ListedFile, Outcome, PROTOCOL_VERSION, Reply, Request,
+    ClientMessage, ControlMessage, FileBatch, FileList, FileRead, FileReadResult, ListedFile,
+    Outcome, PROTOCOL_VERSION, READ_FILES_MAX_BYTES, READ_FILES_MAX_COUNT, Reply, Request,
     RequestClass, RequestSpec, Role, ServerMessage, TabMessage, VaultSummary,
 };
 pub use query::{

@@ -48,11 +48,12 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::api::{
-    CoreError, DeleteMode, DirListing, DocSnapshot, ErrorCode, Event, FileEntry, FileId,
-    RenameOptions, StorageCaps, Timestamp, VaultInfo, VaultOptions, VaultPath, VaultState,
+    CoreError, DeleteMode, DirListing, DocSnapshot, ErrorCode, Event, FileBatch, FileEntry, FileId,
+    FileRead, FileReadResult, READ_FILES_MAX_BYTES, READ_FILES_MAX_COUNT, RenameOptions,
+    StorageCaps, Timestamp, VaultInfo, VaultOptions, VaultPath, VaultState,
 };
 use crate::env::{BoxFuture, Env, MaybeSend};
-use crate::error::{Error, Result};
+use crate::error::{Error, Result, Target};
 use crate::storage::{SqliteStorage, SqliteVault, StateStore, Storage};
 
 pub use doc::{DocEventStream, DocSession};
@@ -572,6 +573,72 @@ impl Vault {
                     }
                 }
                 Ok(cx.files().read_range(&path, offset, u64::from(len)).await?)
+            })
+            .await
+    }
+
+    /// Many [`read_file_range`](Vault::read_file_range)s in one call (P5-09g): the reads are
+    /// served in order while their `len`s add up to at most [`READ_FILES_MAX_BYTES`] and
+    /// there are at most [`READ_FILES_MAX_COUNT`]; the batch has one result for each read
+    /// served, and the caller asks again for the rest. The bound on the core's heap is the
+    /// one of a single range. A read with a `len` over the byte cap fails alone, serves
+    /// nothing and uses none of the allowance. A missing file, a folder, or a failing read
+    /// fails its own entry only. Pending edits are written first, once.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Closed`], or the flush's error. Everything else is per entry.
+    pub async fn read_files(&self, reads: Vec<FileRead>) -> Result<FileBatch> {
+        self.inner.check_open()?;
+        self.inner
+            .run(move |cx| async move {
+                {
+                    let mut m = cx.lock_model().await;
+                    if flush::pending(&m) {
+                        flush::flush_all(&cx, &mut m).await?;
+                    }
+                }
+                // Which reads are served, and which of those are over the cap.
+                let mut served = 0;
+                let mut budget = u64::from(READ_FILES_MAX_BYTES);
+                let mut asks: Vec<(VaultPath, u64, u64)> = Vec::new();
+                let mut too_big = Vec::new();
+                for read in reads.iter().take(READ_FILES_MAX_COUNT) {
+                    let len = u64::from(read.len);
+                    if len > u64::from(READ_FILES_MAX_BYTES) {
+                        too_big.push(served);
+                    } else if len > budget {
+                        break;
+                    } else {
+                        budget -= len;
+                        asks.push((read.path.clone(), read.offset, len));
+                    }
+                    served += 1;
+                }
+                let (bytes, results) = cx.files().read_ranges(&asks).await;
+                let mut results = results.into_iter();
+                let mut batch = FileBatch {
+                    results: Vec::with_capacity(served),
+                    bytes,
+                };
+                for (i, read) in reads.iter().take(served).enumerate() {
+                    let outcome = if too_big.contains(&i) {
+                        Err(Error::Invalid {
+                            code: ErrorCode::BadMessage,
+                            target: Target::Path(read.path.clone()),
+                        })
+                    } else {
+                        results.next().unwrap_or(Ok(0)).map_err(Error::from)
+                    };
+                    batch.results.push(match outcome {
+                        Ok(len) => FileReadResult { len, error: None },
+                        Err(e) => FileReadResult {
+                            len: 0,
+                            error: Some(CoreError::from(e)),
+                        },
+                    });
+                }
+                Ok(batch)
             })
             .await
     }

@@ -13,8 +13,9 @@ use super::samples::{epoch, path};
 use super::{Dispatcher, Host, RegistryRow, RegistryStatus};
 use crate::api::{
     ClientMessage, CoreError, DeleteMode, EntryKind, ErrorCode, ErrorKind, Event, FileEntry,
-    FileId, Outcome, RenameOptions, Reply, Request, RequestId, ServerMessage, StorageSpec,
-    SubscriptionId, Timestamp, VaultId, VaultOptions, VaultSummary,
+    FileId, FileRead, Outcome, READ_FILES_MAX_BYTES, READ_FILES_MAX_COUNT, RenameOptions, Reply,
+    Request, RequestId, ServerMessage, StorageSpec, SubscriptionId, Timestamp, VaultId,
+    VaultOptions, VaultSummary,
 };
 use crate::env::{BoxFuture, Env, ManualEnv};
 use crate::error::{Error, Result};
@@ -748,6 +749,168 @@ fn files_are_read_in_ranges_by_path() {
         .0,
         ErrorKind::Invalid
     );
+}
+
+/// How a batched read went: its bytes, or its error's kind and code.
+type ReadOutcome = (u32, Option<(ErrorKind, ErrorCode)>);
+
+/// `readFiles` of `reads`: the results and the bytes.
+fn read_files(f: &mut Fixture, reads: &[(&str, u64, u32)]) -> (Vec<ReadOutcome>, Vec<u8>) {
+    let reads = reads
+        .iter()
+        .map(|&(p, offset, len)| FileRead {
+            path: path(p),
+            offset,
+            len,
+        })
+        .collect();
+    match f.ok(Request::ReadFiles { reads }) {
+        Reply::FileBatch { value } => (
+            value
+                .results
+                .iter()
+                .map(|r| (r.len, r.error.as_ref().map(|e| (e.kind(), e.fields().code))))
+                .collect(),
+            value.bytes,
+        ),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn many_files_are_read_in_one_request() {
+    let mut f = Fixture::new();
+    let vault = f.create("V");
+    f.open(vault.vault_id).unwrap();
+    f.ok(Request::CreateFolder {
+        path: path(".obsidian"),
+    });
+    let data: Vec<u8> = (0..=255u8).cycle().take(10_000).collect();
+    f.entry(Request::WriteFile {
+        path: path(".obsidian/app.json"),
+        bytes: data.clone(),
+        overwrite: false,
+        modified: None,
+    });
+    for (p, text) in [("a.md", "hello"), ("b.md", "world!"), ("empty.md", "")] {
+        f.entry(Request::CreateNote {
+            path: path(p),
+            text: text.into(),
+        });
+    }
+    // Packed in order; a range, a read past the end, and a dot-folder's file.
+    let (results, bytes) = read_files(
+        &mut f,
+        &[
+            ("a.md", 0, 6),
+            ("b.md", 1, 3),
+            ("empty.md", 0, 1),
+            ("a.md", 99, 3),
+            (".obsidian/app.json", 9_990, 100),
+        ],
+    );
+    assert_eq!(
+        results,
+        [(5, None), (3, None), (0, None), (0, None), (10, None)]
+    );
+    let mut want = b"helloorl".to_vec();
+    want.extend(&data[9_990..]);
+    assert_eq!(bytes, want);
+    // No reads, no results.
+    assert_eq!(read_files(&mut f, &[]), (vec![], vec![]));
+    // A missing file or a folder fails its own entry; the others are served.
+    let (results, bytes) = read_files(
+        &mut f,
+        &[
+            ("a.md", 0, 5),
+            ("missing.md", 0, 4),
+            (".obsidian", 0, 4),
+            ("b.md", 0, 6),
+        ],
+    );
+    assert_eq!(
+        results,
+        [
+            (5, None),
+            (0, Some((ErrorKind::NotFound, ErrorCode::File))),
+            (0, Some((ErrorKind::Invalid, ErrorCode::IsADirectory))),
+            (6, None),
+        ]
+    );
+    assert_eq!(bytes, b"helloworld!");
+    // A file read at its listed size changed meanwhile: it is read as it is now, or fails
+    // alone if it is gone.
+    let listed = read_files(&mut f, &[("a.md", 0, 6), ("b.md", 0, 7)]);
+    assert_eq!(listed.1, b"helloworld!");
+    f.entry(Request::WriteFile {
+        path: path("a.md"),
+        bytes: b"changed meanwhile".to_vec(),
+        overwrite: true,
+        modified: None,
+    });
+    let id = f.id_for("b.md").unwrap();
+    f.ok(Request::Delete {
+        id,
+        mode: DeleteMode::Permanent,
+    });
+    let (results, bytes) = read_files(&mut f, &[("a.md", 0, 6), ("b.md", 0, 7), ("a.md", 8, 99)]);
+    assert_eq!(
+        results,
+        [
+            (6, None),
+            (0, Some((ErrorKind::NotFound, ErrorCode::File))),
+            (9, None)
+        ]
+    );
+    assert_eq!(bytes, b"changemeanwhile");
+}
+
+#[test]
+fn a_batch_of_reads_is_capped_by_bytes_and_by_count() {
+    let mut f = Fixture::new();
+    let vault = f.create("V");
+    f.open(vault.vault_id).unwrap();
+    let cap = READ_FILES_MAX_BYTES;
+    let big: Vec<u8> = (0..=255u8).cycle().take(cap as usize).collect();
+    for p in ["one.bin", "two.bin"] {
+        f.entry(Request::WriteFile {
+            path: path(p),
+            bytes: big.clone(),
+            overwrite: false,
+            modified: None,
+        });
+    }
+    f.entry(Request::CreateNote {
+        path: path("s.md"),
+        text: "small".into(),
+    });
+    // The sum of the lens decides, not the bytes read: the first takes the whole allowance,
+    // so the rest wait for the caller's next request.
+    let (results, bytes) = read_files(&mut f, &[("one.bin", 0, cap), ("s.md", 0, 5)]);
+    assert_eq!(results, [(cap, None)]);
+    assert_eq!(bytes, big);
+    // Two reads that fit together are served together, and one that does not stops the
+    // batch, with the reads after it, though a later one would have fitted.
+    let (results, _) = read_files(
+        &mut f,
+        &[("s.md", 0, cap - 10), ("two.bin", 0, 11), ("s.md", 0, 5)],
+    );
+    assert_eq!(results, [(5, None)]);
+    // A read over the cap fails alone and takes none of the allowance.
+    let (results, bytes) = read_files(&mut f, &[("one.bin", 0, cap + 1), ("s.md", 0, 5)]);
+    assert_eq!(
+        results,
+        [
+            (0, Some((ErrorKind::Invalid, ErrorCode::BadMessage))),
+            (5, None)
+        ]
+    );
+    assert_eq!(bytes, b"small");
+    // At most READ_FILES_MAX_COUNT reads are served.
+    let many: Vec<(&str, u64, u32)> = vec![("s.md", 0, 5); READ_FILES_MAX_COUNT + 10];
+    let (results, bytes) = read_files(&mut f, &many);
+    assert_eq!(results.len(), READ_FILES_MAX_COUNT);
+    assert_eq!(bytes.len(), 5 * READ_FILES_MAX_COUNT);
 }
 
 #[test]

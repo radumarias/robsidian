@@ -135,6 +135,35 @@ pub trait Storage: MaybeSend + MaybeSync + 'static {
         })
     }
 
+    /// [`read_range`](Storage::read_range) for each of `reads`, in order: the bytes of the
+    /// ones that succeeded, one after another in one buffer, and for each read how many
+    /// bytes it took from it, or why it failed (a missing file fails only its own entry).
+    /// Default: one `read_range` after another. A backend that pays a hop for each read (the
+    /// browser's database sits behind a worker's queue) answers them all in one (P5-09g).
+    #[allow(
+        clippy::type_complexity,
+        reason = "one buffer and one result for each read"
+    )]
+    fn read_ranges<'a>(
+        &'a self,
+        reads: &'a [(VaultPath, u64, u64)],
+    ) -> BoxFuture<'a, (Vec<u8>, Vec<Result<u32, StorageError>>)> {
+        Box::pin(async move {
+            let mut bytes = Vec::new();
+            let mut results = Vec::with_capacity(reads.len());
+            for (path, offset, len) in reads {
+                results.push(match self.read_range(path, *offset, *len).await {
+                    Ok(data) => {
+                        bytes.extend_from_slice(&data);
+                        Ok(u32::try_from(data.len()).unwrap_or(u32::MAX))
+                    }
+                    Err(e) => Err(e),
+                });
+            }
+            (bytes, results)
+        })
+    }
+
     /// A staged write for large files: chunks go out of sight and
     /// [`commit`](FileWriter::commit) checks `when` and publishes them atomically. Nothing
     /// is visible at the path or in `list` before the commit. Dropping the writer discards
