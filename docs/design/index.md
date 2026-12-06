@@ -74,6 +74,14 @@ Chosen: **a separate in-memory database, rebuilt at open**, for these reasons:
 What it costs: memory (33 MB for the synthetic vault's 13 MB of text, mostly the FTS5
 content and its index), and the rebuild on every open.
 
+The connection is opened with SQLite's query planner stability guarantee
+(`SQLITE_DBCONFIG_ENABLE_QPSG`, P5-09h), as the storage's are, so that no plan depends on a
+bound value. Without it, a cached statement whose plan looked at one (the lookups by
+`name_key` and by link `key` in every apply, the query language's read of a note's tasks, and
+FTS5's own term lookups) was prepared again at every run, because rusqlite clears the
+bindings of each statement it returns to its cache. The cost and the numbers are in
+[performance.md, Statements prepared once (P5-09h)](performance.md#statements-prepared-once-p5-09h).
+
 The colocated write sketched in storage.md (`index::update(tx, ...)` inside the note's
 transaction) is therefore not used; storage.md now says so.
 

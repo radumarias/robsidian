@@ -7,6 +7,7 @@
 )]
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "tests")]
 
+mod agent_tools;
 mod attachments;
 mod deletes;
 mod extra;

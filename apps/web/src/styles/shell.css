@@ -1551,6 +1551,11 @@ input {
   font-size: 0.85em;
   white-space: nowrap;
 }
+.rv-path {
+  margin-left: 6px;
+  font-family: var(--font-monospace, monospace);
+  overflow-wrap: anywhere;
+}
 .rv-actions {
   display: flex;
   flex-wrap: wrap;

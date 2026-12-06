@@ -426,6 +426,99 @@ fn read_q(conn: &Connection, path: &VaultPath) -> Result<Vec<u8>, StorageError> 
     chunks(conn, row.id, 0, i64::MAX, size)
 }
 
+/// Reads of many paths in a row (P5-09g): the folders already walked are remembered, and a file's
+/// row and the chunks of the range come in one statement, so a file costs one query, not one for
+/// each segment of its path and one for its chunks.
+///
+/// The statement is one of the batch's own, held for the batch, not taken from the connection's
+/// cache for each file. P5-09g made it so because a cached statement was prepared again after
+/// each run (5,000 times in an export, 116 of 176 ms in a profile of the worker); since P5-09h
+/// no statement is (`crate::sqlite_conn::configure`), and holding it still saves a cache
+/// lookup and a reset of the bindings for each file.
+struct Folders<'c> {
+    folders: std::collections::HashMap<String, i64>,
+    statement: rusqlite::Statement<'c>,
+}
+
+impl<'c> Folders<'c> {
+    fn new(conn: &'c Connection) -> Result<Self, StorageError> {
+        Ok(Self {
+            folders: std::collections::HashMap::new(),
+            statement: conn.prepare(
+                "SELECT e.kind, e.size, c.data FROM fs_entry e
+                 LEFT JOIN fs_chunk c ON c.entry = e.id AND c.seq BETWEEN ?3 AND ?4
+                 WHERE e.parent = ?1 AND e.name = ?2 ORDER BY c.seq",
+            )?,
+        })
+    }
+
+    fn read_range(
+        &mut self,
+        conn: &Connection,
+        path: &VaultPath,
+        offset: u64,
+        len: u64,
+    ) -> Result<Vec<u8>, StorageError> {
+        let path = path.as_str();
+        let (parent, name) = match path.rsplit_once('/') {
+            None => (ROOT, path),
+            Some((folder, name)) => {
+                let id = if let Some(&id) = self.folders.get(folder) {
+                    id
+                } else {
+                    match resolve(conn, folder)? {
+                        Found::Entry(row) if row.is_dir() => {
+                            self.folders.insert(folder.to_owned(), row.id);
+                            row.id
+                        }
+                        _ => return err(StorageErrorKind::NotFound),
+                    }
+                };
+                (id, name)
+            }
+        };
+        let chunk = CHUNK_BYTES as u64;
+        // Where the first chunk read starts in the file.
+        let base = offset / chunk * chunk;
+        let first = i64::try_from(offset / chunk).unwrap_or(i64::MAX);
+        let last =
+            i64::try_from(offset.saturating_add(len).saturating_sub(1) / chunk).unwrap_or(i64::MAX);
+        let mut rows = self.statement.query(params![parent, name, first, last])?;
+        let mut data = Vec::new();
+        let mut found = false;
+        while let Some(r) = rows.next()? {
+            if !found {
+                found = true;
+                if r.get::<_, i64>(0)? == KIND_DIR {
+                    return err(StorageErrorKind::IsADirectory);
+                }
+                let size = u64::try_from(r.get::<_, i64>(1)?).unwrap_or(0);
+                if offset >= size || len == 0 {
+                    return Ok(Vec::new());
+                }
+                let end = offset.saturating_add(len).min(size);
+                data.reserve(usize::try_from(end - base).unwrap_or(0));
+            }
+            if let rusqlite::types::ValueRef::Blob(b) = r.get_ref(2)? {
+                data.extend_from_slice(b);
+            }
+        }
+        if !found {
+            return err(StorageErrorKind::NotFound);
+        }
+        let end = offset.saturating_add(len);
+        let stop = usize::try_from(end - base)
+            .unwrap_or(usize::MAX)
+            .min(data.len());
+        let start = usize::try_from(offset - base)
+            .unwrap_or(usize::MAX)
+            .min(stop);
+        data.truncate(stop);
+        data.drain(..start);
+        Ok(data)
+    }
+}
+
 fn read_range_q(
     conn: &Connection,
     path: &VaultPath,
@@ -642,6 +735,40 @@ impl Storage for SqliteStorage {
     ) -> BoxFuture<'a, Result<Vec<u8>, StorageError>> {
         let path = path.clone();
         Box::pin(self.read_with(move |conn| read_range_q(conn, &path, offset, len)))
+    }
+
+    fn read_ranges<'a>(
+        &'a self,
+        reads: &'a [(VaultPath, u64, u64)],
+    ) -> BoxFuture<'a, (Vec<u8>, Vec<Result<u32, StorageError>>)> {
+        let reads = reads.to_vec();
+        Box::pin(async move {
+            // One hop to the database for all of them.
+            let n = reads.len();
+            let done = self
+                .read_with(move |conn| {
+                    let mut bytes = Vec::new();
+                    let mut folders = Folders::new(conn)?;
+                    let results = reads
+                        .iter()
+                        .map(|(path, offset, len)| {
+                            let data = folders.read_range(conn, path, *offset, *len)?;
+                            bytes.extend_from_slice(&data);
+                            Ok(u32::try_from(data.len()).unwrap_or(u32::MAX))
+                        })
+                        .collect::<Vec<_>>();
+                    Ok((bytes, results))
+                })
+                .await;
+            match done {
+                Ok(done) => done,
+                // A closed storage fails each read.
+                Err(e) => (
+                    Vec::new(),
+                    (0..n).map(|_| Err(StorageError::new(e.kind))).collect(),
+                ),
+            }
+        })
     }
 
     fn write<'a>(

@@ -828,6 +828,13 @@ CREATE TABLE fs_meta (key TEXT PRIMARY KEY, value) WITHOUT ROWID;
   `UNIQUE (parent, name)` index. P1-01b built no path-to-id cache, so nothing has to be
   undone on rollback; P1-16b adds one, updated after commit, only if the budgets need it.
   A recursive `list` is one recursive CTE.
+- **Plans do not depend on bound values** (P5-09h). Every connection (in memory, OPFS, and
+  natively the writer and the reader) is opened with SQLite's query planner stability
+  guarantee, `SQLITE_DBCONFIG_ENABLE_QPSG`. Without it, a statement whose plan looked at a
+  bound value was prepared again at every run, because rusqlite clears the bindings of each
+  statement it returns to its cache: the read of a file's chunks (`fs_chunk WHERE entry = ?1
+  ... ORDER BY seq`) was one of them. What the guarantee costs, and the numbers:
+  [performance.md, Statements prepared once (P5-09h)](performance.md#statements-prepared-once-p5-09h).
 - **`fs_meta`** holds `next_version`, `name_key_unicode` (the normalization and
   case-folding table versions) and `vault_id`. A new database has `PRAGMA user_version`
   1; the vault migrates it to 2 at open (see [`StateStore`](#statestore)).
@@ -938,6 +945,7 @@ Data crosses as bytes, through requests this note asks P0-05a to add:
 |---|---|---|
 | `ListFiles { dir: Option<VaultPath>, recursive: bool }` | `{ entries: { path, kind, size, modified }[] }` | Export: every file, tracked or not (`.obsidian/` has no `FileId`) |
 | `ReadFileRange { path, offset, len }` | `Bytes` | Export of any file, in ranges of a few MB |
+| `ReadFiles { reads: [{ path, offset, len }] }` (P5-09g) | `FileBatch { results: [{ len, error }], bytes }` | Export of small files, many to a request: served in order up to 2 MB of `len` and 512 reads, the rest asked again; an error is per entry |
 | `WriteFile { path, bytes, overwrite, modified: Timestamp \| null }` | `FileEntry` | Import of small files, keeping their time |
 | `WriteFileBegin { path, overwrite, modified }` | `{ upload: UploadId }` | Import of a large file onto `create_writer` |
 | `WriteFileChunk { upload, bytes }`, `WriteFileCommit { upload }`, `WriteFileAbort { upload }` | `Unit`, `FileEntry`, `Unit` | The same |
@@ -1153,7 +1161,7 @@ P1-16b's measurements, the misses and their owners are in
 | Outside edit to `StorageEvent` | | 500 ms | The debouncer window |
 | Peak Wasm memory above a warm SQLite page cache while reading or writing an attachment of any size | 4 MB | | Bounded by the chunk, flush and range size, not the file size: a writer flushes every 2 MB (`FLUSH_BYTES`), export reads 2 MB ranges (P1-15c). The page cache fills once and is not counted (P1-17 gate); P1-15c caps it at 4 MB on the browser connection (`sqlite-wasm-rs` defaults to 16 MB) |
 | Database size against the bytes of all files | at most 1.3 times | | Page and chunk overhead; checked by `perf_browser` on the 5,000-note vault: 16 KB pages and a rowid chunk table (P1-15c) |
-| Export throughput, worker to zip | 30 MB/s | | `ReadFileRange` in 2 MB ranges (P1-15c); small files read ahead, deflate sized to each file (P5-09b); deflate in a pool of Web Workers (P5-09c), with no main-thread task over 50 ms. Measured: see [performance.md](performance.md#export-in-web-workers-p5-09c) |
+| Export throughput, worker to zip | 30 MB/s | | `ReadFileRange` in 2 MB ranges (P1-15c); small files read ahead, deflate sized to each file (P5-09b); deflate in a pool of Web Workers (P5-09c), with no main-thread task over 50 ms; small files read many to a request, `ReadFiles` (P5-09g). Measured: see [performance.md](performance.md#batched-reads-for-export-p5-09g) |
 | Leader takeover until requests flow again | 250 ms plus the open | | P0-S1: 60 to 94 ms for the lock. Measured by P1-01d: 23 to 35 ms plus the open (`e2e/two-tabs.mjs`) |
 
 "Durable" in every row means the change survives a kill of the process. On the web an
@@ -1483,6 +1491,41 @@ order of the vault's listing, whichever worker finishes a file first.
   the export is run again from the listing with the page deflating, as before P5-09c: the
   same zip, slower, with a warning in the console. Failures of the core's reads are not
   retried. `e2e/export-zip.mjs` runs both fallbacks.
+
+## Changes made by P5-09g
+
+Export reads small files in batches. A new request, `ReadFiles { reads: [{ path, offset, len }] }`
+with reply `FileBatch { results: [{ len, error }], bytes }`, is `ReadFileRange` for many files
+in one round trip, and `Storage` has a `read_ranges` for it.
+
+- **The Wasm heap bound holds.** A batch is capped by the sum of its reads' `len` (2 MB, the
+  size of one export range: `READ_FILES_MAX_BYTES`) and by their number (512,
+  `READ_FILES_MAX_COUNT`). The reads are served in order; the first that does not fit stops the
+  batch and the reply has fewer results than reads, so the caller asks for the rest. A read with
+  a `len` over the byte cap fails alone (`invalid`/`badMessage`) and takes none of the
+  allowance: a file over 2 MB goes by `ReadFileRange`, as before. The bytes of the batch are
+  packed in one buffer as the storage reads them, so the core holds the batch's bytes once
+  (at most 2 MB, as for a range) and the reply is serialized from them; no per-file `Vec`
+  outlives its file.
+- **Errors are per file.** A missing file, a folder, or a failed read is that entry's `error`
+  (the `CoreError` `ReadFileRange` would have failed with); the other entries are served. A file
+  that changed between the listing and the read is read as it is: longer or shorter than listed,
+  which the export already handles (it asks one byte more than the listed size), or `notFound`
+  for that entry if it is gone. The request fails as a whole only when the vault is closed or the
+  flush of pending edits (the one `ReadFileRange` makes) fails.
+- **SQLite reads a batch in one hop.** `SqliteStorage::read_ranges` runs all of a batch's reads
+  in one call to the database, walks each folder once for the batch, and reads a file's row and
+  chunks with one prepared statement of the batch's own. The connection's statement cache was
+  not used for it because a cached statement was then prepared again at each run (5,251 of
+  5,252 runs in the browser; 116 of 176 ms of the worker's time in a profile). P5-09h stopped
+  that for every statement (the bullet on plans above); the batch keeps its own statement,
+  which still saves a cache lookup and a clearing of the bindings for each file.
+- **The page.** `FileBatcher` (`apps/web/src/export/vaultExport.ts`) turns the reads of one turn
+  of the event loop into `readFiles` requests within the same caps, cuts each reply into one
+  result per read (views of the reply's buffer, no copy), and asks again for what the core did
+  not serve. The zip writer sends its reads ahead in waves of up to half a window (1,024 files,
+  and still at most one range's bytes), so that a request carries hundreds of files. The page's
+  bounds are those of P5-09c.
 
 ## Advisor review
 

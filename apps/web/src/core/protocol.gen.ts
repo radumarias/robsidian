@@ -171,6 +171,21 @@ modified: Timestamp, };
 export type FileKind = "note" | "attachment";
 
 /**
+ * The reply to `ReadFiles`: one result for each read served, in order, and the bytes of the
+ * successful ones, one after another in one buffer. Fewer results than reads means the rest
+ * did not fit the caps: ask for them again.
+ */
+export type FileBatch = { 
+/**
+ * One for each read served.
+ */
+results: Array<FileReadResult>, 
+/**
+ * The bytes read, in the order of `results`; a failed read has none.
+ */
+bytes: Uint8Array, };
+
+/**
  * Files in storage, the reply to `ListFiles`.
  */
 export type FileList = { 
@@ -178,6 +193,37 @@ export type FileList = {
  * Files and folders, in path order.
  */
 entries: Array<ListedFile>, };
+
+/**
+ * One read of a [`Request::ReadFiles`]: what a `readFileRange` asks for.
+ */
+export type FileRead = { 
+/**
+ * The file.
+ */
+path: VaultPath, 
+/**
+ * Where to start, in bytes (≤ 2^53).
+ */
+offset: number, 
+/**
+ * How many bytes at most.
+ */
+len: number, };
+
+/**
+ * How one read of a [`FileBatch`] went.
+ */
+export type FileReadResult = { 
+/**
+ * How many bytes this read took from `bytes`; shorter than asked at the end of the
+ * file, 0 past it or on a failure.
+ */
+len: number, 
+/**
+ * Why it failed, as `readFileRange` would have; `null` when it did not.
+ */
+error: CoreError | null, };
 
 /**
  * One entry of a [`FileList`]. It has no `FileId`: untracked files are listed too.
@@ -1428,6 +1474,36 @@ summary: string | null, };
 export type HunkState = "open" | "stale" | "accepted" | "rejected";
 
 /**
+ * What a proposal changes. An `edit` is decided hunk by hunk (`ProposedEdit::hunks`); a
+ * `create` and a `move` are decided whole, and have no hunks (docs/design/agent-tools.md,
+ * "Create and move").
+ */
+export type ProposedChange = { "type": "edit" } | { "type": "create", 
+/**
+ * The new note's text.
+ */
+text: string, 
+/**
+ * `open`, or `stale` when the path is taken now; `accepted` or `rejected` once
+ * decided.
+ */
+state: HunkState, } | { "type": "move", 
+/**
+ * Where the note was when the move was proposed. The move applies only while it
+ * is still there.
+ */
+from: VaultPath, 
+/**
+ * Where it goes.
+ */
+to: VaultPath, 
+/**
+ * `open`, or `stale` when the note is no longer at `from` or `to` is taken now;
+ * `accepted` or `rejected` once decided.
+ */
+state: HunkState, };
+
+/**
  * An edit an agent tool proposed for one note. The note is not changed until the user
  * accepts it.
  */
@@ -1457,9 +1533,14 @@ summary: string | null,
  */
 hunks: Array<EditHunk>, 
 /**
- * Every hunk accepted or rejected.
+ * Every hunk accepted or rejected; for a create or a move, decided.
  */
-closed: boolean, };
+closed: boolean, 
+/**
+ * What the proposal changes: the text of a note (`edit`, the `hunks`), or a new note
+ * or a move, which have no hunks.
+ */
+change: ProposedChange, };
 
 /**
  * One exact replacement in a note's text: `old` must occur exactly once.
@@ -2093,7 +2174,11 @@ value: string, } | { "type": "bytes",
 /**
  * The bytes.
  */
-value: Uint8Array, } | { "type": "upload", 
+value: Uint8Array, } | { "type": "fileBatch", 
+/**
+ * The batch.
+ */
+value: FileBatch, } | { "type": "upload", 
 /**
  * Its id, for the chunks and the commit.
  */
@@ -2240,7 +2325,11 @@ offset: number,
 /**
  * How many bytes at most.
  */
-len: number, } | { "type": "createNote", 
+len: number, } | { "type": "readFiles", 
+/**
+ * The reads, in the order they are wanted.
+ */
+reads: Array<FileRead>, } | { "type": "createNote", 
 /**
  * Where.
  */
@@ -2444,7 +2533,31 @@ id: FileId,
 /**
  * The replacements, the text to append and the summary.
  */
-request: EditRequest, } | { "type": "proposal", 
+request: EditRequest, } | { "type": "proposeCreate", 
+/**
+ * Where the note goes.
+ */
+path: VaultPath, 
+/**
+ * Its text.
+ */
+text: string, 
+/**
+ * The model's own words about the change.
+ */
+summary: string | null, } | { "type": "proposeMove", 
+/**
+ * The note.
+ */
+id: FileId, 
+/**
+ * Where it goes.
+ */
+to: VaultPath, 
+/**
+ * The model's own words about the change.
+ */
+summary: string | null, } | { "type": "proposal", 
 /**
  * The proposal.
  */
@@ -2645,6 +2758,7 @@ export const REQUESTS = {
   readText: { reply: "text", class: "read", editorHost: true },
   readBytes: { reply: "bytes", class: "read", editorHost: false },
   readFileRange: { reply: "bytes", class: "read", editorHost: false },
+  readFiles: { reply: "fileBatch", class: "read", editorHost: false },
   createNote: { reply: "fileEntry", class: "write", editorHost: false },
   writeFile: { reply: "fileEntry", class: "write", editorHost: false },
   writeFileBegin: { reply: "upload", class: "write", editorHost: false },
@@ -2677,6 +2791,8 @@ export const REQUESTS = {
   properties: { reply: "noteProperties", class: "read", editorHost: false },
   propertyEdit: { reply: "noteProperties", class: "write", editorHost: false },
   proposeEdit: { reply: "proposedEdit", class: "write", editorHost: false },
+  proposeCreate: { reply: "proposedEdit", class: "write", editorHost: false },
+  proposeMove: { reply: "proposedEdit", class: "write", editorHost: false },
   proposal: { reply: "proposedEdit", class: "read", editorHost: false },
   proposals: { reply: "proposedEdits", class: "read", editorHost: false },
   acceptEdit: { reply: "proposedEdit", class: "write", editorHost: false },

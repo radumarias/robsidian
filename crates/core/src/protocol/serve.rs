@@ -258,6 +258,16 @@ impl Vaults {
             R::ProposeEdit { id, request } => Reply::ProposedEdit {
                 value: vault.propose_edit(id, request, None).await?,
             },
+            R::ProposeCreate {
+                path,
+                text,
+                summary,
+            } => Reply::ProposedEdit {
+                value: vault.propose_create(path, text, summary, None).await?,
+            },
+            R::ProposeMove { id, to, summary } => Reply::ProposedEdit {
+                value: vault.propose_move(id, to, summary, None).await?,
+            },
             R::Proposal { id } => Reply::ProposedEdit {
                 value: vault.proposal(id).await?,
             },
@@ -281,6 +291,9 @@ impl Vaults {
             },
             R::ReadFileRange { path, offset, len } => Reply::Bytes {
                 value: vault.read_file_range(path, offset, len).await?,
+            },
+            R::ReadFiles { reads } => Reply::FileBatch {
+                value: vault.read_files(reads).await?,
             },
             // The uploads (P1-15b import), and anything a later row adds.
             _ => return Err(Error::not_yet()),

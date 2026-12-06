@@ -255,6 +255,19 @@ impl SqliteVault {
         self.state.close()
     }
 
+    /// Watches every statement run on the database's connections from now on (feature
+    /// `test-util`, row P5-09h): runs and re-prepares, by SQL text.
+    ///
+    /// # Errors
+    ///
+    /// When the database is closed or SQLite refuses the trace callback.
+    #[cfg(any(test, feature = "test-util"))]
+    pub fn record_statements(&self) -> Result<crate::storage::StatementLog> {
+        let log = crate::storage::StatementLog::default();
+        self.state.db.record_statements(&log)?;
+        Ok(log)
+    }
+
     /// The database's size in bytes, without its free pages (feature `test-util`): the
     /// storage budget "database size against the bytes of all files" (performance.md).
     ///
@@ -330,6 +343,7 @@ async fn open_dir(
             &path,
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
+        crate::sqlite_conn::configure(&reader)?;
         Ok((opened, reader, lock))
     })
     .await

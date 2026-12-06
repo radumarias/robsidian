@@ -378,6 +378,11 @@ impl Vault {
     /// Accepts only these hunks (P3-09): the same flow, all or nothing.
     pub async fn accept_edit_hunks(&self, id: ProposalId, hunks: Vec<u32>) -> Result<ProposedEdit>;
     pub async fn reject_edit(&self, id: ProposalId) -> Result<ProposedEdit>;
+    // Proposals of other kinds (P3-06b): decided whole, with `accept_edit` and `reject_edit`.
+    pub async fn propose_create(&self, path: VaultPath, text: String, summary: Option<String>,
+        key: Option<String>) -> Result<ProposedEdit>;
+    pub async fn propose_move(&self, id: FileId, to: VaultPath, summary: Option<String>,
+        key: Option<String>) -> Result<ProposedEdit>;
 
     // Added by later rows in the same style:
     // P1-03:         resolve_link, resolve_target, resolve_all_links (link-resolution.md)
@@ -714,7 +719,7 @@ unknown code as `other` and an unknown kind as `internal`.
 | `notFound` | `file`, `folder`, `session`, `subscription`, `vault`, `upload`, `proposal` | no |
 | `alreadyExists` | `file`, `folder`, `vault` | no |
 | `invalid` | `pathEmpty`, `pathSegment`, `pathNotUtf8`, `idMalformed`, `notANote`, `updateMalformed`, `badMessage`, `vaultMismatch`, `notABoard`, `badBoardEdit`, the proposal codes `editNotFound`, `editAmbiguous`, `editOverlap`, `editNoChange`, `editTooLarge`, `keyReused` (their `detail` holds the 0-based edit indexes, P3-06a), and from storage `notADirectory`, `isADirectory`, `notEmpty`, `pathRejected`, `nameTooLong`, `nameCollision` | no |
-| `conflict` | `changedInStorage`, `lineageChanged`, `boardChanged`, `proposalStale` (its `detail` holds the stale hunk indexes, P3-06a); in `Warning`s only: `conflictCopy`, `collisionRenamed`, `resurrected`, `massDeleteHeld` | no: the caller must refetch first |
+| `conflict` | `changedInStorage`, `lineageChanged`, `boardChanged`, `proposalStale` (its `detail` holds the stale hunk indexes, P3-06a; for a create or move proposal, P3-06b, the one change is index `0`); in `Warning`s only: `conflictCopy`, `collisionRenamed`, `resurrected`, `massDeleteHeld` | no: the caller must refetch first |
 | `unsupported` | `unknownRequest`, `capability`, `protocolVersion` | no |
 | `denied` | `readOnlyVault` (a write on a vault opened read-only), `permissionLost` (the OS or browser revoked access; the UI asks the user to grant it again, then reopens), `permissionDenied` (the OS refused one file), `notEditable` (a note held as bytes, its file not UTF-8; also sent in a `Warning` when a note turns into one), `outOfReach` (an agent tool named a hidden path), `tooManyProposals` (the bound on open proposals, P3-06a) | no |
 | `closed` | `vaultClosed` | no |
@@ -1158,6 +1163,9 @@ No JS handle (`FileSystemHandle`, `File`, `Blob`, a stream) crosses W.
 | `EntryKind` | `"file" \| "dir" \| "other"` | enum | W T U | P0-05a (from storage.md) |
 | `ListedFile` | `{ path: VaultPath, kind: EntryKind, size: number, modified: Timestamp }` | record | W T U | P0-05a; P1-15b fills it |
 | `FileList` | `{ entries: ListedFile[] }` | record | W T U | P0-05a |
+| `FileRead` | `{ path, offset, len }` | record | W T U | P5-09g |
+| `FileBatch` | `{ results: FileReadResult[], bytes: Bytes }` | record | W T U | P5-09g |
+| `FileReadResult` | `{ len, error: CoreError \| null }` | record | W T U | P5-09g |
 
 ### Markdown metadata (P0-04)
 
@@ -1233,11 +1241,14 @@ proposal's base text.
 
 | Rust type | Serialized shape (TypeScript) | U | Crosses | Row |
 |---|---|---|---|---|
-| `ProposedEdit` | `{ id: ProposalId, fileId: FileId, path: VaultPath, created: Timestamp, summary: string \| null, hunks: EditHunk[], closed: boolean }` | record | W T U | P3-06a |
+| `ProposedEdit` | `{ id: ProposalId, fileId: FileId, path: VaultPath, created: Timestamp, summary: string \| null, hunks: EditHunk[], closed: boolean, change: ProposedChange }` | record | W T U | P3-06a, P3-06b |
+| `ProposedChange` | `{ type: "edit" } \| { type: "create", text: string, state: HunkState } \| { type: "move", from: VaultPath, to: VaultPath, state: HunkState }` | enum | W T U | P3-06b |
 | `EditHunk` | `{ index, line, start, end: number, removed, inserted, lead, trail: string, state: HunkState }` | record | W T U | P3-06a |
 | `HunkState` | `"open" \| "stale" \| "accepted" \| "rejected"` | enum | W T U | P3-06a |
 
-The protocol requests that carry them are P3-09's.
+The protocol requests that carry them are P3-09's, and `proposeCreate` and `proposeMove` of P3-06b.
+A create and a move have no hunks: `change` carries their state, `open`, `stale` (the path is taken
+now, or the note is no longer where the move was proposed from), `accepted` or `rejected`.
 
 ### Events
 
@@ -1258,11 +1269,11 @@ The protocol requests that carry them are P3-09's.
 | Rust type | Serialized shape (TypeScript) | Crosses |
 |---|---|---|
 | `ClientMessage` | `{ type: "hello", protocolVersion: number } \| { type: "request", id: RequestId, request: Request } \| { type: "cancel", id: RequestId }` | W T B |
-| `Request` | `{ type: "listVaults" } \| { type: "createVault", name } \| { type: "deleteVault", vaultId } \| { type: "openVault", spec, options } \| { type: "closeVault" } \| { type: "vaultInfo" } \| { type: "list", dir } \| { type: "entry", id } \| { type: "idForPath", path } \| { type: "listFiles", dir, recursive } \| { type: "readText", id } \| { type: "readBytes", id } \| { type: "readFileRange", path, offset, len } \| { type: "createNote", path, text } \| { type: "writeFile", path, bytes, overwrite, modified } \| { type: "writeFileBegin", path, overwrite, modified } \| { type: "writeFileChunk", upload, bytes } \| { type: "writeFileCommit", upload } \| { type: "writeFileAbort", upload } \| { type: "rename", id, to, options } \| { type: "delete", id, mode } \| { type: "createFolder", path } \| { type: "renameFolder", from, to, options } \| { type: "deleteFolder", path, mode } \| { type: "metadata", id } \| { type: "parseMarkdown", text } \| { type: "openDoc", id } \| { type: "applyUpdate", session, lineage, update } \| { type: "closeDoc", session } \| { type: "subscribe" } \| { type: "unsubscribe", sub }` | W T (B: the editor-host subset) |
+| `Request` | `{ type: "listVaults" } \| { type: "createVault", name } \| { type: "deleteVault", vaultId } \| { type: "openVault", spec, options } \| { type: "closeVault" } \| { type: "vaultInfo" } \| { type: "list", dir } \| { type: "entry", id } \| { type: "idForPath", path } \| { type: "listFiles", dir, recursive } \| { type: "readText", id } \| { type: "readBytes", id } \| { type: "readFileRange", path, offset, len } \| { type: "readFiles", reads } \| { type: "createNote", path, text } \| { type: "writeFile", path, bytes, overwrite, modified } \| { type: "writeFileBegin", path, overwrite, modified } \| { type: "writeFileChunk", upload, bytes } \| { type: "writeFileCommit", upload } \| { type: "writeFileAbort", upload } \| { type: "rename", id, to, options } \| { type: "delete", id, mode } \| { type: "createFolder", path } \| { type: "renameFolder", from, to, options } \| { type: "deleteFolder", path, mode } \| { type: "metadata", id } \| { type: "parseMarkdown", text } \| { type: "openDoc", id } \| { type: "applyUpdate", session, lineage, update } \| { type: "closeDoc", session } \| { type: "subscribe" } \| { type: "unsubscribe", sub }` | W T (B: the editor-host subset) |
 | `ServerMessage` | `{ type: "ready", protocolVersion: number, coreVersion: string, epoch: Epoch, role: "leader" \| "follower" } \| { type: "epoch", epoch } \| { type: "reloadRequired", protocolVersion } \| { type: "reply", id, outcome: Outcome } \| { type: "event", sub, event: Event } \| { type: "doc", session, event: DocEvent } \| { type: "fatal", message: string }` | W T (B: no `event`, no `reloadRequired`) |
 | `Role` | `"leader" \| "follower"` | W T B |
 | `Outcome` | `{ status: "ok", value: Reply } \| { status: "err", error: CoreError }` | W T B |
-| `Reply` | `{ type: "unit" } \| { type: "vaultList", value: VaultSummary[] } \| { type: "vaultSummary", value: VaultSummary } \| { type: "vaultInfo", value: VaultInfo } \| { type: "dirListing", value: DirListing } \| { type: "fileEntry", value: FileEntry } \| { type: "maybeFileId", value: FileId \| null } \| { type: "fileList", value: FileList } \| { type: "text", value: string } \| { type: "bytes", value: Bytes } \| { type: "upload", value: UploadId } \| { type: "noteMetadata", value: NoteMetadata } \| { type: "docSnapshot", value: DocSnapshot } \| { type: "subscribed", value: SubscriptionId }` | W T B |
+| `Reply` | `{ type: "unit" } \| { type: "vaultList", value: VaultSummary[] } \| { type: "vaultSummary", value: VaultSummary } \| { type: "vaultInfo", value: VaultInfo } \| { type: "dirListing", value: DirListing } \| { type: "fileEntry", value: FileEntry } \| { type: "maybeFileId", value: FileId \| null } \| { type: "fileList", value: FileList } \| { type: "text", value: string } \| { type: "bytes", value: Bytes } \| { type: "fileBatch", value: FileBatch } \| { type: "upload", value: UploadId } \| { type: "noteMetadata", value: NoteMetadata } \| { type: "docSnapshot", value: DocSnapshot } \| { type: "subscribed", value: SubscriptionId }` | W T B |
 | `TabMessage` | `{ type: "hello", client, protocolVersion } \| { type: "forward", client, message: ClientMessage } \| { type: "bye", client } \| { type: "leader", epoch, protocolVersion, coreVersion } \| { type: "deliver", to: ClientId, message: ServerMessage }` | T |
 | `ControlMessage` | `{ type: "leader", protocolVersion, epoch } \| { type: "newer", protocolVersion }` | T (control channel) |
 
@@ -1328,7 +1339,7 @@ them, and on the web SQLite is also where the files and state live (P0-S1).
 | `ts` | no | `ts-rs` derives (with `ts-rs/indexmap-impl` for frontmatter properties) and the export test (P0-03b) | all (dev and CI) |
 | `rt-tokio` | no | `TokioEnv` | native; `compile_error!` on Wasm |
 | `fs` | no | real-folder `Storage` with `notify` (P2-04) | native; `compile_error!` on Wasm |
-| `test-util` | no | `ManualEnv` (P0-03b), `protocol::samples` (P0-05a), storage fault injection (P1-01b) | all |
+| `test-util` | no | `ManualEnv` (P0-03b), `protocol::samples` (P0-05a), storage fault injection (P1-01b), `StatementLog` with rusqlite's `trace` feature (P5-09h) | all |
 | `uniffi` | no | Added by A-02, not P0-03b | native; `compile_error!` on Wasm |
 | `agent` | no | Agent tools (P3-06a, no dependencies yet); `rig-core` and `rig-durable` with P3-07. The proposal types, tables and `Vault` methods are not behind it | all |
 | `sync` | no | sync engine and crypto through `rencfs` (P4) | all |

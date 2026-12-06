@@ -48,14 +48,17 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::api::{
-    CoreError, DeleteMode, DirListing, DocSnapshot, ErrorCode, Event, FileEntry, FileId,
-    RenameOptions, StorageCaps, Timestamp, VaultInfo, VaultOptions, VaultPath, VaultState,
+    CoreError, DeleteMode, DirListing, DocSnapshot, ErrorCode, Event, FileBatch, FileEntry, FileId,
+    FileRead, FileReadResult, READ_FILES_MAX_BYTES, READ_FILES_MAX_COUNT, RenameOptions,
+    StorageCaps, Timestamp, VaultInfo, VaultOptions, VaultPath, VaultState,
 };
 use crate::env::{BoxFuture, Env, MaybeSend};
-use crate::error::{Error, Result};
+use crate::error::{Error, Result, Target};
 use crate::storage::{SqliteStorage, SqliteVault, StateStore, Storage};
 
 pub use doc::{DocEventStream, DocSession};
+#[cfg(feature = "agent")]
+pub(crate) use propose::CallKey;
 pub use propose::{
     EditRequest, MAX_EDITS, MAX_HUNKS, MAX_KEY_BYTES, MAX_NEW_BYTES, MAX_NOTE_BYTES,
     MAX_OPEN_PER_NOTE, MAX_OPEN_PER_VAULT, MAX_SUMMARY_CHARS, TextEdit,
@@ -574,6 +577,72 @@ impl Vault {
             .await
     }
 
+    /// Many [`read_file_range`](Vault::read_file_range)s in one call (P5-09g): the reads are
+    /// served in order while their `len`s add up to at most [`READ_FILES_MAX_BYTES`] and
+    /// there are at most [`READ_FILES_MAX_COUNT`]; the batch has one result for each read
+    /// served, and the caller asks again for the rest. The bound on the core's heap is the
+    /// one of a single range. A read with a `len` over the byte cap fails alone, serves
+    /// nothing and uses none of the allowance. A missing file, a folder, or a failing read
+    /// fails its own entry only. Pending edits are written first, once.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Closed`], or the flush's error. Everything else is per entry.
+    pub async fn read_files(&self, reads: Vec<FileRead>) -> Result<FileBatch> {
+        self.inner.check_open()?;
+        self.inner
+            .run(move |cx| async move {
+                {
+                    let mut m = cx.lock_model().await;
+                    if flush::pending(&m) {
+                        flush::flush_all(&cx, &mut m).await?;
+                    }
+                }
+                // Which reads are served, and which of those are over the cap.
+                let mut served = 0;
+                let mut budget = u64::from(READ_FILES_MAX_BYTES);
+                let mut asks: Vec<(VaultPath, u64, u64)> = Vec::new();
+                let mut too_big = Vec::new();
+                for read in reads.iter().take(READ_FILES_MAX_COUNT) {
+                    let len = u64::from(read.len);
+                    if len > u64::from(READ_FILES_MAX_BYTES) {
+                        too_big.push(served);
+                    } else if len > budget {
+                        break;
+                    } else {
+                        budget -= len;
+                        asks.push((read.path.clone(), read.offset, len));
+                    }
+                    served += 1;
+                }
+                let (bytes, results) = cx.files().read_ranges(&asks).await;
+                let mut results = results.into_iter();
+                let mut batch = FileBatch {
+                    results: Vec::with_capacity(served),
+                    bytes,
+                };
+                for (i, read) in reads.iter().take(served).enumerate() {
+                    let outcome = if too_big.contains(&i) {
+                        Err(Error::Invalid {
+                            code: ErrorCode::BadMessage,
+                            target: Target::Path(read.path.clone()),
+                        })
+                    } else {
+                        results.next().unwrap_or(Ok(0)).map_err(Error::from)
+                    };
+                    batch.results.push(match outcome {
+                        Ok(len) => FileReadResult { len, error: None },
+                        Err(e) => FileReadResult {
+                            len: 0,
+                            error: Some(CoreError::from(e)),
+                        },
+                    });
+                }
+                Ok(batch)
+            })
+            .await
+    }
+
     /// Creates a note. `\r\n` and a BOM in `text` are kept in the file, as for imported
     /// bytes.
     ///
@@ -587,7 +656,7 @@ impl Vault {
         self.inner
             .run(move |cx| async move {
                 let mut m = cx.lock_model().await;
-                ops::create_note(&cx, &mut m, path, text).await
+                ops::create_note(&cx, &mut m, path, text, ops::Via::user()).await
             })
             .await
     }
@@ -636,7 +705,7 @@ impl Vault {
         self.inner
             .run(move |cx| async move {
                 let mut m = cx.lock_model().await;
-                ops::rename(&cx, &mut m, id, to, options.update_links).await
+                ops::rename(&cx, &mut m, id, to, options.update_links, ops::Via::user()).await
             })
             .await
     }
@@ -743,7 +812,132 @@ impl Vault {
     ) -> Result<crate::api::ProposedEdit> {
         self.inner.check_open()?;
         self.inner
-            .run(move |cx| async move { propose::propose(&cx, id, request, key).await })
+            .run(move |cx| async move {
+                propose::propose(&cx, id, request, propose::CallKey::plain(key)).await
+            })
+            .await
+    }
+
+    /// A note's path and text, for an agent tool: the checks of the tool boundary (reach,
+    /// text not bytes) and the merge of an outside change first, as a read makes.
+    #[cfg(feature = "agent")]
+    pub(crate) async fn read_in_reach(&self, id: FileId) -> Result<(VaultPath, String)> {
+        self.inner.check_open()?;
+        self.inner
+            .run(move |cx| async move { propose::read_in_reach(&cx, id).await })
+            .await
+    }
+
+    /// The tool layer's `propose_edit`: the key comes with the hash of the tool's own
+    /// arguments, for tools that derive their edits from the note as it is now.
+    #[cfg(feature = "agent")]
+    pub(crate) async fn propose_edit_for_call(
+        &self,
+        id: FileId,
+        request: EditRequest,
+        key: propose::CallKey,
+    ) -> Result<crate::api::ProposedEdit> {
+        self.inner.check_open()?;
+        self.inner
+            .run(move |cx| async move { propose::propose(&cx, id, request, Some(key)).await })
+            .await
+    }
+
+    /// The proposal a tool call's key made before, found by the hash of the tool's own
+    /// arguments; `keyReused` when the key was made with other arguments.
+    #[cfg(feature = "agent")]
+    pub(crate) async fn replayed_proposal(
+        &self,
+        key: String,
+        args: [u8; 32],
+    ) -> Result<Option<crate::api::ProposedEdit>> {
+        self.inner.check_open()?;
+        self.inner
+            .run(move |cx| async move { propose::replay(&cx, &key, args).await })
+            .await
+    }
+
+    /// Proposes a new note for the user to review (docs/design/agent-tools.md, "Create and
+    /// move"). Nothing is created until [`Vault::accept_edit`]; accepting makes the note
+    /// through the vault's own path, in one transaction with the proposal's new state. A key
+    /// that comes again with the same arguments returns the proposal it made.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Closed`]; [`Error::Denied`] with `outOfReach` for a hidden path,
+    /// `tooManyProposals`, `readOnlyVault`; [`Error::Invalid`] with `notANote` for a path
+    /// that is not `.md`, `editTooLarge`, `keyReused`; [`Error::AlreadyExists`] or `nameCollision`
+    /// when the path is taken now.
+    pub async fn propose_create(
+        &self,
+        path: VaultPath,
+        text: String,
+        summary: Option<String>,
+        key: Option<String>,
+    ) -> Result<crate::api::ProposedEdit> {
+        self.inner.check_open()?;
+        self.inner
+            .run(move |cx| async move {
+                propose::propose_create(&cx, path, text, summary, propose::CallKey::plain(key))
+                    .await
+            })
+            .await
+    }
+
+    /// The tool layer's `propose_create`, with the hash of the tool's own arguments.
+    #[cfg(feature = "agent")]
+    pub(crate) async fn propose_create_for_call(
+        &self,
+        path: VaultPath,
+        text: String,
+        summary: Option<String>,
+        key: propose::CallKey,
+    ) -> Result<crate::api::ProposedEdit> {
+        self.inner.check_open()?;
+        self.inner
+            .run(move |cx| async move {
+                propose::propose_create(&cx, path, text, summary, Some(key)).await
+            })
+            .await
+    }
+
+    /// Proposes moving a note for the user to review. The note stays until
+    /// [`Vault::accept_edit`]; accepting moves it as [`Vault::rename`] does, links to it
+    /// rewritten, in one transaction with the proposal's new state.
+    ///
+    /// # Errors
+    ///
+    /// As [`Vault::propose_create`], and [`Error::NotFound`] for a note that is not there,
+    /// `editNoChange` when it already is at `to`.
+    pub async fn propose_move(
+        &self,
+        id: FileId,
+        to: VaultPath,
+        summary: Option<String>,
+        key: Option<String>,
+    ) -> Result<crate::api::ProposedEdit> {
+        self.inner.check_open()?;
+        self.inner
+            .run(move |cx| async move {
+                propose::propose_move(&cx, id, to, summary, propose::CallKey::plain(key)).await
+            })
+            .await
+    }
+
+    /// The tool layer's `propose_move`, with the hash of the tool's own arguments.
+    #[cfg(feature = "agent")]
+    pub(crate) async fn propose_move_for_call(
+        &self,
+        id: FileId,
+        to: VaultPath,
+        summary: Option<String>,
+        key: propose::CallKey,
+    ) -> Result<crate::api::ProposedEdit> {
+        self.inner.check_open()?;
+        self.inner
+            .run(move |cx| async move {
+                propose::propose_move(&cx, id, to, summary, Some(key)).await
+            })
             .await
     }
 

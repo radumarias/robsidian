@@ -26,7 +26,255 @@ fixed three causes it found, and wrote one script that prints the whole table. I
 results are in [Across web and desktop (P5-09b)](#across-web-and-desktop-p5-09b); the sections
 after it are P1-16b's and P1-15c's, kept as they wrote them. Row P5-09c (issue #278) then
 took the one miss that was a matter of threads, export throughput, and its result comes
-first: [Export in Web Workers (P5-09c)](#export-in-web-workers-p5-09c).
+first: [Export in Web Workers (P5-09c)](#export-in-web-workers-p5-09c). Row P5-09g (issue
+#287) then took the reads that were left, and its result comes next:
+[Batched reads for export (P5-09g)](#batched-reads-for-export-p5-09g). Row P5-09h (issue #292)
+took the finding P5-09g left, statements prepared again at every run, for every statement of
+the core; its result is first of all:
+[Statements prepared once (P5-09h)](#statements-prepared-once-p5-09h).
+
+## Statements prepared once (P5-09h)
+
+Row P5-09h (issue #292). Done when: "A test reads `sqlite3_stmt_status(SQLITE_STMTSTATUS_REPREPARE)`
+and shows no re-prepare after the first run for the index and storage hot paths; the index
+build and storage budgets in `scripts/perf-budgets.mjs` are no slower."
+
+**Summary.** Every SQLite connection of the core (the index's, and the storage's in memory, in
+OPFS and natively the writer and the reader) is opened with SQLite's query planner stability
+guarantee, `SQLITE_DBCONFIG_ENABLE_QPSG` (`crates/core/src/sqlite_conn.rs`). No statement is
+prepared again at each run any more, natively or on Wasm. A file's read in the browser went from
+0.17 to 0.05 ms at the median, and the storage harness's export read from 21 to 30 MB/s to 28 to
+47 MB/s; the other budgets are the same or better.
+
+### The cause
+
+P5-09g's profile showed `sqlite3Reprepare` in 5,251 of 5,252 runs of a statement. Checked here
+against the SQLite the core builds (3.54.1, natively from `libsqlite3-sys` with `bundled`, on
+Wasm from `sqlite-wasm-rs`):
+
+- When the planner uses a bound value to choose a plan, it marks that parameter
+  (`sqlite3VdbeReprepareOnBind`). A later bind of that parameter, and any
+  `sqlite3_clear_bindings`, whatever the value, mark the statement expired, and its next step
+  prepares it again (`SQLITE_STMTSTATUS_REPREPARE` counts these). rusqlite calls
+  `sqlite3_clear_bindings` on every statement it returns to its cache (`prepare_cached`), so a
+  marked statement was prepared again at every run, the first one too (binding a fresh
+  statement marks it as well).
+- It is not every equality on a variable. In 3.54.1 the planner looks at a bound value for a
+  `LIKE ?` pattern, for `LIMIT ?`, for a `column = ?` term the chosen index does not use (to
+  guess whether it is 0 or 1), for a partial index, and natively, with STAT4, for sampled
+  estimates. A scratch test on a two-table schema: `WHERE id = ?1`, `WHERE parent = ?1 AND
+  name = ?2` and `DELETE ... WHERE entry = ?1` were never prepared again; `WHERE entry = ?1
+  ORDER BY seq`, `WHERE parent = ?1 LIMIT ?2`, `WHERE name LIKE ?1` and P5-09g's join were
+  prepared again at every run.
+- STAT4 is not the cause: the native build has it but the core never runs `ANALYZE`, so there are
+  no samples, and the Wasm build has no STAT4. Both builds behave the same.
+- In the core, with the guarantee off, the new tests find: the storage's read of a file's chunks
+  (`fs_chunk WHERE entry = ?1 AND seq BETWEEN ?2 AND ?3 ORDER BY seq`, every read and every
+  `readFileRange`), the index's lookups by `name_key` and by link `key` (in every apply), the
+  query language's read of a note's tasks (`task:`), and FTS5's own `SELECT pgno FROM ..._idx WHERE segid=? AND term<=? ORDER BY term
+  DESC LIMIT 1` (every FTS5 term lookup, in a build and in a search), each prepared again at
+  every run.
+
+### The fix and what it costs
+
+The QPSG makes the planner ignore bound values, so no parameter is marked and nothing expires
+on a bind or a clear. It is one `sqlite3_db_config` call when a connection opens, through
+rusqlite's `set_db_config`, and it works on Wasm (the variadic call goes through
+`sqlite-wasm-rs`). It covers every statement, cached or not, the core's and FTS5's. Keeping
+statements outside rusqlite's cache would have needed a cache of the core's own at every call
+site and would still leave FTS5's statements and the `LIKE ?`/`LIMIT ?` rebinds.
+
+What the QPSG costs: a plan never uses a bound value. For the core's statements that means:
+a `LIKE ?` cannot use an index range on its pattern's prefix (the core's one `LIKE ?`, on the
+`fts_cjk` trigram table, has a leading `%` and never could); a `LIMIT ?` is read when the
+statement runs instead of being coded as a constant; the guess that `column = ?` bound to 0 or
+1 is less selective is not made; and STAT4 samples would not be used for bound values (there
+are none). The QPSG also keeps a plan once made when `sqlite_stat1` changes, which the core never
+writes. No measured number got slower (below).
+
+P5-09g's batch read keeps its statement of its own for the batch: it was there to avoid the
+re-prepare, which no longer happens, but holding it for the batch still saves a cache lookup and
+a clearing of the bindings for each file, and its folder cache and one join for each file are
+unchanged.
+
+### The check
+
+`StatementLog` (feature `test-util`) watches a connection through SQLite's profile trace and
+reads each statement's `sqlite3_stmt_status(SQLITE_STMTSTATUS_REPREPARE)` at the end of every
+run; `SqliteVault::record_statements` and `Index::record_statements` attach it. The tests:
+
+| Test | Runs | What it covers |
+|---|---|---|
+| `sqlite_conn::tests::cached_statements_are_prepared_again_without_the_qpsg_only` | 10 of each | The cause: three statement shapes prepared again at all 10 runs without the QPSG, never with it |
+| `index::tests::the_index_prepares_each_statement_once` | over 5,000 | An index build of 300 notes in batches, edits, renames, removals, and every query of the vault (backlinks, outline, tasks, tags, search, the query language), many times |
+| `vault::tests::index::no_statement_is_prepared_again` | over 500 on each connection | A vault on one SQLite database: outside writes and a rescan, creates, edits, renames and deletes; the storage, the vault's state and the index |
+| `sqlite_memory_prepares_each_statement_once`, `sqlite_file_prepares_each_statement_once` (`tests/storage_conformance.rs`) | over 500 | The storage's hot paths (`conformance::hot_paths`: writes plain, new, unchanged, streamed and batched, `stat`, reads whole, in a range and in a batch, listings, renames, removals), in memory and in a file (writer and reader) |
+| `sqlite_prepares_each_statement_once` (`tests/storage_browser.rs`, Chromium) | over 500, over 1,000 | The same hot paths on OPFS, and an index build and edits, on Wasm |
+
+Each asserts that no statement was prepared again after its first run, and that the runs
+happened. With the QPSG turned off, every one of them fails, natively and in the browser, on
+the statements listed above. Two re-prepares are left, once each and not at every run, and the
+tests start their log after a first write and a first query because of them:
+
+- FTS5 prepares a few statements of its own while `CREATE VIRTUAL TABLE` runs (writing the
+  table's first structure record), and SQLite prepares each of them again once, in the first
+  writes after the schema is built.
+- The query language's executor creates its table in `temp` at the first query
+  (`query::exec`), and any change to the `temp` schema expires every statement of the
+  connection, so each is prepared again once, at its next run.
+
+### Before and after
+
+`node scripts/perf-budgets.mjs --run native|index|storage|app --runs 1`, three times each, on
+`origin/main` (P5-09g merged) and on this branch, the same machine (4 vCPUs, nothing else
+running), each run started at a load average under 1.5 (0.7 to 1.5 at the starts). The app
+runs use a kept profile of the 5,000-note vault (`PERF_PROFILE`), the same for both.
+
+| Measure (5,000-note vault unless named) | Before | After |
+|---|---|---|
+| Native index build (budget 1.5 s) | 1,005 to 1,137 ms | 1,031 to 1,125 ms |
+| Native edit of a 20 KB note (budget 4 ms) | 1.63 to 2.25 ms | 1.99 to 2.23 ms |
+| Native reopen to `Ready` (budget 3 s) | 1,758 to 2,166 ms | 1,837 to 1,934 ms |
+| Web index build (budget 3 s) | 1,790 to 1,858 ms | 1,554 to 1,713 ms |
+| Web edit of a 20 KB note (budget 8 ms) | 4.67 to 4.86 ms | 4.73 to 6.20 ms |
+| Web index phase of a reopen (budget 5 s) | 2,772 to 3,088 ms | 3,096 to 3,500 ms |
+| Storage: first open of the stores (budget 150 ms) | 76 to 84 ms | 53 to 75 ms |
+| Storage: reopen p95 (budget 150 ms) | 31.2 to 36.0 ms | 22.4 to 27.6 ms |
+| Storage: recursive list p95 (budget 30 ms) | 39.2 to 42.3 ms | 23.6 to 33.6 ms |
+| Storage: read of a 20 KB note, p50 / p95 (budget p95 2 ms) | 0.16 to 0.17 / 0.27 to 0.34 ms | 0.04 to 0.06 / 0.06 to 0.11 ms |
+| Storage: durable write p95 (budget 50 ms) | 25.1 to 30.0 ms | 14.5 to 24.7 ms |
+| Storage: import of 1,000 notes (budget 1.5 s) | 331 to 416 ms | 220 to 319 ms |
+| Storage: rename of a folder of 1,000 notes (budget 10 ms) | 10.1 to 12.3 ms | 7.1 to 13.3 ms |
+| Storage: export read in 2 MB ranges (no budget) | 536 to 778 ms, 21 to 30 MB/s | 347 to 582 ms, 28 to 47 MB/s |
+| Storage: `create_note` p50 (no budget) | 47.4 to 56.4 ms | 36.3 to 45.7 ms |
+| App: `Ready` after the scan, 3 opens a run (index on open) | 1,660 to 2,058 ms | 1,660 to 2,653 ms |
+| App: export, click to download, page's clock (budget 30 MB/s) | 290 to 335 ms, 40.4 to 46.7 MB/s | 272 to 378 ms, 35.8 to 49.8 MB/s |
+
+The web index phase of a reopen and the app's `Ready` after the scan were higher in this set, in
+one run each by 0.4 to 0.6 s. The index harness was run again three times on each side,
+alternating base and branch, each started at a load average under 1.2:
+
+| Measure | Before | After |
+|---|---|---|
+| Web index build | 1,774 to 2,232 ms | 1,515 to 1,698 ms |
+| Web edit of a 20 KB note | 4.13 to 4.89 ms | 4.24 to 4.57 ms |
+| Web index phase of a reopen | 3,530 to 3,576 ms | 2,655 to 3,581 ms |
+| Web import of 5,000 notes | 7,315 to 8,178 ms | 6,012 to 6,602 ms |
+
+So the reopen's index phase is not slower; its spread on this machine is about 0.9 s. The app's
+open is the same work (decode the stored documents, build the index) with the page around it;
+its outlier was the third open of one run. The export through `readFiles` did not change: it
+already used a statement of its own (P5-09g). Two budgets that missed before are met in some
+runs now and still missed in others: the recursive list (30 ms; 23.6 to 33.6 ms) and the folder
+rename (10 ms; 7.1 to 13.3 ms). They were misses before this row (P5-09b) and are left as
+they were.
+
+## Batched reads for export (P5-09g)
+
+Row P5-09g (issue #287). Done when: "`scripts/perf-budgets.mjs` shows export at 30 MB/s or
+more in every one of three runs on the 5,000-note vault, with no main-thread task over 50 ms;
+`e2e/export-zip.mjs` passes."
+
+**Summary.** A `readFiles` request returns many small files (or ranges) in one round trip, and
+the export uses it for every file under one range's size. `node scripts/perf-budgets.mjs --run
+app --runs 3` on the 5,000-note vault (5,252 files, 13.5 MB, a 5.5 MB zip), from the click to
+the download by the page's clock:
+
+| Run | The page's clock | Playwright's | Long tasks over 50 ms |
+|---|---|---|---|
+| 1 | 322 ms, 42.1 MB/s | 375 ms, 36.1 MB/s | 0 |
+| 2 | 332 ms, 40.8 MB/s | 362 ms, 37.4 MB/s | 0 |
+| 3 | 339 ms, 39.9 MB/s | 370 ms, 36.6 MB/s | 0 |
+
+The same command again on the branch after `origin/main` (P3-06b and P5-08) was merged in, the
+wasm module 85 KiB larger, started at a load average of 1.2:
+
+| Run | The page's clock | Playwright's | Long tasks over 50 ms |
+|---|---|---|---|
+| 1 | 432 ms, 31.3 MB/s | 474 ms, 28.6 MB/s | 0 |
+| 2 | 353 ms, 38.4 MB/s | 396 ms, 34.2 MB/s | 0 |
+| 3 | 332 ms, 40.8 MB/s | 369 ms, 36.7 MB/s | 0 |
+
+The budget is met in every run of both sets by the page's clock, which is the one the harness
+reports (P5-09c: 362 to 480 ms, 28 to 37 MB/s, met in four of six); by Playwright's clock the
+first run of the second set is 28.6 MB/s. The first run of the second set was the slowest (432
+ms against 353 and 332 ms), as in P5-09c's sets, whose cause was not found; in the first set the
+runs were 322 to 339 ms. The margin over 30 MB/s (450 ms) is 18 ms in that run: on a busier
+machine a run like it can miss. `e2e/export-zip.mjs` passes, and so do its two fallbacks. The machine is the
+one of P5-09b and P5-09c (4 vCPUs, shared with other sessions' builds, Chromium 158
+headless); the three runs started at a load average of 1.1 to 1.4 (0.8 to 1.4 at the end).
+The 3 s wait and the page's clock (`pageMbPerS`) of P5-09c are unchanged.
+
+### Where the time went
+
+Measured by a scratch script on a kept profile of the same vault (`PERF_PROFILE`), which wraps
+`Worker` to time every core request and every message to the deflate workers, and by a CPU
+profile of the core's worker (Chrome's profiler through the DevTools protocol, 100 microsecond
+samples). Load average was 0.8 to 2.4 for these, so they are for shape, not for the table.
+
+1. **Batching alone gave little: the core's work per file, not the hop, was the cost.** With
+   `readFiles` of about 125 files (a first version of the window), the worker answered 5,252
+   reads in 42 requests of 4 to 8 ms: busy 150 to 230 ms, 30 to 44 microseconds a file, against
+   60 to 75 for a request each. The export took 0.35 to 0.5 s, as before.
+2. **A statement prepared again for every file.** The CPU profile of the worker during an
+   export: `sqlite3Reprepare` 117 of the 176 ms spent in `sqlite3_step` for the reads. With the
+   statement's counters (`sqlite3_stmt_status`), 5,251 re-prepares in 5,252 runs. The cause:
+   `prepare_cached` returns a statement to the cache with `sqlite3_clear_bindings`, and SQLite
+   marks every statement that has `column = ?` on a variable (the planner peeks at the value for
+   its selectivity heuristic) to be prepared again at its next step after the bindings are
+   cleared. The reads' statements (and any cached statement with such a term, which is most of
+   the core's: that is not changed here) were prepared again each time. The batch now prepares
+   its one statement itself and runs it for every file, and one statement reads the row and
+   the chunks of a file (a join on the file's row), against up to six queries before: one for
+   each segment of the path, one for the chunks. A reply of a batch also carries one packed buffer.
+   The worker's busy time for the reads: 86 to 104 ms (17 to 20 microseconds a file).
+3. **A window that keeps the worker fed.** With reads sent ahead as each file is used, a batch
+   was one file. The zip writer now refills the window when half of it is used, so that
+   hundreds of files are asked for in one turn and `FileBatcher` sends them as one request, and
+   the window is 1,024 files (and still one range's bytes, 2 MB, as before).
+4. **Deflate is the floor.** After steps 2 and 3 the core worker is done by 130 to 230 ms and the
+   deflate workers 90 to 130 ms later: zlib needs about 315 ms of one core for this vault on
+   an idle machine, and the container's four vCPUs also hold the page, the core's worker and
+   other sessions. Starting every file of a message before waiting for any (to overlap the
+   stream's turns of the event loop) made it three times slower (1.0 to 1.4 s); it was not kept.
+   With the core's worker done earlier, three deflate workers beat two (P5-09c found the
+   opposite when the core's worker was the longest path): 313 to 396 ms against 336 to 593 ms in
+   interleaved runs, so the pool is the page's cores less one, up to four.
+5. **What is left.** From the click: 15 to 30 ms to the listing request, 25 to 35 ms for
+   `listFiles` (5,252 entries serialized), 5 to 15 ms to build the sources, the reads and the
+   deflate overlapped for 200 to 250 ms, 30 to 40 ms from the last worker's reply to the
+   download (the zip's end, 15,000 Blob parts and the link). The page's main thread has no task
+   over 50 ms.
+
+| Trial (scratch script, load 0.8 to 2.4, three exports in one page, click to download) | Time |
+|---|---|
+| P5-09c's code (one `readFileRange` for each file), kept profile | 362 to 480 ms (P5-09c's runs) |
+| `readFiles`, windows of 125 files, 2 deflate workers | 397 to 500 ms |
+| the same, windows up to 1,024 files | 442 to 556 ms (load 1.5 to 2.4: the box was busier) |
+| the same, one statement prepared for the batch and one join for each file, 3 workers | 302 to 411 ms |
+| the final code, `perf-budgets.mjs --run app --runs 3` | 322 to 339 ms (page), 362 to 375 ms (Playwright) |
+
+### Memory
+
+The core's Wasm heap bound holds: a batch is at most 2 MB of requested bytes (the sum of the
+reads' `len`; the export asks `size + 1` for each file) and 512 reads, in one buffer, so the
+core holds at most one range's bytes, as for `readFileRange`, plus the reply's copy to
+JavaScript that a range had too. `READ_FILES_MAX_BYTES` and `READ_FILES_MAX_COUNT` are in
+`api/protocol.rs`; the Rust tests check the caps, an entry over the byte cap that fails alone,
+a missing file and a folder that fail alone, and a file that changed or went between the
+listing and the read. The page's bounds are those of P5-09c: at most 12 MB of file bytes in
+flight. The Wasm memory after `Ready` is not changed by this row (the app harness's number:
+unchanged); the peak during an export was not measured separately: it is bounded as above.
+
+### What was not done
+
+- The re-prepare after `clear_bindings` is in every cached statement of the core that has an
+  equality on a variable. A profile of the open, the scan and the index may show the same. It
+  is a finding for a row of its own (`SQLITE_DBCONFIG_ENABLE_QPSG`, or caching the statement
+  outside rusqlite's cache) and was not changed here. Done by P5-09h, with the QPSG:
+  [Statements prepared once (P5-09h)](#statements-prepared-once-p5-09h).
+- Files over a range still go by `readFileRange`; a vault of attachments reads at 40 to 50 MB/s
+  as before.
 
 ## Export in Web Workers (P5-09c)
 
@@ -132,7 +380,7 @@ the workers switched off, where the page's tasks are short but the page is busy 
 **What would give more margin.** The reads are what is left, and they are the core's:
 a request that returns many small files, which P5-09b proposed (`readFiles`), would
 take the 5,252 round trips to a few hundred. It changes the core API and the protocol,
-so it is not made here.
+so it is not made here. (Made by P5-09g: [Batched reads](#batched-reads-for-export-p5-09g).)
 
 ### Memory and failure
 
@@ -255,7 +503,7 @@ Three runs of each harness on the final branch.
 | Wasm memory above a warm page cache, writing a 32 MB attachment: 4 MB | [storage.md](storage.md#budgets) | +2.62 MB | met |
 | The same, reading it in 2 MB ranges: 4 MB | [storage.md](storage.md#budgets) | +2.36 MB | met |
 | Database size: at most 1.3 times the files | [storage.md](storage.md#budgets) | 1.167 times | met |
-| Export throughput, worker to zip: 30 MB/s | [storage.md](storage.md#budgets) | the app's export, click to download: 5.9 to 7.4 MB/s (before this row: 2.3 to 2.4 MB/s). The worker's reads alone: 34 to 37 MB/s. P5-09c: 28 to 37 MB/s, see [Export in Web Workers](#export-in-web-workers-p5-09c) | **miss** (P5-09c: met in four runs of six) |
+| Export throughput, worker to zip: 30 MB/s | [storage.md](storage.md#budgets) | the app's export, click to download: 5.9 to 7.4 MB/s (before this row: 2.3 to 2.4 MB/s). The worker's reads alone: 34 to 37 MB/s. P5-09c: 28 to 37 MB/s, see [Export in Web Workers](#export-in-web-workers-p5-09c). P5-09g: 39.9 to 42.1 MB/s in three runs, see [Batched reads](#batched-reads-for-export-p5-09g) | **met** (P5-09g: every run of three; P5-09c: four of six) |
 | Leader takeover: 250 ms plus the open | [storage.md](storage.md#budgets), [worker-protocol.md](worker-protocol.md) | 14 to 16 ms plus the open (106 to 108 ms) | met |
 | **Live preview, a 10,000-line note** | | | |
 | Frame work while scrolling, p95: under 16.7 ms | [live-preview.md](live-preview.md#performance-budget) | 3.1 to 4.1 ms | met |

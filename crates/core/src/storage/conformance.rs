@@ -161,6 +161,7 @@ macro_rules! __storage_cases {
             every_byte_value,
             text_bytes_unchanged,
             read_range,
+            read_ranges,
             create_new_on_existing,
             unchanged_stale_conflicts,
             versions_differ_within_a_millisecond,
@@ -375,6 +376,80 @@ async fn text_bytes_unchanged(f: &dyn Fixture) -> R {
         b"\xEF\xBB\xBF# Title\r\nline\r\n\r\nmixed\nends \xFF\xFE\x80 invalid\x00 \t  ",
     )
     .await
+}
+
+/// `read_ranges` is `read_range` for each read: the bytes of the successes in one buffer, and a
+/// missing file or a folder fails its own entry only (P5-09g).
+async fn read_ranges(f: &dyn Fixture) -> R {
+    let s = f.storage();
+    let big = pattern(2 * CHUNK + 77, 4);
+    put(&*s, "one.md", b"hello").await?;
+    put(&*s, "big.bin", &big).await?;
+    put(&*s, "empty.md", b"").await?;
+    mkdir(&*s, "dir").await?;
+    mkdir(&*s, "sub/deep").await?;
+    put(&*s, "sub/deep/x.md", b"nested").await?;
+    put(&*s, "sub/deep/y.md", b"also nested").await?;
+    let reads = [
+        (p("sub/deep/x.md"), 2, 3),
+        (p("sub/deep/y.md"), 0, 100),
+        (p("sub/deep/gone.md"), 0, 4),
+        (p("sub/nope/x.md"), 0, 4),
+        (p("one.md/under"), 0, 4),
+        (p("big.bin"), 2 * CHUNK as u64 + 70, 20),
+        (p("one.md"), 1, 3),
+        (p("nope"), 0, 4),
+        (p("big.bin"), CHUNK as u64 - 2, 5),
+        (p("dir"), 0, 4),
+        (p("empty.md"), 0, 9),
+        (p("one.md"), 99, 3),
+        (p("one.md"), 0, 100),
+    ];
+    let (bytes, results) = s.read_ranges(&reads).await;
+    ensure!(results.len() == reads.len(), "one result for each read");
+    let mut expected: Vec<u8> = Vec::new();
+    let mut lens = Vec::new();
+    for (path, offset, len) in &reads {
+        match s.read_range(path, *offset, *len).await {
+            Ok(data) => {
+                lens.push(Some(data.len()));
+                expected.extend(data);
+            }
+            Err(_) => lens.push(None),
+        }
+    }
+    ensure!(
+        bytes == expected,
+        "the bytes are the reads', one after another"
+    );
+    for (i, (got, want_len)) in results.iter().zip(&lens).enumerate() {
+        ensure!(
+            got.as_ref().ok().map(|n| *n as usize) == *want_len,
+            "read {i}: {got:?}, expected {want_len:?}"
+        );
+    }
+    let kind_of = |name: &str| {
+        let i = reads
+            .iter()
+            .position(|(path, ..)| path == &p(name))
+            .unwrap_or(0);
+        results[i].as_ref().err().map(|e| e.kind)
+    };
+    for missing in ["nope", "sub/deep/gone.md", "sub/nope/x.md", "one.md/under"] {
+        ensure!(
+            kind_of(missing) == Some(StorageErrorKind::NotFound),
+            "{missing}: a missing file fails its own entry"
+        );
+    }
+    ensure!(
+        kind_of("dir") == Some(StorageErrorKind::IsADirectory),
+        "a folder fails its own entry"
+    );
+    ensure!(
+        bytes.starts_with(b"ste"),
+        "the first read comes first: {bytes:?}"
+    );
+    Ok(())
 }
 
 async fn read_range(f: &dyn Fixture) -> R {
@@ -1680,6 +1755,12 @@ impl SqliteMemoryFixture {
             vault: super::SqliteVault::memory(env).expect("an in-memory SQLite database"),
         }
     }
+
+    /// The vault under test.
+    #[must_use]
+    pub fn vault(&self) -> super::SqliteVault {
+        self.vault.clone()
+    }
 }
 
 impl Fixture for SqliteMemoryFixture {
@@ -1714,6 +1795,12 @@ impl SqliteFileFixture {
     pub async fn new(env: Arc<dyn Env>) -> Self {
         let dir = Self::temp_dir(&*env);
         Self::open(dir, env).await
+    }
+
+    /// The vault under test, as opened last.
+    #[must_use]
+    pub fn vault(&self) -> super::SqliteVault {
+        lock(&self.vault).clone()
     }
 
     /// A database laid out as vaults made before P1-15c were: 4 KB pages and `fs_chunk` a
@@ -1847,6 +1934,12 @@ impl BrowserFixture {
             env,
             vault: Mutex::new(vault),
         }
+    }
+
+    /// The vault under test, as opened last.
+    #[must_use]
+    pub fn vault(&self) -> super::SqliteVault {
+        lock(&self.vault).clone()
     }
 }
 
@@ -2104,5 +2197,82 @@ pub async fn differential(
             ));
         }
     }
+    Ok(())
+}
+
+/// The storage's hot paths, `rounds` times over (row P5-09h): writes (plain, new, unchanged,
+/// streamed, batched), `stat`, reads whole, in a range and in a batch, listings, renames of a
+/// file and of a folder, and removals. Not a conformance case: a backend's test watches what
+/// its database does while this runs (for SQLite, that no statement is prepared again).
+///
+/// # Errors
+///
+/// [`Outcome::Fail`] when an operation fails.
+pub async fn hot_paths(s: &dyn Storage, rounds: usize) -> Result<(), Outcome> {
+    let big = pattern(CHUNK + 300, 9);
+    mkdir(s, "hot/sub").await?;
+    for i in 0..rounds {
+        let a = format!("hot/sub/a{i}.md");
+        let b = format!("hot/b{i}.md");
+        let stat_a = put(s, &a, format!("# A {i}").as_bytes()).await?;
+        ok(
+            s.write(&p(&b), big.clone(), WriteCondition::CreateNew)
+                .await,
+            "create new",
+        )?;
+        ok(
+            s.write(
+                &p(&a),
+                b"# A again".to_vec(),
+                WriteCondition::Unchanged(stat_a),
+            )
+            .await,
+            "write unchanged",
+        )?;
+        let streamed = p(&format!("hot/w{i}.bin"));
+        let mut writer = ok(
+            s.create_writer(&streamed, WriteCondition::Any, None).await,
+            "create_writer",
+        )?;
+        ok(writer.write(&big[..CHUNK]).await, "writer chunk")?;
+        ok(writer.write(&big[CHUNK..]).await, "writer chunk")?;
+        ok(writer.commit().await, "writer commit")?;
+        ensure!(stat(s, &a).await?.is_some(), "stat {a}");
+        ensure!(get(s, &a).await? == b"# A again", "read {a}");
+        ok(
+            s.read_range(&p(&b), CHUNK as u64 - 5, 10).await,
+            "read_range",
+        )?;
+        let reads = [(p(&a), 0, 4), (p(&b), 7, 100), (p("hot/gone.md"), 0, 4)];
+        let (_, results) = s.read_ranges(&reads).await;
+        ensure!(results.len() == 3, "read_ranges");
+        ok(s.list(Some(&p("hot")), false).await, "list")?;
+        ok(s.list(None, true).await, "list everything")?;
+        ok(
+            s.rename(&p(&a), &p(&format!("hot/c{i}.md")), false).await,
+            "rename",
+        )?;
+        let batch = vec![
+            BatchOp::CreateDirAll {
+                path: p(&format!("hot/d{i}")),
+            },
+            BatchOp::Write {
+                path: p(&format!("hot/d{i}/e.md")),
+                data: b"e".to_vec(),
+                when: WriteCondition::Any,
+                modified: None,
+            },
+            BatchOp::RemoveFile {
+                path: p(&format!("hot/c{i}.md")),
+            },
+        ];
+        ok(s.batch(batch).await.map_err(|e| e.error), "batch")?;
+        ok(s.remove_file(&p(&b)).await, "remove_file")?;
+    }
+    ok(
+        s.rename(&p("hot/sub"), &p("hot/moved"), false).await,
+        "rename a folder",
+    )?;
+    ok(s.remove_dir(&p("hot"), true).await, "remove_dir")?;
     Ok(())
 }

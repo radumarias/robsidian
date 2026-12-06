@@ -290,6 +290,15 @@ pub enum Request {
         /// How many bytes at most.
         len: u32,
     },
+    /// Many small files, or ranges of files, by path in one round trip, for export (P5-09g).
+    /// Reads are served in order, as many as fit [`READ_FILES_MAX_BYTES`] (by their `len`) and
+    /// [`READ_FILES_MAX_COUNT`]; the reply says how many, and the caller asks again for the
+    /// rest. A read with a `len` over the byte cap fails alone: such a file goes by
+    /// `readFileRange`. Reply `fileBatch`.
+    ReadFiles {
+        /// The reads, in the order they are wanted.
+        reads: Vec<FileRead>,
+    },
     /// Reply `fileEntry`.
     CreateNote {
         /// Where.
@@ -533,6 +542,34 @@ pub enum Request {
         /// The replacements, the text to append and the summary.
         request: EditRequest,
     },
+    /// Proposes a new note, with the checks of the agent's `vault_create_note` tool. The note
+    /// is created when the proposal is accepted (`acceptEdit`), in one transaction with the
+    /// proposal's new state. Reply `proposedEdit`, with `change` `create` and no hunks.
+    ///
+    /// Fails with `denied`/`outOfReach` for a hidden path, `invalid`/`notANote` for a path
+    /// that is not `.md`, `invalid`/`editTooLarge`, `alreadyExists` or `invalid`/`nameCollision`
+    /// when the path is taken now, and `denied`/`tooManyProposals` past the cap.
+    ProposeCreate {
+        /// Where the note goes.
+        path: VaultPath,
+        /// Its text.
+        text: String,
+        /// The model's own words about the change.
+        summary: Option<String>,
+    },
+    /// Proposes moving a note, with the checks of the agent's `vault_move_note` tool. The
+    /// note is moved when the proposal is accepted, with the links to it rewritten as the
+    /// app's own move does. Reply `proposedEdit`, with `change` `move` and no hunks.
+    ///
+    /// Fails as `proposeCreate` does, and `notFound` for a note that is not there.
+    ProposeMove {
+        /// The note.
+        id: FileId,
+        /// Where it goes.
+        to: VaultPath,
+        /// The model's own words about the change.
+        summary: Option<String>,
+    },
     /// One proposed edit, with its stale hunks worked out against the note as it is. Reply
     /// `proposedEdit`.
     Proposal {
@@ -545,8 +582,11 @@ pub enum Request {
         /// The note; `null` for the whole vault.
         file: Option<FileId>,
     },
-    /// Accepts hunks of a proposal into the note: the ones in `hunks`, or every open one
-    /// when `hunks` is `null`. All or nothing: when the note changed where a chosen hunk
+    /// Accepts a proposal. For an edit, hunks of it into the note: the ones in `hunks`, or
+    /// every open one when `hunks` is `null`. A create or a move has the one decision, hunk 0:
+    /// `null` or `[0]` accepts it; when its path is taken, or the note is no longer where the
+    /// move was proposed from, the request fails with `conflict`/`proposalStale` and nothing
+    /// is written. All or nothing: when the note changed where a chosen hunk
     /// applies, nothing is written and the request fails with `conflict`/`proposalStale`,
     /// the stale hunks' indexes in `detail`. The text is written as an edit by the agent,
     /// accepted by the user: sessions on the note receive it with origin `agent`. Hunks
@@ -671,6 +711,7 @@ impl Request {
         RequestSpec::new("readText", "text", Read, true),
         RequestSpec::new("readBytes", "bytes", Read, false),
         RequestSpec::new("readFileRange", "bytes", Read, false),
+        RequestSpec::new("readFiles", "fileBatch", Read, false),
         RequestSpec::new("createNote", "fileEntry", Write, false),
         RequestSpec::new("writeFile", "fileEntry", Write, false),
         RequestSpec::new("writeFileBegin", "upload", Write, false),
@@ -703,6 +744,8 @@ impl Request {
         RequestSpec::new("properties", "noteProperties", Read, false),
         RequestSpec::new("propertyEdit", "noteProperties", Write, false),
         RequestSpec::new("proposeEdit", "proposedEdit", Write, false),
+        RequestSpec::new("proposeCreate", "proposedEdit", Write, false),
+        RequestSpec::new("proposeMove", "proposedEdit", Write, false),
         RequestSpec::new("proposal", "proposedEdit", Read, false),
         RequestSpec::new("proposals", "proposedEdits", Read, false),
         RequestSpec::new("acceptEdit", "proposedEdit", Write, false),
@@ -736,6 +779,7 @@ impl Request {
             Self::ReadText { .. } => RequestSpec::new("readText", "text", Read, true),
             Self::ReadBytes { .. } => RequestSpec::new("readBytes", "bytes", Read, false),
             Self::ReadFileRange { .. } => RequestSpec::new("readFileRange", "bytes", Read, false),
+            Self::ReadFiles { .. } => RequestSpec::new("readFiles", "fileBatch", Read, false),
             Self::CreateNote { .. } => RequestSpec::new("createNote", "fileEntry", Write, false),
             Self::WriteFile { .. } => RequestSpec::new("writeFile", "fileEntry", Write, false),
             Self::WriteFileBegin { .. } => {
@@ -787,6 +831,12 @@ impl Request {
             }
             Self::ProposeEdit { .. } => {
                 RequestSpec::new("proposeEdit", "proposedEdit", Write, false)
+            }
+            Self::ProposeCreate { .. } => {
+                RequestSpec::new("proposeCreate", "proposedEdit", Write, false)
+            }
+            Self::ProposeMove { .. } => {
+                RequestSpec::new("proposeMove", "proposedEdit", Write, false)
             }
             Self::Proposal { .. } => RequestSpec::new("proposal", "proposedEdit", Read, false),
             Self::Proposals { .. } => RequestSpec::new("proposals", "proposedEdits", Read, false),
@@ -897,6 +947,11 @@ pub enum Reply {
         #[serde(with = "serde_bytes")]
         #[cfg_attr(feature = "ts", ts(type = "Uint8Array"))]
         value: Vec<u8>,
+    },
+    /// The files of a `readFiles`, packed.
+    FileBatch {
+        /// The batch.
+        value: FileBatch,
     },
     /// A started upload.
     Upload {
@@ -1020,6 +1075,7 @@ impl Reply {
             Self::FileList { .. } => "fileList",
             Self::Text { .. } => "text",
             Self::Bytes { .. } => "bytes",
+            Self::FileBatch { .. } => "fileBatch",
             Self::Upload { .. } => "upload",
             Self::NoteMetadata { .. } => "noteMetadata",
             Self::LinkRefs { .. } => "linkRefs",
@@ -1083,6 +1139,54 @@ pub struct ListedFile {
     pub size: u64,
     /// Last modified, as storage reports it.
     pub modified: Timestamp,
+}
+
+/// The most bytes (by the sum of the reads' `len`) one `readFiles` serves: one range of an
+/// export (2 MB), so the core's Wasm heap bound in storage.md holds (P5-09g).
+pub const READ_FILES_MAX_BYTES: u32 = 2 * 1024 * 1024;
+
+/// The most reads one `readFiles` serves.
+pub const READ_FILES_MAX_COUNT: usize = 512;
+
+/// One read of a [`Request::ReadFiles`]: what a `readFileRange` asks for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct FileRead {
+    /// The file.
+    pub path: VaultPath,
+    /// Where to start, in bytes (≤ 2^53).
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub offset: u64,
+    /// How many bytes at most.
+    pub len: u32,
+}
+
+/// The reply to `ReadFiles`: one result for each read served, in order, and the bytes of the
+/// successful ones, one after another in one buffer. Fewer results than reads means the rest
+/// did not fit the caps: ask for them again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct FileBatch {
+    /// One for each read served.
+    pub results: Vec<FileReadResult>,
+    /// The bytes read, in the order of `results`; a failed read has none.
+    #[serde(with = "serde_bytes")]
+    #[cfg_attr(feature = "ts", ts(type = "Uint8Array"))]
+    pub bytes: Vec<u8>,
+}
+
+/// How one read of a [`FileBatch`] went.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct FileReadResult {
+    /// How many bytes this read took from `bytes`; shorter than asked at the end of the
+    /// file, 0 past it or on a failure.
+    pub len: u32,
+    /// Why it failed, as `readFileRange` would have; `null` when it did not.
+    pub error: Option<CoreError>,
 }
 
 /// Between tabs' workers on the `BroadcastChannel`

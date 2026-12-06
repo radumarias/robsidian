@@ -40,12 +40,14 @@ const BATCH_WAIT_MS = 3;
 const STALL_MS = 30_000;
 
 /**
- * How many workers: two cores are left for the page and the core's worker, up to four. The
- * core's worker reads the files and is the export's longest path; on a 4-core container three
- * deflaters made the export 5 to 10 percent slower than two (P5-09c, performance.md).
+ * How many workers: one core is left for the core's worker, up to four. With one request for
+ * each file the core's worker was the export's longest path and three deflaters made it 5 to
+ * 10 percent slower than two (P5-09c); reading in batches and without re-preparing a statement
+ * for each file (P5-09g) takes its busy time from 160-230 to 90-100 ms, and three on a 4-core
+ * container are as fast or faster (performance.md, "Batched reads").
  */
 export function poolSize(cores: number | undefined): number {
-  return Math.max(1, Math.min(4, (cores ?? 2) - 2));
+  return Math.max(1, Math.min(4, (cores ?? 2) - 1));
 }
 
 interface Stream {

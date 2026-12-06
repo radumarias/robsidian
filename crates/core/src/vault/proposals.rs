@@ -38,9 +38,38 @@ CREATE TABLE ag_hunk (
 );
 ";
 
-/// The only kind in v1. `create` and `move` are reserved for P3-06b, if the owner
-/// confirms that they are proposals too.
-const KIND_EDIT: &str = "edit";
+/// What a stored proposal changes: the `kind` column. A create and a move have no hunks of
+/// their own: one pseudo-hunk, index 0, holds their state (open, accepted, rejected), so no
+/// schema change was needed (docs/design/agent-tools.md, "Create and move").
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Kind {
+    /// A text edit: `base` is the note's text, the hunks are its changes.
+    Edit,
+    /// A new note: `path` is where, `base` is its text, `file_id` is a placeholder that
+    /// names no file.
+    Create,
+    /// A move: `file_id` is the note, `path` is where it was, `base` is where it goes.
+    Move,
+}
+
+impl Kind {
+    fn column(self) -> &'static str {
+        match self {
+            Self::Edit => "edit",
+            Self::Create => "create",
+            Self::Move => "move",
+        }
+    }
+
+    fn of(column: &str) -> Option<Self> {
+        match column {
+            "edit" => Some(Self::Edit),
+            "create" => Some(Self::Create),
+            "move" => Some(Self::Move),
+            _ => None,
+        }
+    }
+}
 
 /// How long a closed proposal is kept, so that a replayed tool call finds it.
 pub(crate) const KEEP_CLOSED_MS: i64 = 7 * 24 * 60 * 60 * 1000;
@@ -76,6 +105,7 @@ impl Stored {
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) struct Record {
     pub(crate) id: ProposalId,
+    pub(crate) kind: Kind,
     pub(crate) key: Option<String>,
     /// SHA-256 of the call's arguments, so a key that comes again with other arguments
     /// is refused instead of answered with another call's proposal.
@@ -112,7 +142,9 @@ impl Track {
 /// A committed change of the store, mirrored into [`Track`].
 #[derive(Debug)]
 pub(crate) enum Change {
-    Put(ProposalId, FileId, bool),
+    /// A new row: its id, its note, whether it is open, and whether the note is a real one
+    /// (a create's placeholder is not, and is never purged or re-keyed).
+    Put(ProposalId, FileId, bool, bool),
     Closed(ProposalId),
     Purged(Vec<FileId>),
     Rekeyed(FileId, FileId),
@@ -123,7 +155,12 @@ impl Change {
     pub(crate) fn of(row: &super::persist::Row) -> Option<Self> {
         use super::persist::Row;
         match row {
-            Row::PutProposal(r) => Some(Self::Put(r.id, r.file_id, r.closed.is_none())),
+            Row::PutProposal(r) => Some(Self::Put(
+                r.id,
+                r.file_id,
+                r.closed.is_none(),
+                r.kind != Kind::Create,
+            )),
             Row::ProposalStates {
                 id,
                 closed: Some(_),
@@ -139,8 +176,10 @@ impl Change {
 impl Track {
     pub(crate) fn mirror(&mut self, change: Change) {
         match change {
-            Change::Put(id, file, open) => {
-                self.files.insert(file);
+            Change::Put(id, file, open, real) => {
+                if real {
+                    self.files.insert(file);
+                }
                 if open {
                     self.open.insert(id, file);
                 } else {
@@ -186,7 +225,7 @@ pub(crate) fn put(tx: &Transaction<'_>, r: &Record) -> Result<()> {
            closed) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
         params![
             id,
-            KIND_EDIT,
+            r.kind.column(),
             r.key,
             r.args.as_slice(),
             r.file_id.to_string(),
@@ -275,18 +314,20 @@ pub(crate) fn prune(tx: &Transaction<'_>, before: Timestamp) -> Result<()> {
 }
 
 const COLUMNS: &str =
-    "id, key, args, file_id, path, created, summary, base, closed FROM ag_proposal";
+    "id, key, args, file_id, path, created, summary, base, closed, kind FROM ag_proposal";
 
 fn record(conn: &Connection, row: &rusqlite::Row<'_>) -> Result<Option<Record>> {
     let id: String = row.get(0)?;
     let args: Vec<u8> = row.get(2)?;
     let file: String = row.get(3)?;
     let path: String = row.get(4)?;
-    let (Ok(id), Ok(args), Ok(file_id), Ok(path)) = (
+    let kind: String = row.get(9)?;
+    let (Ok(id), Ok(args), Ok(file_id), Ok(path), Some(kind)) = (
         ProposalId::parse(&id),
         <[u8; 32]>::try_from(args.as_slice()),
         FileId::parse(&file),
         VaultPath::new(path),
+        Kind::of(&kind),
     ) else {
         return Ok(None);
     };
@@ -329,6 +370,7 @@ fn record(conn: &Connection, row: &rusqlite::Row<'_>) -> Result<Option<Record>> 
     }
     Ok(Some(Record {
         id,
+        kind,
         key: row.get(1)?,
         args,
         file_id,
@@ -375,30 +417,37 @@ pub(crate) fn ids(conn: &Connection) -> Result<Vec<(ProposalId, FileId)>> {
         .collect())
 }
 
+/// One row of the open-time summary: the proposal, its note, when it closed, and whether
+/// its note is a real one (a create's is a placeholder).
+pub(crate) type Summary = (ProposalId, FileId, Option<i64>, bool);
+
 /// Every proposal's id, note and closing time: what the vault loads at open.
-pub(crate) fn summary(conn: &Connection) -> Result<Vec<(ProposalId, FileId, Option<i64>)>> {
-    let rows: Vec<(String, String, Option<i64>)> = conn
-        .prepare("SELECT id, file_id, closed FROM ag_proposal")?
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+pub(crate) fn summary(conn: &Connection) -> Result<Vec<Summary>> {
+    let rows: Vec<(String, String, Option<i64>, String)> = conn
+        .prepare("SELECT id, file_id, closed, kind FROM ag_proposal")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
         .collect::<Result<_, _>>()?;
     Ok(rows
         .into_iter()
-        .filter_map(|(id, file, closed)| {
+        .filter_map(|(id, file, closed, kind)| {
             Some((
                 ProposalId::parse(&id).ok()?,
                 FileId::parse(&file).ok()?,
                 closed,
+                kind != Kind::Create.column(),
             ))
         })
         .collect())
 }
 
 /// The [`Track`] for what [`summary`] read, at time `now`.
-pub(crate) fn track_of(rows: &[(ProposalId, FileId, Option<i64>)], now: Timestamp) -> Track {
+pub(crate) fn track_of(rows: &[Summary], now: Timestamp) -> Track {
     let mut track = Track::default();
     let before = now.as_millis() - KEEP_CLOSED_MS;
-    for (id, file, closed) in rows {
-        track.files.insert(*file);
+    for (id, file, closed, real) in rows {
+        if *real {
+            track.files.insert(*file);
+        }
         match closed {
             None => {
                 track.open.insert(*id, *file);

@@ -8,7 +8,7 @@ import type { EditHunk, FileId, ProposedEdit } from "../core/protocol.gen.ts";
 import { noteName } from "../panels/indexModel.ts";
 import { openNote } from "../panels/reveal.ts";
 import { useActiveNotePath, useIndexQuery, type QueryState } from "../panels/useIndexQuery.ts";
-import { hunkLines, hunkTitle, selectable, staleIndexes, visible, type Line, type Part } from "./model.ts";
+import { hunkLines, hunkTitle, isWhole, selectable, staleIndexes, visible, wholeLines, wholeState, wholeTitle, type Line, type Part, type WholeProposal } from "./model.ts";
 
 /**
  * Bumps when a proposal is made or decided (also in another tab) or a note changes, so the list is
@@ -19,7 +19,9 @@ function useNoteChanges(): number {
   useEffect(
     () =>
       getCore().onEvent((_sub, event) => {
-        if (event.type === "proposalChanged" || event.type === "fileChanged" || event.type === "fileIdReplaced") setTick((t) => t + 1);
+        // A note made, moved or deleted can make a proposed create or move stale.
+        const moves = event.type === "entryCreated" || event.type === "entryRenamed" || event.type === "entryDeleted";
+        if (event.type === "proposalChanged" || event.type === "fileChanged" || event.type === "fileIdReplaced" || moves) setTick((t) => t + 1);
       }),
     [],
   );
@@ -91,6 +93,86 @@ function Hunk({ hunk, checked, stale, busy, onToggle }: { hunk: EditHunk; checke
 }
 
 type Message = { kind: "stale"; hunks: number[] } | { kind: "error"; text: string };
+
+/**
+ * A proposed new note or move: one decision, taken whole. The path (or the two paths) and the text
+ * are drawn as plain text like a hunk is, and accepting goes to the core, which refuses with
+ * `proposalStale` when the path is taken or the note is no longer where the move was proposed from.
+ */
+function WholeCard({ proposal, onChanged }: { proposal: WholeProposal; onChanged: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<Message | null>(null);
+  const state = wholeState(proposal);
+  const { before, after } = wholeLines(proposal);
+  const { label, paths } = wholeTitle(proposal);
+  const client = getCore();
+
+  const run = async (op: () => Promise<unknown>) => {
+    setBusy(true);
+    setMessage(null);
+    try {
+      await op();
+    } catch (e) {
+      if (e instanceof CoreRequestError && e.code === "proposalStale") setMessage({ kind: "stale", hunks: [0] });
+      else setMessage({ kind: "error", text: e instanceof Error ? e.message : String(e) });
+    } finally {
+      setBusy(false);
+      onChanged();
+    }
+  };
+
+  return (
+    <article className="rv-proposal" data-testid="review-proposal" data-proposal={proposal.id} data-kind={proposal.change.type} data-state={state} aria-label={`Proposed ${label.toLowerCase()} ${proposal.path}`}>
+      <header className="rv-head">
+        <span className="rv-from" data-testid="review-whole-title">
+          <strong>{label}</strong>{" "}
+          {paths.map((parts, i) => (
+            <span key={i} className="rv-path" data-testid="review-path">
+              {i > 0 && " → "}
+              <Parts parts={parts} />
+            </span>
+          ))}
+        </span>
+        <span className={`rv-state rv-state-${state}`} data-testid="review-whole-state">
+          {state}
+        </span>
+      </header>
+      <time className="rv-time muted" dateTime={new Date(proposal.created).toISOString()}>
+        Proposed by the assistant · {new Date(proposal.created).toLocaleString()}
+      </time>
+      {proposal.summary !== null && (
+        <blockquote className="rv-summary" data-testid="review-summary">
+          <span className="rv-summary-label">The model's words, not the app's</span>
+          <span className="rv-summary-text">
+            <Parts parts={visible(proposal.summary)} />
+          </span>
+        </blockquote>
+      )}
+      {message?.kind === "stale" && (
+        <p role="alert" className="rv-alert" data-testid="review-stale">
+          Nothing was written. {proposal.change.type === "create" ? "A note is at that path now." : "The note is no longer where this move was proposed from, or the new path is taken now."} Reject it, and ask again if it is still wanted.
+        </p>
+      )}
+      {message?.kind === "error" && (
+        <p role="alert" className="rv-alert" data-testid="review-error">
+          {message.text}
+        </p>
+      )}
+      <div className="rv-diff">
+        {before.length > 0 && <DiffSide lines={before} sign="-" side="removed" />}
+        <DiffSide lines={after} sign="+" side="added" />
+      </div>
+      <div className="rv-actions">
+        <button type="button" className="rv-button rv-primary" disabled={busy} onClick={() => void run(() => client.acceptEdit(proposal.id, null))}>
+          {proposal.change.type === "create" ? "Create note" : "Move note"}
+        </button>
+        <button type="button" className="rv-button" disabled={busy} onClick={() => void run(() => client.rejectEdit(proposal.id))}>
+          Reject
+        </button>
+      </div>
+    </article>
+  );
+}
 
 function Proposal({ proposal, showPath, onChanged }: { proposal: ProposedEdit; showPath: boolean; onChanged: () => void }) {
   const [picked, setPicked] = useState<ReadonlySet<number>>(new Set());
@@ -196,9 +278,7 @@ function Proposals({ list, showPath, onChanged, empty }: { list: ProposedEdit[];
   if (openOnes.length === 0) return <p className="muted ix-note">{empty}</p>;
   return (
     <div className="rv-list">
-      {openOnes.map((p) => (
-        <Proposal key={p.id} proposal={p} showPath={showPath} onChanged={onChanged} />
-      ))}
+      {openOnes.map((p) => (isWhole(p) ? <WholeCard key={p.id} proposal={p} onChanged={onChanged} /> : <Proposal key={p.id} proposal={p} showPath={showPath} onChanged={onChanged} />))}
     </div>
   );
 }
@@ -239,14 +319,14 @@ export function ReviewPanel() {
       {note.status !== "no-vault" && (
         <section className="ix-section">
           <button type="button" className="ix-toggle" aria-expanded={others} onClick={() => setOthers(!others)}>
-            {others ? "▾" : "▸"} Other notes
+            {others ? "▾" : "▸"} Other notes and new notes
           </button>
           {others && vault.status === "error" && (
             <p role="alert" className="ix-note ix-error">
               {vault.message}
             </p>
           )}
-          {others && vaultData && <Proposals list={elsewhere} showPath onChanged={refresh} empty="No edits waiting for review in other notes." />}
+          {others && vaultData && <Proposals list={elsewhere} showPath onChanged={refresh} empty="Nothing else waiting for review." />}
         </section>
       )}
     </div>

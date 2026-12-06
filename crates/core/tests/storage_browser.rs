@@ -15,7 +15,7 @@ use std::time::Duration;
 use robsidian_core::api::{StorageCaps, Timestamp, VaultId};
 use robsidian_core::env::{BlockingTask, BoxFuture, Env};
 use robsidian_core::storage::conformance::{
-    BrowserFixture, Fixture, MemoryFixture, SqliteMemoryFixture, differential,
+    BrowserFixture, Fixture, MemoryFixture, SqliteMemoryFixture, differential, hot_paths,
 };
 use robsidian_core::storage::{SqliteVault, Storage, WriteCondition};
 use robsidian_core::storage_conformance;
@@ -149,6 +149,72 @@ async fn opfs_vault_reopens_with_its_data() {
         "delete removed the directory"
     );
     SqliteVault::delete_browser(vault_id).await.unwrap();
+}
+
+/// Row P5-09h on Wasm: the OPFS storage's hot paths and an index build and its edits, with
+/// every statement's `sqlite3_stmt_status(SQLITE_STMTSTATUS_REPREPARE)` read after each of its
+/// runs: none is prepared again.
+#[wasm_bindgen_test]
+async fn sqlite_prepares_each_statement_once() {
+    use robsidian_core::api::{FileId, VaultPath};
+    use robsidian_core::index::synthetic::synthetic_vault;
+    use robsidian_core::index::{Change, Index, ObsidianResolver};
+
+    let fixture = BrowserFixture::new(env()).await;
+    let vault = fixture.vault();
+    let log = vault.record_statements().unwrap();
+    if let Err(why) = hot_paths(&vault.files, 20).await {
+        panic!("{why:?}");
+    }
+    assert_eq!(log.reprepared(), Vec::new());
+    assert!(log.repeated_runs() >= 500, "{:#?}", log.statements());
+    fixture.cleanup().await;
+
+    let env = env();
+    let index = Index::memory(Arc::new(ObsidianResolver)).unwrap();
+    // A first run: FTS5 prepares statements of its own while `CREATE VIRTUAL TABLE` runs,
+    // and SQLite prepares them again once, in the first writes (see
+    // `index::tests::the_index_prepares_each_statement_once`).
+    let warm = FileId::generate(&*env);
+    for text in [
+        "# Warm\n\n会議 [[Note 1]] #tag\n",
+        "# Warm\n\n会議 [[Note 2]]\n",
+    ] {
+        index
+            .apply(vec![Change::Put {
+                id: warm,
+                path: VaultPath::new("Warm.md").unwrap(),
+                text: Some(text.to_owned()),
+            }])
+            .unwrap();
+    }
+    let log = index.record_statements().unwrap();
+    let notes = synthetic_vault(200, 42).notes;
+    let ids: Vec<FileId> = notes.iter().map(|_| FileId::generate(&*env)).collect();
+    let put = |i: usize, path: &VaultPath, text: Option<String>| Change::Put {
+        id: ids[i],
+        path: path.clone(),
+        text,
+    };
+    let paths = notes
+        .iter()
+        .enumerate()
+        .map(|(i, (path, _))| put(i, path, None));
+    index.apply(paths.collect()).unwrap();
+    for batch in notes.chunks(50).enumerate() {
+        let (b, batch) = batch;
+        let texts = batch
+            .iter()
+            .enumerate()
+            .map(|(i, (path, text))| put(b * 50 + i, path, Some(text.clone())));
+        index.apply(texts.collect()).unwrap();
+    }
+    for (i, (path, text)) in notes.iter().enumerate().take(40) {
+        let edited = format!("{text}\n\nEdited #tag{i} [[Note 1]] - [ ] task\n");
+        index.apply(vec![put(i, path, Some(edited))]).unwrap();
+    }
+    assert_eq!(log.reprepared(), Vec::new());
+    assert!(log.repeated_runs() >= 1_000, "{:#?}", log.statements());
 }
 
 async fn opfs_dir_exists(vault_id: VaultId) -> bool {
