@@ -210,7 +210,8 @@ input {
   align-items: center;
   max-width: 200px;
   border-right: 1px solid var(--border);
-  color: var(--text-muted);
+  /* Not --text-muted: on the tab bar's background that is 4.2:1 in the light theme (P5-09f's audit, with two tabs open). */
+  color: var(--text);
 }
 .tab-active {
   background: var(--bg-primary);
@@ -2078,4 +2079,190 @@ select,
 textarea {
   color: var(--text);
   background: var(--bg-secondary);
+}
+
+/* Phone-sized screens (P5-09f). The width matches COMPACT_QUERY in state/compact.ts: the sidebars
+   are drawers over the editor, opened from the title bar, and only the focused pane shows. */
+.shell {
+  height: 100dvh;
+}
+.drawer-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  background: rgb(0 0 0 / 45%);
+}
+.drawer {
+  position: fixed;
+  top: 0;
+  bottom: 0;
+  z-index: 41;
+  width: min(86vw, 360px);
+  padding-top: env(safe-area-inset-top);
+  padding-bottom: env(safe-area-inset-bottom);
+  box-shadow: 0 0 24px rgb(0 0 0 / 35%);
+}
+.drawer-left {
+  left: 0;
+  border-right: 1px solid var(--border);
+}
+.drawer-right {
+  right: 0;
+  border-left: 1px solid var(--border);
+}
+.drawer-bar {
+  display: flex;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 6px;
+  background: var(--bg-tertiary);
+  border-bottom: 1px solid var(--border);
+}
+.drawer-panels {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  gap: 2px;
+  min-width: 0;
+}
+@media (max-width: 720px) {
+  .titlebar {
+    gap: 4px;
+    padding: 0 4px;
+    padding-top: env(safe-area-inset-top);
+    height: calc(44px + env(safe-area-inset-top));
+  }
+  .app-name,
+  .titlebar-open-file {
+    display: none;
+  }
+  .titlebar-actions {
+    flex: 1;
+    min-width: 0;
+    justify-content: flex-end;
+    align-items: center;
+  }
+  .titlebar-actions .vault-switch {
+    min-width: 0;
+    margin-right: auto;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .workspace {
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+  .tab {
+    max-width: 60vw;
+  }
+  .editor-title {
+    padding: 16px 16px 0;
+    font-size: 1.5em;
+  }
+  .workspace .cm-editor .cm-content {
+    padding-left: 16px;
+    padding-right: 16px;
+  }
+  .picker-backdrop {
+    padding: calc(8px + env(safe-area-inset-top)) 8px 0;
+  }
+  .picker {
+    max-height: 70dvh;
+  }
+  .picker-key {
+    display: none;
+  }
+  .settings {
+    width: calc(100vw - 16px);
+    max-width: none;
+    max-height: calc(100dvh - 16px);
+    min-width: 0;
+    margin: auto;
+    padding: 16px;
+    overflow: auto;
+  }
+  .tree-dialog {
+    max-width: calc(100vw - 32px);
+  }
+  .tree-menu {
+    max-width: calc(100vw - 16px);
+  }
+  .error-notice {
+    left: 8px;
+    right: 8px;
+    bottom: calc(8px + env(safe-area-inset-bottom));
+    max-width: none;
+  }
+  .kb-board {
+    padding: 8px 8px 12px;
+  }
+  .kb-lanes {
+    scroll-snap-type: x mandatory;
+  }
+  .kb-lane {
+    flex-basis: min(82vw, 300px);
+    scroll-snap-align: start;
+  }
+  .kb-modebar {
+    margin: 6px 8px 0;
+  }
+  .paste-view {
+    padding: 12px;
+  }
+}
+/* A tap leaves :hover on the tapped spot until the next tap elsewhere; on touch screens it is not drawn. */
+@media (hover: none) {
+  .icon-btn:not(.icon-btn-on):hover {
+    background: none;
+    color: var(--text-muted);
+  }
+}
+/* Touch screens: buttons and rows at least 40px tall (P5-09f), and form text at 16px so that phones do not zoom into a focused field. */
+@media (pointer: coarse) {
+  .icon-btn {
+    min-width: 40px;
+    height: 40px;
+  }
+  .btn,
+  .dialog-actions button,
+  .tree-dialog-actions button,
+  .tree-menu-item,
+  select {
+    min-height: 40px;
+  }
+  .tree-row,
+  .picker-item,
+  .search-hit,
+  .bm-row,
+  .proj-row,
+  .task-text,
+  .file-item {
+    min-height: 40px;
+  }
+  .task-row {
+    align-items: center;
+  }
+  .tabbar {
+    height: 40px;
+  }
+  .tab-close {
+    min-width: 32px;
+    height: 32px;
+  }
+  .ribbon {
+    width: 52px;
+  }
+  .resizer-x::after {
+    inset: 0 -10px;
+  }
+  .resizer-y::after {
+    inset: -10px 0;
+  }
+  input,
+  select,
+  textarea,
+  .picker-input,
+  .search-input {
+    font-size: max(16px, 1em);
+  }
 }

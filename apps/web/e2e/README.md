@@ -59,6 +59,13 @@ panels and dialogs with the keyboard (focus lands in a dialog and returns when i
 quote all three are thrown; the report in Settings holds none of it, has only the allow-listed fields, is not stored
 and nothing leaves the origin.
 
+`mobile-layout.mjs` is P5-09f's check: the app at a 390x844 phone viewport with touch. The sidebars are
+drawers opened from the title bar; every panel of both opens from the drawer, a note opened from the file tree
+closes it, nothing is cut off at the screen's edge, buttons and rows are at least 40px tall, settings and the
+pickers fit, a split shows one pane at a time, and axe finds no WCAG 2.1 A/AA violation. It also compares
+pictures of the editor, both drawers, settings and the command palette in light and dark (`mobile-*.png`,
+the same baseline rules as the other picture scripts below).
+
 ## Locally
 
 ```sh
@@ -112,8 +119,8 @@ README should show it, a cell in its Screenshots table.
   (the same pixels, a different encoding); it now uses pixelmatch with the same 0.2% tolerance.
 - `live-preview-snapshots.mjs` pins DejaVu Sans / Mono, a 1000x900 viewport and a tolerance of
   0.2% of the pixels, which absorbs anti-aliasing noise but not a missing underline.
-- The four picture-comparing scripts (`live-preview-snapshots`, `live-preview-blocks`,
-  `live-preview-tables`, `livepreview-math-mermaid`) share `lib/snapshot-env.mjs`: Chromium runs
+- The picture-comparing scripts (`live-preview-snapshots`, `live-preview-blocks`,
+  `live-preview-tables`, `livepreview-math-mermaid`, `mobile-layout`) share `lib/snapshot-env.mjs`: Chromium runs
   with `--font-render-hinting=none`, and with `CI` set they compare against `e2e/snapshots-ci/`,
   local runs against `e2e/snapshots/`. The CI runner's Chromium draws the same fonts with the
   same layout but lighter glyph edges (0.3-1.6% of pixels differ from the local pictures, found

@@ -7,8 +7,11 @@ import { useDirty } from "../singlefile/hooks.ts";
 import { StarButton } from "../panels/StarButton.tsx";
 import { isViewPath } from "../views/paths.ts";
 import { NoteView } from "../kanban/NoteView.tsx";
+import { useCompact } from "../state/compact.ts";
 
-export function PaneView({ pane, canClose }: { pane: PaneNode; canClose: boolean }) {
+/** `nextPane`: on a phone-sized screen, where only one pane shows, moves to the next pane of a split. */
+export function PaneView({ pane, canClose, nextPane }: { pane: PaneNode; canClose: boolean; nextPane?: () => void }) {
+  const compact = useCompact();
   const dispatch = useShell((s) => s.dispatch);
   const focused = useShell((s) => s.layout.focusedPaneId === pane.id);
   const tabRefs = useRef(new Map<string, HTMLElement>());
@@ -84,24 +87,33 @@ export function PaneView({ pane, canClose }: { pane: PaneNode; canClose: boolean
           })}
         </div>
         <div className="pane-actions">
-          <button
-            type="button"
-            className="icon-btn"
-            aria-label="Split right"
-            title="Split right"
-            onClick={() => dispatch({ type: "splitPane", paneId: pane.id, direction: "row" })}
-          >
-            ◫
-          </button>
-          <button
-            type="button"
-            className="icon-btn"
-            aria-label="Split down"
-            title="Split down"
-            onClick={() => dispatch({ type: "splitPane", paneId: pane.id, direction: "column" })}
-          >
-            ⬓
-          </button>
+          {nextPane && (
+            <button type="button" className="icon-btn" aria-label="Next pane" title="Next pane" onClick={nextPane}>
+              ⇆
+            </button>
+          )}
+          {!compact && (
+            <>
+              <button
+                type="button"
+                className="icon-btn"
+                aria-label="Split right"
+                title="Split right"
+                onClick={() => dispatch({ type: "splitPane", paneId: pane.id, direction: "row" })}
+              >
+                ◫
+              </button>
+              <button
+                type="button"
+                className="icon-btn"
+                aria-label="Split down"
+                title="Split down"
+                onClick={() => dispatch({ type: "splitPane", paneId: pane.id, direction: "column" })}
+              >
+                ⬓
+              </button>
+            </>
+          )}
           {canClose && (
             <button
               type="button"
