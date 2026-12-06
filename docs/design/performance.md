@@ -23,8 +23,130 @@ Vault: `synthetic_vault(5_000, 42)` (index.md, [Budgets](index.md#budgets)). It 
 
 Row P5-09b (issue #105) measured every budget again, across the web and the native core,
 fixed three causes it found, and wrote one script that prints the whole table. Its
-results come first, in [Across web and desktop (P5-09b)](#across-web-and-desktop-p5-09b);
-the sections after it are P1-16b's and P1-15c's, kept as they wrote them.
+results are in [Across web and desktop (P5-09b)](#across-web-and-desktop-p5-09b); the sections
+after it are P1-16b's and P1-15c's, kept as they wrote them. Row P5-09c (issue #278) then
+took the one miss that was a matter of threads, export throughput, and its result comes
+first: [Export in Web Workers (P5-09c)](#export-in-web-workers-p5-09c).
+
+## Export in Web Workers (P5-09c)
+
+Row P5-09c (issue #278). Done when: "`scripts/perf-budgets.mjs` shows export at 30 MB/s or
+more on the 5,000-note vault, with no main-thread task over 50 ms during the export;
+`e2e/export-zip.mjs` passes."
+
+**Summary.** The export deflates in a pool of Web Workers. From the click to the download,
+the 5,000-note vault (5,252 files, 13.5 MB, a 5.5 MB zip) takes 0.36 to 0.48 s in six runs
+(28 to 37 MB/s by the page's clock; P5-09b: 1.8 to 2.3 s, 5.9 to 7.4 MB/s; the same code
+without workers, measured again today: 1.3 to 1.4 s). Four of the six runs are over 30 MB/s
+and two are at 28.2: on this container the budget is met on most runs, not on all, and the
+script prints it as a miss (a budget is met when every run is within it). The main thread has
+no task over 50 ms in any run (the longest is under the long-task threshold, and
+the page's thread is idle for most of the export). `e2e/export-zip.mjs` passes, and also
+exercises the two fallbacks.
+
+**Machine.** The one of P5-09b (4 cores of an Intel Xeon at 2.3 GHz, shared with other
+sessions' builds; Chromium 158 headless). The two sets of three runs started at a load
+average of 0.0 and 0.7 and ended at 0.8 and 0.5; a run on a busier box is slower, by up to
+a half (the trials below ran at load 0.3 to 2.1).
+
+### What the budget needed
+
+Export on the page was the reads (a worker serving 5,252 requests, 0.25 to 0.35 s when
+nothing else runs) plus deflate (0.6 to 1.4 s, on the main thread). 30 MB/s is 0.45 s for
+this vault, so the reads are most of the allowance and everything else has to hide
+behind them.
+
+| Trial (the page's clock, click to download, the vault above; a scratch script on the kept profile, not the harness) | Time | MB/s |
+|---|---|---|
+| P5-09b's code: fflate deflate on the page (P5-09b's own runs: 1.8 to 2.3 s) | 1.3 to 1.4 s | 9.5 to 10.4 |
+| fflate in 3 workers, one message for each file | 1.3 to 1.5 s | 9 to 10 |
+| the same, up to 32 small files to a message | 1.05 to 1.2 s | 11 to 13 |
+| the same, `deflateSync` for whole files | 0.82 to 0.95 s | 14 to 16.5 |
+| **`CompressionStream("deflate-raw")` for whole files, 3 workers** | 0.38 to 0.50 s | 27 to 35 |
+| **the same, 2 workers (the page's cores less two): the build** | 0.38 to 0.55 s | 25 to 35 |
+| the same, 1 worker | 0.50 to 0.52 s | 26 to 27 |
+| the same, 4 workers | 0.45 to 0.51 s | 26 to 30 |
+| every file stored, in the workers (the floor: reads and zip framing) | 0.40 to 0.53 s | 26 to 34 |
+| the core worker's reads alone, 64 requests in flight (no zip) | 0.25 to 0.34 s | 40 to 54 |
+
+What each step showed:
+
+1. **One message for each file is too many.** Three fflate workers cost about as much in
+   message handling and waiting as the deflate they saved: 5,252 messages each way. A
+   message now carries up to 32 small files, 128 KB, or what has gathered in 3 ms, with their
+   bytes packed in one buffer; the reply packs the compressed chunks the same way. A file
+   in several ranges stays on one worker, one message to each range.
+2. **fflate in a worker is slow here.** Each worker was busy about 570 ms for 4.5 MB (7 MB/s),
+   against 21 MB/s for fflate on an idle thread of the same Chromium. The container has
+   four vCPUs, and the core's worker, the page and the workers all want one.
+3. **The browser's own deflate is twice as fast.** `CompressionStream("deflate-raw")` is zlib
+   at level 6: the vault on one thread takes 315 ms, against 625 ms for fflate's `deflateSync` in
+   the same browser (453 ms in Node). Even for notes of 2.6 KB (a stream a file) it
+   is twice as fast. The zip is slightly smaller (5.5 MB, was 5.6). Where a browser has no
+   `deflate-raw` the worker uses fflate's `deflateSync`, and so does a file in several ranges
+   (the streaming `ZipDeflate`); the output is a raw deflate stream either way, and the
+   unit tests inflate both.
+4. **Fewer workers, not more.** The core's worker is the longest path (the reads), so every
+   other thread that runs is taken from it: two deflaters were the fastest, one cannot keep up
+   (deflate ends 100 ms after the last read), four are slower than two by 25 percent.
+   The pool is the page's cores less two, between one and four.
+5. **A flush that is not the export's.** `perf-5000.mjs` runs the export just after two renames
+   that rewrite 400 notes, and the core writes the notes that wait before it reads any
+   file for an export (`read_file_range`). That flush took up to 0.4 s, from the click to the first read
+   (P5-09b's number includes it). The script now waits three seconds, as the fill does, so that
+   the number is the export's own. The flush is also why a user who types and exports at once sees
+   the typed text in the zip (`e2e/export-zip.mjs` checks that).
+6. **Playwright's clock.** `ms` is the time from Playwright's `click()` to its download event, which
+   adds about 35 ms of scrolling, hit tests and a protocol round trip that the app does not
+   spend. The script now also takes the page's own times (the button's click event to the click on
+   the download link) as `pageMs`, and the budget row uses them. Both are in the table below.
+
+### Result
+
+`node scripts/perf-budgets.mjs --run app --runs 3` twice, on the final code
+(`E2E_URL` pointing at one `vite preview`; load average 0.0 and 0.7 when each started):
+
+| Run | The page's clock | Playwright's | Long tasks over 50 ms |
+|---|---|---|---|
+| 1 | 480 ms, 28.2 MB/s | 514 ms, 26.3 MB/s | 0 |
+| 2 | 387 ms, 35.0 MB/s | 414 ms, 32.7 MB/s | 0 |
+| 3 | 362 ms, 37.4 MB/s | 386 ms, 35.1 MB/s | 0 |
+| 4 | 480 ms, 28.2 MB/s | 511 ms, 26.5 MB/s | 0 |
+| 5 | 417 ms, 32.5 MB/s | 446 ms, 30.4 MB/s | 0 |
+| 6 | 375 ms, 36.1 MB/s | 406 ms, 33.3 MB/s | 0 |
+
+The first run of each set was the slowest (480 ms both times) and the others faster; the
+cause was not found (the runs are fresh browser profiles of one script). Before the
+sets above, three runs with two workers and Playwright's clock gave 31.0, 31.9 and 29.5 MB/s,
+and three runs with three workers, before the script waited out the flush, gave 19.6 to 24.5 MB/s.
+
+**Where the 0.36 to 0.48 s go.** About 25 ms from the click to the listing, 300 to 400 ms for the
+reads (the core's worker answers 5,252 requests, about 60 to 75 microseconds each; on its
+own, with nothing else running, it does them in 250 to 335 ms), and 25 ms from the last read to
+the download (the zip's end, 15,000 Blob parts and the link). The page's main thread is idle for
+about 70 percent of it: a CPU profile of one run shows 368 ms idle in about 500. No task is
+over 50 ms (the long task observer's threshold) in any of the runs; none was either with
+the workers switched off, where the page's tasks are short but the page is busy for the whole
+1.3 s.
+
+**What would give more margin.** The reads are what is left, and they are the core's:
+a request that returns many small files, which P5-09b proposed (`readFiles`), would
+take the 5,252 round trips to a few hundred. It changes the core API and the protocol,
+so it is not made here.
+
+### Memory and failure
+
+- The bound on file bytes the page holds is stated in storage.md ("Changes made by P5-09c"):
+  at most 12 MB (2 MB read ahead, 2 MB being read, 8 MB at the workers), for a vault
+  of any size. The core's side is unchanged (one 2 MB range at a time, +2.36 MB above a warm
+  cache). A unit test runs the pool with a 600-byte bound and checks that the bytes at
+  the workers never pass it.
+- If no worker can be started, or one fails, sends something unreadable or is silent for 30 s,
+  the export runs again with the page deflating (the same zip, about 1.3 s here), and
+  logs a warning. `e2e/export-zip.mjs` refuses `new Worker` for one export and breaks a
+  worker after three files for another; both give exactly the vault.
+- A file listed small that has grown by the time it is read is read to its end (the read
+  asks for one byte more than the listed size; a test covers it).
 
 Row P5-09d (issue #279) fixed the three live preview misses P5-09b found; its numbers are
 in [Live preview scroll (P5-09d)](#live-preview-scroll-p5-09d), just below.
@@ -133,7 +255,7 @@ Three runs of each harness on the final branch.
 | Wasm memory above a warm page cache, writing a 32 MB attachment: 4 MB | [storage.md](storage.md#budgets) | +2.62 MB | met |
 | The same, reading it in 2 MB ranges: 4 MB | [storage.md](storage.md#budgets) | +2.36 MB | met |
 | Database size: at most 1.3 times the files | [storage.md](storage.md#budgets) | 1.167 times | met |
-| Export throughput, worker to zip: 30 MB/s | [storage.md](storage.md#budgets) | the app's export, click to download: 5.9 to 7.4 MB/s (before this row: 2.3 to 2.4 MB/s). The worker's reads alone: 34 to 37 MB/s | **miss** |
+| Export throughput, worker to zip: 30 MB/s | [storage.md](storage.md#budgets) | the app's export, click to download: 5.9 to 7.4 MB/s (before this row: 2.3 to 2.4 MB/s). The worker's reads alone: 34 to 37 MB/s. P5-09c: 28 to 37 MB/s, see [Export in Web Workers](#export-in-web-workers-p5-09c) | **miss** (P5-09c: met in four runs of six) |
 | Leader takeover: 250 ms plus the open | [storage.md](storage.md#budgets), [worker-protocol.md](worker-protocol.md) | 14 to 16 ms plus the open (106 to 108 ms) | met |
 | **Live preview, a 10,000-line note** | | | |
 | Frame work while scrolling, p95: under 16.7 ms | [live-preview.md](live-preview.md#performance-budget) | 3.1 to 4.1 ms | met |
@@ -205,7 +327,10 @@ reads, the round trips and the zip framing are now within the budget, and deflat
 rest, about 1 to 1.5 s. fflate deflates this vault at 14 to 15 MB/s in Chromium on this
 machine, so a single thread cannot reach 30 MB/s on small notes whatever the reads cost.
 
-**Proposed follow-up.** Deflate in workers of the page's own, two or three of them, each
+**After P5-09c:** 28 to 37 MB/s, with the deflate in two Web Workers; see
+[Export in Web Workers](#export-in-web-workers-p5-09c).
+
+**Proposed follow-up (made by P5-09c).** Deflate in workers of the page's own, two or three of them, each
 taking whole small files, with the zip assembled in order on the page. That is a new
 worker in the export, so it is listed, not made here. Or restate the budget as "worker to
 zip, before compression" (met: 26 to 32 MB/s), or offer a stored zip, which is three
@@ -829,7 +954,8 @@ ratio and the attachment memory in every build.
 | Live preview budgets | `cd apps/web && pnpm build && node e2e/live-preview-perf.mjs` |
 | Database size by table layout | `perf_browser` reports it; the page-size table above came from a Python `sqlite3` script over the synthetic vault, inserting each file in 256 KB chunks |
 | Export throughput, the worker's reads | `perf_browser` ("export read of ... files") |
-| Export throughput, click to download | `pnpm --filter web perf` ("export as zip") |
+| Export throughput, click to download (the page's clock and Playwright's) and long tasks during it | `pnpm --filter web perf` ("export as zip"); `node scripts/perf-budgets.mjs --run app --runs 3 --logs <dir>` prints both and the long-task row |
+| The export's phases: listing, first and last read, the workers' replies | a scratch script over the kept profile (`PERF_PROFILE`), wrapping `Worker` to time the core's `readFileRange` replies and the deflate workers' messages |
 | Every budget in one table (P5-09b) | `pnpm --filter web build && node scripts/perf-budgets.mjs --run all --runs 3 --logs <dir>` |
 | Deflate's share of an export | the same export with every file stored: change `STORED.test(source.path)` to `true` in `apps/web/src/export/zip.ts` for one build |
 

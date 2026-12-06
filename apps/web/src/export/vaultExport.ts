@@ -3,6 +3,8 @@
 // into a folder Obsidian opens as a vault. Nothing but the vault's files goes in: the core keeps
 // its private state in a store of its own, not among the files (docs/design/storage.md).
 import type { CoreClient } from "../core/client.ts";
+import { DeflateWorkerError } from "./deflate.ts";
+import { startDeflatePool } from "./deflatePool.ts";
 import { zipSources, type ZipSource } from "./zip.ts";
 
 /** A name the core uses for a file in flight (a move that breaks a cycle). It is not the user's. */
@@ -33,8 +35,22 @@ export async function vaultSources(client: Pick<CoreClient, "request">): Promise
   return sources;
 }
 
-/** The whole vault as a zip. */
+/**
+ * The whole vault as a zip. The files are deflated in a pool of Web Workers (P5-09c), started
+ * before the vault is listed so that they are ready for the first file. Where there are no
+ * workers, or one fails, the export is run again with the page deflating: slower, and the same
+ * zip.
+ */
 export async function exportVaultZip(client: Pick<CoreClient, "request">): Promise<Blob> {
+  const pool = startDeflatePool();
+  try {
+    return await zipSources(await vaultSources(client), pool ? { deflater: pool } : {});
+  } catch (e) {
+    if (!(e instanceof DeflateWorkerError)) throw e;
+    console.warn(`export: ${e.message}; deflating on the page instead`);
+  } finally {
+    pool?.close();
+  }
   return zipSources(await vaultSources(client));
 }
 

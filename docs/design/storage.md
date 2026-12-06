@@ -82,6 +82,7 @@ by a Web Lock).
 | P1-15a | Crash safety in the browser; kill tests. Changed by P1-15a: see [Changes made by P1-15a](#changes-made-by-p1-15a) |
 | P1-15b | Export and import: byte-exact content, path-addressed reads, chunked writes, file times kept. Export done: see [Changes made by P1-15b](#changes-made-by-p1-15b) |
 | P1-16b | The budgets in [Budgets](#budgets) |
+| P5-09c | Export deflates in Web Workers; the page's memory bound for it: see [Changes made by P5-09c](#changes-made-by-p5-09c) |
 | P2-04 | The native backend sketch, the native registry, watching, the case probe |
 | A-05 | The flags an Android Storage Access Framework backend sets |
 | E-07a/b/c | The shared shape, the mapping of rencfs's file operations, the suite |
@@ -1152,7 +1153,7 @@ P1-16b's measurements, the misses and their owners are in
 | Outside edit to `StorageEvent` | | 500 ms | The debouncer window |
 | Peak Wasm memory above a warm SQLite page cache while reading or writing an attachment of any size | 4 MB | | Bounded by the chunk, flush and range size, not the file size: a writer flushes every 2 MB (`FLUSH_BYTES`), export reads 2 MB ranges (P1-15c). The page cache fills once and is not counted (P1-17 gate); P1-15c caps it at 4 MB on the browser connection (`sqlite-wasm-rs` defaults to 16 MB) |
 | Database size against the bytes of all files | at most 1.3 times | | Page and chunk overhead; checked by `perf_browser` on the 5,000-note vault: 16 KB pages and a rowid chunk table (P1-15c) |
-| Export throughput, worker to zip | 30 MB/s | | `ReadFileRange` in 2 MB ranges (P1-15c); small files read ahead, deflate sized to each file (P5-09b). Missed: 5.9 to 7.4 MB/s, the cost is deflate on the page ([performance.md](performance.md#across-web-and-desktop-p5-09b)) |
+| Export throughput, worker to zip | 30 MB/s | | `ReadFileRange` in 2 MB ranges (P1-15c); small files read ahead, deflate sized to each file (P5-09b); deflate in a pool of Web Workers (P5-09c), with no main-thread task over 50 ms. Measured: see [performance.md](performance.md#export-in-web-workers-p5-09c) |
 | Leader takeover until requests flow again | 250 ms plus the open | | P0-S1: 60 to 94 ms for the lock. Measured by P1-01d: 23 to 35 ms plus the open (`e2e/two-tabs.mjs`) |
 
 "Durable" in every row means the change survives a kill of the process. On the web an
@@ -1451,6 +1452,37 @@ differential test run natively on a database in the old layout
 (`SqliteFileFixture::with_layout_before_p1_15c`). Such a vault only stays larger: its
 files reach the new layout only in a new vault (an export, then an import, which is not
 built yet). `user_version` does not change: the two layouts are one schema to the code.
+
+## Changes made by P5-09c
+
+Export deflates in Web Workers (`apps/web/src/export/`: `deflate.ts`, `deflate.worker.ts`,
+`deflatePool.ts`, `zip.ts`). The zip is the same kind of zip: plain `.zip`, one deflate
+(or stored) stream per file, a data descriptor after each, written by `fflate`'s `Zip` in the
+order of the vault's listing, whichever worker finishes a file first.
+
+- A pool of up to four workers (the page's cores less two, for the page and the core's worker) deflates; the page reads and
+  writes the zip's structure and does no work per byte. A file stays on one worker, so a
+  file in several ranges is still one deflate stream. A vault is mostly small notes, which go
+  to a worker 32 at a time, in one message.
+- A worker deflates a whole small file with the browser's `CompressionStream("deflate-raw")`
+  (zlib, level 6), or with `fflate` where the browser has none, and computes the CRC. Bigger
+  files, and the ranges of a file in several, go through `fflate`'s streaming deflate.
+  Formats that are compressed already are stored, through a worker too, so that the page
+  never touches a byte.
+- **Export memory.** The core is unchanged: its worker serves one 2 MB range at a time, so
+  the Wasm heap bound above holds. On the page, for a vault of any size: the reads sent
+  ahead of small files hold at most one range (2 MB, as before), the range being read for a
+  file in several ranges is one more (2 MB), and the bytes sent to the workers and not yet
+  compressed are at most 8 MB (`INFLIGHT_BYTES`, four ranges): the page stops reading when
+  that is reached. That is at most **12 MB of file bytes in flight**, plus the compressed
+  bytes that wait behind a slower earlier file (a fraction of a second of output) and the
+  zip itself, which is Blob parts as before. Each worker holds the batch or range it is
+  working on and `fflate`'s tables for it.
+- **Failure.** If the workers cannot be started (no `Worker`, a refused script), or one of
+  them fails, reports an error, sends something unreadable or answers nothing for 30 s,
+  the export is run again from the listing with the page deflating, as before P5-09c: the
+  same zip, slower, with a warning in the console. Failures of the core's reads are not
+  retried. `e2e/export-zip.mjs` runs both fallbacks.
 
 ## Advisor review
 
