@@ -14,6 +14,10 @@
 //    and nothing else (no app-private files, no `.rbs-`/state/journal names). `.obsidian/*.json`
 //    parses and is unchanged.
 // 4. The same export is run again from a reloaded page, and the second zip has the same tree.
+// 5. The files are deflated in Web Workers (P5-09c): the first export starts them, and its zip
+//    is the vault. Then two exports where the workers cannot be had: `new Worker` refused, and a
+//    worker that breaks after a few files. Each falls back to deflating on the page, and each
+//    zip is again exactly the vault.
 //
 // Usage: pnpm --filter web build && node e2e/export-zip.mjs
 // Starts a vite preview itself unless E2E_URL is set.
@@ -34,6 +38,32 @@ let server;
 if (!process.env.E2E_URL) {
   const { preview } = await import("vite");
   server = await preview({ preview: { port: PORT, strictPort: true, host: "127.0.0.1" } });
+}
+
+/** Wraps `Worker` so that the deflate workers of an export are counted, refused (`throw`), or broken after a few files (`break`). */
+async function watchDeflateWorkers(page, mode) {
+  await page.evaluate((mode) => {
+    const Real = (window.__RealWorker ??= window.Worker);
+    window.__deflateWorkers = 0;
+    window.Worker = new Proxy(Real, {
+      construct(target, args) {
+        const deflate = args[1]?.name === "robsidian-deflate";
+        if (deflate && mode === "throw") throw new Error("workers are blocked");
+        const w = Reflect.construct(target, args);
+        if (!deflate) return w;
+        window.__deflateWorkers++;
+        if (mode === "break") {
+          let n = 0;
+          const post = w.postMessage.bind(w);
+          w.postMessage = (...a) => {
+            if (++n > 3) throw new Error("broken worker");
+            return post(...a);
+          };
+        }
+        return w;
+      },
+    });
+  }, mode);
 }
 
 const work = mkdtempSync(join(tmpdir(), "robsidian-export-"));
@@ -74,9 +104,13 @@ async function exportAndUnpack(page, label) {
 
 try {
   const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 }, colorScheme: "light", acceptDownloads: true });
+  const warnings = [];
   ctx.on("page", (p) => {
     p.on("pageerror", (e) => problems.push(`pageerror: ${e.message}`));
-    p.on("console", (m) => m.type() === "error" && problems.push(`console: ${m.text()}`));
+    p.on("console", (m) => {
+      if (m.type() === "error") problems.push(`console: ${m.text()}`);
+      if (m.type() === "warning") warnings.push(m.text());
+    });
   });
   const page = await openSampleVault(ctx, url, "Export vault");
 
@@ -89,7 +123,22 @@ try {
     await window.__robsidianCore.request({ type: "createFolder", path: "Odd" });
     await window.__robsidianCore.request({ type: "createNote", path: "Odd/Crlf.md", text });
   }, oddText);
-  const expectedDirs = new Set(["Empty folder", "Odd"]);
+  // Files of more than one 2 MB read range, deflated and stored: 5 MB of text and binary that
+  // compresses, 3 MB of noise that is named like a PNG, and a file of exactly two ranges.
+  const big = new Map([
+    ["Big/data.bin", Buffer.concat(Array.from({ length: 50 }, (_, i) => Buffer.concat([Buffer.from(`block ${i} `.repeat(8000)), Buffer.alloc(20_000, i)])))],
+    ["Big/photo.png", Buffer.from(Array.from({ length: 3 * 1024 * 1024 }, (_, i) => (Math.imul(i, 2654435761) >>> 13) & 255))],
+    ["Big/two-ranges.bin", Buffer.from(Array.from({ length: 4 * 1024 * 1024 }, (_, i) => (i >>> 4) & 255))],
+  ]);
+  await page.evaluate(async (files) => {
+    await window.__robsidianCore.request({ type: "createFolder", path: "Big" });
+    for (const [path, b64] of files) {
+      const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+      await window.__robsidianCore.request({ type: "writeFile", path, bytes, overwrite: false, modified: null });
+    }
+  }, [...big].map(([path, bytes]) => [path, bytes.toString("base64")]));
+  for (const [path, bytes] of big) expected.set(path, bytes);
+  const expectedDirs = new Set(["Empty folder", "Odd", "Big"]);
   for (const p of expected.keys()) {
     const parts = p.split("/").slice(0, -1);
     for (let i = 1; i <= parts.length; i++) expectedDirs.add(parts.slice(0, i).join("/"));
@@ -105,7 +154,11 @@ try {
   await page.keyboard.type("\nTyped just before the export.");
   expected.set("Welcome.md", Buffer.concat([expected.get("Welcome.md"), Buffer.from("\nTyped just before the export.")]));
 
+  await watchDeflateWorkers(page, "count");
   const first = await exportAndUnpack(page, "first");
+  const spawned = await page.evaluate(() => window.__deflateWorkers);
+  assert.ok(spawned >= 1, `the export deflates in Web Workers (${spawned} started)`);
+  console.log(`first export: deflated in ${spawned} Web Workers`);
   const same = (tree, what) => {
     assert.deepEqual([...tree.files.keys()].sort(), [...expected.keys()].sort(), `${what}: the same files, and no others`);
     for (const [p, bytes] of expected) assert.ok(tree.files.get(p).equals(bytes), `${what}: ${p} has the vault's bytes`);
@@ -127,6 +180,16 @@ try {
   await page.getByRole("tree", { name: "Files" }).waitFor();
   same(await exportAndUnpack(page, "second"), "export after reload");
   console.log("export after reload: same tree");
+
+  // No workers to be had, and a worker that breaks half way: the page deflates, the zip is the same.
+  await watchDeflateWorkers(page, "throw");
+  same(await exportAndUnpack(page, "no-workers"), "export with the workers refused");
+  assert.equal(await page.evaluate(() => window.__deflateWorkers), 0, "no deflate worker was started");
+  console.log("export with Worker refused: same tree");
+  await watchDeflateWorkers(page, "break");
+  same(await exportAndUnpack(page, "broken-worker"), "export with a worker that breaks");
+  assert.ok(warnings.some((w) => /deflating on the page instead/.test(w)), `the fallback is logged (${warnings.join("; ")})`);
+  console.log("export with a worker that breaks half way: same tree");
 
   assert.deepEqual(problems, [], "no page errors");
   console.log("PASS: the exported zip unpacks to exactly the vault (Markdown, attachments, .obsidian), the shape Obsidian opens as a vault");

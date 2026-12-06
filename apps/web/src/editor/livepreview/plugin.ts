@@ -1,7 +1,9 @@
 import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";
 import { EditorSelection, Prec, StateEffect, StateField, type EditorState, type Extension, type StateCommand } from "@codemirror/state";
 import { Decoration, EditorView, keymap, ViewPlugin, type Command, type DecorationSet, type ViewUpdate } from "@codemirror/view";
-import { blockReveals, buildBlocks, buildInline, collectBlocks, type BlockItem } from "./build.ts";
+import { blockSpans, buildBlockState, updateBlockState, type BlockState } from "./blocks.ts";
+import { buildInline } from "./build.ts";
+import { parseAhead } from "./parse.ts";
 import { syntaxRenderers } from "./registry.ts";
 
 // ---- Mode -------------------------------------------------------------------------------------
@@ -39,51 +41,20 @@ export const toggleLivePreview: StateCommand = ({ state, dispatch }) => {
 
 // ---- Block decorations: a state field over the whole document ----------------------------------
 
-interface BlockState {
-  readonly items: readonly BlockItem[];
-  readonly reveals: readonly boolean[];
-  readonly decorations: DecorationSet;
-}
-
-const noBlocks: BlockState = { items: [], reveals: [], decorations: Decoration.none };
-
-function computeBlocks(state: EditorState): BlockState {
-  if (!isLivePreview(state)) return noBlocks;
-  const registry = state.facet(syntaxRenderers);
-  if (registry.block.size === 0) return noBlocks;
-  const items = collectBlocks(syntaxTree(state), registry, state.doc);
-  return { items, reveals: blockReveals(state, items), decorations: buildBlocks(state, items) };
-}
-
-function sameFlags(a: readonly boolean[], b: readonly boolean[]): boolean {
-  if (a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
-  return true;
-}
-
 /**
  * Block widgets change line heights, so CodeMirror takes them only from state (a plugin
- * runs after the height map is built). The walk is redone when the document, the tree,
- * the mode or the registry changes. A selection change alone recomputes only the reveal
- * flags, and rebuilds the set only when one flipped.
+ * runs after the height map is built). A change to the document or a new syntax tree
+ * re-walks and re-renders only the top-level blocks it reached (`blocks.ts`); a selection
+ * change re-renders only the blocks whose reveal flags flipped. The mode, the registry and
+ * `refreshLivePreview` rebuild everything.
  */
 export const blockDecorations = StateField.define<BlockState>({
-  create: computeBlocks,
+  create: (state) => buildBlockState(state, isLivePreview(state)),
   update(value, tr) {
     const s = tr.state;
     const p = tr.startState;
-    if (
-      tr.docChanged ||
-      refreshes(tr) ||
-      syntaxTree(s) !== syntaxTree(p) ||
-      isLivePreview(s) !== isLivePreview(p) ||
-      s.facet(syntaxRenderers) !== p.facet(syntaxRenderers)
-    )
-      return computeBlocks(s);
-    if (!tr.selection || value.items.length === 0) return value;
-    const reveals = blockReveals(s, value.items);
-    if (sameFlags(reveals, value.reveals)) return value;
-    return { items: value.items, reveals, decorations: buildBlocks(s, value.items) };
+    const rebuild = refreshes(tr) || isLivePreview(s) !== isLivePreview(p) || s.facet(syntaxRenderers) !== p.facet(syntaxRenderers);
+    return updateBlockState(value, tr, isLivePreview(s), rebuild);
   },
   provide: (f) => EditorView.decorations.from(f, (v) => v.decorations),
 });
@@ -155,19 +126,16 @@ function enterBlock(dir: 1 | -1): Command {
   return (view) => {
     const state = view.state;
     if (!isLivePreview(state)) return false;
-    const { items, reveals } = state.field(blockDecorations);
+    const blocks = state.field(blockDecorations);
     const sel = state.selection;
-    if (items.length === 0 || sel.ranges.length > 1 || !sel.main.empty) return false;
+    if (blocks.groups.length === 0 || sel.ranges.length > 1 || !sel.main.empty) return false;
     const doc = state.doc;
     const here = doc.lineAt(sel.main.head);
     const targetNo = here.number + dir;
     if (targetNo < 1 || targetNo > doc.lines) return false;
-    let flag = 0;
-    for (const item of items) {
-      const hidden = item.renderers.some((_, i) => !reveals[flag + i]);
-      flag += item.renderers.length;
-      if (!hidden) continue;
-      const edge = doc.lineAt(dir > 0 ? item.node.from : item.node.to).number;
+    for (const item of blockSpans(blocks)) {
+      if (!item.revealed.includes(false)) continue;
+      const edge = doc.lineAt(dir > 0 ? item.from : item.to).number;
       if (edge !== targetNo) continue;
       const target = doc.line(targetNo);
       const column = sel.main.head - here.from;
@@ -200,6 +168,7 @@ export function livePreview(options: LivePreviewOptions = {}): Extension {
     options.source ? livePreviewMode.init(() => false) : livePreviewMode,
     blockDecorations,
     inlineDecorations,
+    parseAhead,
     EditorView.editorAttributes.compute([livePreviewMode], (state) => ({ class: isLivePreview(state) ? "cm-live-preview" : "cm-source-mode" })),
     Prec.high(keymap.of(livePreviewKeymap)),
   ];

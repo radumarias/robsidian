@@ -1,6 +1,9 @@
-import { describe, expect, it } from "vitest";
-import { unzipSync } from "fflate";
-import { exportFileName, vaultSources } from "./vaultExport.ts";
+import { describe, expect, it, vi } from "vitest";
+import { CompressionStream as NodeCompressionStream } from "node:stream/web";
+import { inflateSync, unzipSync } from "fflate";
+import { DeflateWorkerError, deflateHost, nativeDeflate, openCodec, wholeDeflate, type DeflateReply, type DeflateRequest, type WholeDeflate } from "./deflate.ts";
+import { WorkerDeflater, poolSize, startDeflatePool, type WorkerLike } from "./deflatePool.ts";
+import { exportFileName, exportVaultZip, vaultSources } from "./vaultExport.ts";
 import { memLevel, zipSources, type ZipSource } from "./zip.ts";
 
 const bytesOf = (blob: Blob) => blob.arrayBuffer().then((b) => new Uint8Array(b));
@@ -75,12 +78,40 @@ describe("zip export", () => {
     expect(sent).toEqual(["a.md@0", "b.md@0", "c.md@0", "big.bin@0", "big.bin@64", "e.md@0"]);
   });
 
+  it("reads on past the listed size of a file that has grown since it was listed", async () => {
+    const data = Uint8Array.from({ length: 150 }, (_, i) => i);
+    const source: ZipSource = { kind: "file", path: "grown.md", modified: 0, size: 10, read: (offset, len) => Promise.resolve(data.slice(offset, offset + len)) };
+    const out = unzipSync(await bytesOf(await zipSources([source], { rangeBytes: 64 })));
+    expect(arr(out["grown.md"])).toEqual(arr(data));
+  });
+
   it("sizes deflate's memory by the file, as fflate's one-shot deflate does", () => {
     expect(memLevel(undefined)).toBeUndefined();
     expect(memLevel(0)).toBe(0);
     expect(memLevel(2_600)).toBe(0);
     expect(memLevel(100_000)).toBe(6);
     expect(memLevel(2 ** 30)).toBe(8);
+  });
+
+  it("deflates a whole file to a raw deflate stream, with the browser's stream where there is one and with fflate where not", async () => {
+    const inputs = [new Uint8Array(), enc("a"), text(3000, "some words"), Uint8Array.from({ length: 5000 }, (_, i) => (i * 7919) % 256)];
+    // jsdom has no CompressionStream: fflate.
+    const viaFflate = wholeDeflate();
+    vi.stubGlobal("CompressionStream", NodeCompressionStream);
+    try {
+      const viaBrowser = wholeDeflate();
+      for (const bytes of inputs) {
+        expect(arr(inflateSync(await viaFflate(bytes, memLevel(bytes.length))))).toEqual(arr(bytes));
+        expect(arr(inflateSync(await viaBrowser(bytes, memLevel(bytes.length))))).toEqual(arr(bytes));
+        expect(arr(inflateSync(await nativeDeflate(bytes)))).toEqual(arr(bytes));
+        // The streaming codec's output is a stream to the same bytes.
+        let streamed = new Uint8Array();
+        openCodec(false, memLevel(bytes.length), (chunk) => (streamed = new Uint8Array([...streamed, ...chunk]))).push(bytes, true);
+        expect(arr(inflateSync(streamed))).toEqual(arr(bytes));
+      }
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("leaves out a file the core is moving", async () => {
@@ -93,5 +124,133 @@ describe("zip export", () => {
     expect(exportFileName("My vault", new Date("2026-12-02T10:00:00Z"))).toBe("My vault 2026-12-02.zip");
     expect(exportFileName("a/b:c", new Date("2026-12-02T10:00:00Z"))).toBe("a_b_c 2026-12-02.zip");
     expect(exportFileName("  ", new Date("2026-12-02T10:00:00Z"))).toBe("vault 2026-12-02.zip");
+  });
+});
+
+/** A worker that runs the deflate host on this thread, answering a tick after each request. `failOn` makes request number N fail. */
+class FakeWorker implements WorkerLike {
+  onmessage: WorkerLike["onmessage"] = null;
+  onerror: WorkerLike["onerror"] = null;
+  onmessageerror: WorkerLike["onmessageerror"] = null;
+  terminated = false;
+  requests = 0;
+  private readonly host: (req: DeflateRequest) => Promise<void>;
+  private readonly post = (reply: DeflateReply) =>
+    setTimeout(() => {
+      this.shared.inflight -= reply.items.reduce((n, i) => n + i.n, 0);
+      this.onmessage?.({ data: reply });
+    }, 0);
+  constructor(
+    private readonly shared: { sent: number; inflight: number; peak: number; failOn?: number; silent?: boolean },
+    whole?: WholeDeflate,
+  ) {
+    this.host = deflateHost(this.post, whole);
+  }
+  postMessage(message: DeflateRequest) {
+    const s = this.shared;
+    if (++s.sent === s.failOn) {
+      setTimeout(() => this.onerror?.({ message: "boom" }), 0);
+      return;
+    }
+    if (s.silent) return;
+    s.inflight += message.data.byteLength;
+    s.peak = Math.max(s.peak, s.inflight);
+    this.requests++;
+    void this.host(message);
+  }
+  terminate() {
+    this.terminated = true;
+  }
+}
+
+const sharedState = (extra: { failOn?: number; silent?: boolean } = {}) => ({ sent: 0, inflight: 0, peak: 0, ...extra });
+const text = (n: number, tag: string) => enc(`${tag} `.repeat(n));
+
+describe("zip export in deflate workers", () => {
+  const files = (): Record<string, Uint8Array | null> => {
+    const out: Record<string, Uint8Array | null> = { Notes: null, Empty: null };
+    for (let i = 0; i < 40; i++) out[`Notes/n${String(i).padStart(2, "0")}.md`] = text(30 + i * 7, `note${i}`);
+    out["Notes/big.md"] = text(900, "big line");
+    out["pic.png"] = Uint8Array.from({ length: 700 }, (_, i) => (i * 31) % 251);
+    out["zero.md"] = new Uint8Array();
+    return out;
+  };
+  const check = (zip: Uint8Array, original: Record<string, Uint8Array | null>) => {
+    const out = unzipSync(zip);
+    const expected = Object.keys(original).map((p) => (original[p] ? p : `${p}/`));
+    expect(Object.keys(out).sort()).toEqual(expected.sort());
+    for (const [p, data] of Object.entries(original)) if (data) expect(arr(out[p])).toEqual(arr(data));
+    return Object.keys(out);
+  };
+
+  it("makes the same zip as the page does, entries in the vault's order, files in several ranges included", async () => {
+    const original = files();
+    const sources = await vaultSources(fakeCore(original));
+    const inline = Object.keys(unzipSync(await bytesOf(await zipSources(sources, { rangeBytes: 256 }))));
+    const shared = sharedState();
+    const pool = new WorkerDeflater(() => new FakeWorker(shared), 3);
+    const blob = await zipSources(await vaultSources(fakeCore(original)), { rangeBytes: 256, deflater: pool });
+    pool.close();
+    expect(check(await bytesOf(blob), original)).toEqual(inline);
+    expect(shared.sent).toBeGreaterThan(40);
+  });
+
+  it("makes the same zip with the browser's own compression stream in the workers", async () => {
+    const original = files();
+    vi.stubGlobal("CompressionStream", NodeCompressionStream);
+    try {
+      const native = wholeDeflate();
+      const pool = new WorkerDeflater(() => new FakeWorker(sharedState(), native), 3);
+      const blob = await zipSources(await vaultSources(fakeCore(original)), { rangeBytes: 256, deflater: pool });
+      pool.close();
+      check(await bytesOf(blob), original);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("keeps more than the bound out of the workers' hands, and still finishes", async () => {
+    const original = files();
+    const shared = sharedState();
+    const pool = new WorkerDeflater(() => new FakeWorker(shared), 3, 600);
+    const blob = await zipSources(await vaultSources(fakeCore(original)), { rangeBytes: 256, deflater: pool });
+    pool.close();
+    check(await bytesOf(blob), original);
+    // The bound, and the one request that may exceed it when nothing else is in flight.
+    expect(shared.peak).toBeLessThanOrEqual(600);
+  });
+
+  it("rejects with a worker error when a worker fails, and the export then runs again on the page", async () => {
+    const original = files();
+    const shared = sharedState({ failOn: 12 });
+    const pool = new WorkerDeflater(() => new FakeWorker(shared), 2);
+    await expect(zipSources(await vaultSources(fakeCore(original)), { rangeBytes: 256, deflater: pool })).rejects.toBeInstanceOf(DeflateWorkerError);
+    pool.close();
+    // Through exportVaultZip: no Worker in jsdom, so this is the page's own deflate.
+    check(await bytesOf(await exportVaultZip(fakeCore(original))), original);
+  });
+
+  it("fails, instead of waiting for ever, on a worker that answers nothing", async () => {
+    const shared = sharedState({ silent: true });
+    const pool = new WorkerDeflater(() => new FakeWorker(shared), 1, undefined, 20);
+    await expect(zipSources(await vaultSources(fakeCore(files())), { rangeBytes: 256, deflater: pool })).rejects.toThrow(/stopped answering/);
+    pool.close();
+  });
+
+  it("falls back to the page when a worker cannot be started or Worker does not exist", () => {
+    expect(() => new WorkerDeflater(() => { throw new Error("no"); }, 2)).toThrow(DeflateWorkerError);
+    expect(startDeflatePool()).toBeNull();
+  });
+
+  it("ends the workers it was given", () => {
+    const made: FakeWorker[] = [];
+    const pool = new WorkerDeflater(() => made[made.push(new FakeWorker(sharedState())) - 1]!, 3);
+    pool.close();
+    pool.close();
+    expect(made.map((w) => w.terminated)).toEqual([true, true, true]);
+  });
+
+  it("leaves two cores to the page and the core's worker, and runs between one and four workers", () => {
+    expect([undefined, 1, 2, 4, 6, 8, 64].map(poolSize)).toEqual([1, 1, 1, 2, 4, 4, 4]);
   });
 });

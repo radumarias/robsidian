@@ -1,8 +1,10 @@
 // A zip of a vault, built as a stream: each file is read in ranges and fed to the zip writer, so
 // the vault is never held whole in memory (the zip's parts are, as Blobs the browser may spill to
 // disk). Plain `.zip` (deflate or stored, no encryption, no zip64 needed below 4 GB per file), so
-// every unzip tool and Obsidian's own folder opener take it.
-import { Zip, ZipDeflate, ZipPassThrough, type DeflateOptions } from "fflate";
+// every unzip tool and Obsidian's own folder opener take it. The bytes are compressed by a
+// `Deflater`: a pool of Web Workers on the page (P5-09c), or the page itself where there are none.
+import { Zip, ZipPassThrough, type DeflateOptions, type ZipInputFile } from "fflate";
+import { inlineDeflater, type Deflater } from "./deflate.ts";
 
 /**
  * One entry of the zip: a file with its bytes in ranges, or a folder. `size`, when known, is the
@@ -45,22 +47,42 @@ function dosTime(ms: number): number {
   return Number.isFinite(ms) ? Math.min(hi, Math.max(lo, ms)) : lo;
 }
 
+/** A file's entry in the zip: its compressed bytes arrive from the `Deflater`, with the CRC and size of the file's own bytes at the last one. */
+function fileEntry(path: string, stored: boolean, modified: number): ZipInputFile {
+  // `flag` is bits 1 and 2 of the general purpose flag: 0 for level 6 (fflate's `dbf`).
+  return { filename: path, crc: 0, size: 0, compression: stored ? 0 : 8, flag: 0, mtime: dosTime(modified) };
+}
+
 /**
  * Zips `sources` in order and resolves with the finished zip. Folders are entries of their own
  * (a trailing `/`), so an empty folder survives. File bytes are stored exactly as the core
  * holds them: no newline, encoding or case change.
+ *
+ * The page reads ranges and hands them to `deflater` without waiting for them to be compressed,
+ * so reading, deflating and the page's own work overlap. A file's entry is added when its first
+ * range is ready, so the entries are in `sources` order whichever file a worker finishes first.
+ * Rejects with the `deflater`'s error if it fails; the caller may then run again with another.
  */
-export async function zipSources(sources: Iterable<ZipSource>, options: { rangeBytes?: number } = {}): Promise<Blob> {
+export async function zipSources(sources: Iterable<ZipSource>, options: { rangeBytes?: number; deflater?: Deflater } = {}): Promise<Blob> {
   const range = options.rangeBytes ?? RANGE_BYTES;
+  const deflater = options.deflater ?? inlineDeflater;
   const parts: BlobPart[] = [];
   let failure: Error | null = null;
+  /** Called when a stream ends or fails, for the wait at the end. */
+  let settled: (() => void) | null = null;
+  let live = 0;
+  const fail = (e: Error) => {
+    failure ??= e;
+    settled?.();
+  };
   const zip = new Zip((err, chunk) => {
-    if (err) failure = err;
+    if (err) fail(err);
     else parts.push(chunk as BlobPart);
   });
   const all = [...sources];
-  // Reads sent ahead, by index in `all`: the first (and, by its listed size, only) range.
-  const ahead = new Map<number, Promise<Uint8Array>>();
+  // Reads sent ahead, by index in `all`: the first (and, by its listed size, only) range, asked
+  // for a byte longer than the listed size, so that a file that has grown is seen to have.
+  const ahead = new Map<number, { read: Promise<Uint8Array>; asked: number }>();
   let aheadBytes = 0;
   let next = 0;
   const small = (s: ZipSource): s is Extract<ZipSource, { kind: "file" }> & { size: number } => s.kind === "file" && s.size !== undefined && s.size < range;
@@ -74,10 +96,11 @@ export async function zipSources(sources: Iterable<ZipSource>, options: { rangeB
         continue;
       }
       if (!small(s) || aheadBytes + s.size > range) break;
-      const read = s.read(0, range);
+      const asked = Math.min(range, s.size + 1);
+      const read = s.read(0, asked);
       // Awaited in its turn; a failure seen before then is not an unhandled rejection.
       read.catch(() => {});
-      ahead.set(next, read);
+      ahead.set(next, { read, asked });
       aheadBytes += s.size;
       next++;
     }
@@ -91,9 +114,22 @@ export async function zipSources(sources: Iterable<ZipSource>, options: { rangeB
       entry.push(new Uint8Array(0), true);
       continue;
     }
-    const entry = STORED.test(source.path) ? new ZipPassThrough(source.path) : new ZipDeflate(source.path, { level: 6, mem: memLevel(source.size) });
-    entry.mtime = dosTime(source.modified);
+    const stored = STORED.test(source.path);
+    const entry = fileEntry(source.path, stored, source.modified);
     zip.add(entry);
+    live++;
+    const stream = deflater.open(stored, memLevel(source.size), {
+      chunk: (bytes, final, crc, size) => {
+        if (final) {
+          entry.crc = crc;
+          entry.size = size;
+          live--;
+        }
+        entry.ondata!(null, bytes as Uint8Array<ArrayBuffer>, final);
+        if (final) settled?.();
+      },
+      fail,
+    });
     let offset = 0;
     let first = ahead.get(i);
     if (first) {
@@ -101,16 +137,25 @@ export async function zipSources(sources: Iterable<ZipSource>, options: { rangeB
       aheadBytes -= source.size ?? 0;
     }
     for (;;) {
-      const bytes = await (first ?? source.read(offset, range));
+      const asked = first?.asked ?? range;
+      const bytes = await (first?.read ?? source.read(offset, range));
       first = undefined;
       offset += bytes.length;
       // A short read is the end of the file; an empty one past it. Either way, finish.
-      const last = bytes.length < range;
-      entry.push(bytes, last);
+      const last = bytes.length < asked;
+      // At most the deflater's bound is in its hands: wait here, and the next read waits too.
+      await deflater.room(bytes.length);
+      if (failure) throw failure;
+      stream.push(bytes, last);
+      readAhead(i);
       if (last) break;
     }
     if (failure) throw failure;
   }
+  // Every stream has handed over its last chunk once `live` is back to none.
+  deflater.flush();
+  while (live > 0 && !failure) await new Promise<void>((resolve) => (settled = resolve));
+  if (failure) throw failure;
   zip.end();
   if (failure) throw failure;
   return new Blob(parts, { type: "application/zip" });
