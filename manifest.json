@@ -1,0 +1,102 @@
+{
+  "commit": "e5c5b8b844de49decbfd40aa50743b4098fe5dff",
+  "generated": "2026-12-11T09:18:22.681Z",
+  "viewport": {
+    "width": 1280,
+    "height": 800
+  },
+  "files": [
+    {
+      "name": "backlinks-dark.png",
+      "bytes": 279452
+    },
+    {
+      "name": "backlinks-light.png",
+      "bytes": 289122
+    },
+    {
+      "name": "editor-blocks-dark.png",
+      "bytes": 167755
+    },
+    {
+      "name": "editor-blocks-light.png",
+      "bytes": 171653
+    },
+    {
+      "name": "editor-dark.png",
+      "bytes": 217513
+    },
+    {
+      "name": "editor-light.png",
+      "bytes": 222969
+    },
+    {
+      "name": "live-preview-typing.gif",
+      "bytes": 303566
+    },
+    {
+      "name": "lock-dark.png",
+      "bytes": 69768
+    },
+    {
+      "name": "lock-light.png",
+      "bytes": 73539
+    },
+    {
+      "name": "outline-dark.png",
+      "bytes": 184489
+    },
+    {
+      "name": "outline-light.png",
+      "bytes": 187348
+    },
+    {
+      "name": "palette-dark.png",
+      "bytes": 237681
+    },
+    {
+      "name": "palette-light.png",
+      "bytes": 252418
+    },
+    {
+      "name": "palette-switcher.gif",
+      "bytes": 870853
+    },
+    {
+      "name": "passkey-setup-dark.png",
+      "bytes": 80853
+    },
+    {
+      "name": "passkey-setup-light.png",
+      "bytes": 85536
+    },
+    {
+      "name": "search-dark.png",
+      "bytes": 386565
+    },
+    {
+      "name": "search-light.png",
+      "bytes": 398849
+    },
+    {
+      "name": "switcher-dark.png",
+      "bytes": 206143
+    },
+    {
+      "name": "switcher-light.png",
+      "bytes": 222102
+    },
+    {
+      "name": "tags-dark.png",
+      "bytes": 203597
+    },
+    {
+      "name": "tags-light.png",
+      "bytes": 206596
+    },
+    {
+      "name": "wikilinks-backlinks.gif",
+      "bytes": 729533
+    }
+  ]
+}
