@@ -1,0 +1,52 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>Agent loop kill test</title>
+<!--
+  The page of scripts/agent-browser/run.mjs. It starts the worker, forwards everything the
+  worker says to the script through `window.report` (bound by Playwright, kept across
+  reloads), and clears OPFS between kill points.
+-->
+<script type="module">
+  let worker = null;
+
+  window.spawn = () =>
+    new Promise((resolve, reject) => {
+      worker = new Worker("./worker.js", { type: "module" });
+      worker.onmessage = (e) => {
+        const message = JSON.parse(e.data);
+        if (message.type === "ready") resolve(message.initMs);
+        else window.report(e.data);
+      };
+      worker.onerror = (e) => {
+        const text = JSON.stringify({ type: "error", message: e.message ?? String(e) });
+        window.report(text);
+        reject(new Error(text));
+      };
+    });
+
+  window.call = (cmd, args) => worker.postMessage({ cmd, args });
+
+  window.terminate = () => {
+    worker?.terminate();
+    worker = null;
+  };
+
+  // Removes everything in the origin's OPFS. A terminated worker's sync access handles
+  // outlive it for a moment, so a refused removal is tried again.
+  window.clearOpfs = async () => {
+    const root = await navigator.storage.getDirectory();
+    for (let i = 0; ; i++) {
+      try {
+        const names = [];
+        for await (const name of root.keys()) names.push(name);
+        for (const name of names) await root.removeEntry(name, { recursive: true });
+        return i;
+      } catch (e) {
+        if (i > 400) throw e;
+        await new Promise((r) => setTimeout(r, 25));
+      }
+    }
+  };
+
+  window.loaded = true;
+</script>

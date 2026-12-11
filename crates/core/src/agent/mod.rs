@@ -1,15 +1,25 @@
-//! The on-device agent's tools (docs/design/agent-tools.md). Feature `agent`.
+//! The on-device agent: its tools (docs/design/agent-tools.md) and its loop
+//! (docs/design/agent-loop.md). Feature `agent`.
 //!
 //! A tool reads or proposes, nothing else. Tools reach the vault only through
 //! [`ToolScope`], which holds the [`Vault`](crate::Vault) in a field private to
 //! [`scope`]: Rust's field privacy is per module, so [`tools`] cannot reach it. The methods
-//! of `ToolScope` are the full list of what a tool may do. P3-07 wraps each tool in Rig's
-//! `Tool` trait.
+//! of `ToolScope` are the full list of what a tool may do.
+//!
+//! [`run`] wraps each tool as a Rig tool and drives the agent's runs with rig-durable, over
+//! the run log [`log`] opens. With `test-util`, [`script`] has a scripted model and the
+//! scripted runs, and [`kill`] the kill hook of the tests.
 
 mod anchor;
 pub mod change;
+#[cfg(feature = "test-util")]
+pub mod kill;
+pub mod log;
 pub mod read;
+pub mod run;
 pub mod scope;
+#[cfg(feature = "test-util")]
+pub mod script;
 pub mod tools;
 pub mod work;
 
@@ -18,6 +28,7 @@ pub use change::{
     VaultMoveNoteArgs, VaultTag, VaultTagArgs,
 };
 pub use read::{ReadView, VaultRead, VaultReadArgs, VaultSearch, VaultSearchArgs};
+pub use run::{AgentLoop, AgentSettings, ToolProbe};
 pub use scope::{ToolCallKey, ToolError, ToolOutput, ToolScope};
 pub use tools::{EditArg, ProposeEdit, ProposeEditArgs, ReplayClass, ToolSpec};
 pub use work::{
@@ -26,7 +37,7 @@ pub use work::{
 };
 
 /// Every tool, in the order the model is offered them. The name, the description and the
-/// schema are what P3-07 gives Rig; `replay` says what a second call with one key does.
+/// schema are what [`run`] gives Rig; `replay` says what a second call with one key does.
 pub const TOOLS: [ToolSpec; 12] = [
     ToolSpec {
         name: VaultSearch::NAME,

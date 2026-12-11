@@ -89,7 +89,7 @@ robsidian-sync-worker  does not depend on these types (see "What never crosses")
 | `error` | `Error`, `Result`, the mapping to `CoreError` |
 | `markdown` | `parse_note`, the metadata types (P0-04) |
 | `index` | The in-memory index: schema, `Index::apply`, link resolution (P1-04a, [index.md](index.md)); the queries are `index::query` and `Vault`'s query methods (P1-04b) |
-| `agent` | The agent's tools and `ToolScope`, feature `agent` (P3-06a, [agent-tools.md](agent-tools.md)) |
+| `agent` | The agent's tools and `ToolScope`, feature `agent` (P3-06a, [agent-tools.md](agent-tools.md)); the loop `AgentLoop` and its run log, with the kill hook and the scripted model under `test-util` (P3-07, [agent-loop.md](agent-loop.md)) |
 | `sync` | A later row |
 
 `api` types are also the domain types where possible (`FileId`, `VaultPath`). There is
@@ -267,7 +267,8 @@ pub struct Vault { inner: Arc<VaultInner> }   // Send + Sync natively
 pub struct VaultConfig {
     /// The vault's files: what the user sees and Obsidian opens.
     pub files: Arc<dyn Storage>,
-    /// Private state: path map, alias table, Yjs documents, index, later the agent log.
+    /// Private state: path map, alias table, Yjs documents, index. The agent's run log is
+    /// rig-durable's own database beside it (P3-07, agent-loop.md).
     /// Opaque here; P1-01a defines it. On the web it shares one SQLite database with
     /// `files`; natively it lives in app data, keyed by `VaultId`, outside the vault.
     pub state: StateStore,
@@ -846,8 +847,9 @@ Delivery rules:
    (an index, open sessions, a tree) drops or re-paths what it holds by prefix on
    `FolderRenamed` and `FolderDeleted`.
 
-The sync engine (P4-08) adds a sync status event and the agent (P3-07, P3-10) adds run
-events, each in the pull request that adds it, with its row in the tables below.
+The sync engine (P4-08) adds a sync status event and the agent (P3-10) adds run events,
+each in the pull request that adds it, with its row in the tables below. P3-07 built the
+loop's Rust API only ([agent-loop.md](agent-loop.md)).
 
 ## Several tabs on the web
 
@@ -1297,7 +1299,7 @@ Not designed here. Each row adds its rows to the tables above in its own pull re
 | `ResolveLink`, `SuggestLinks` | P1-06c | W T B U | Editor autocomplete and link resolution |
 | `SearchQuery` (the operators) | P5-01 | W T U | P1-04b's `search` takes a plain query string; the language is [query-language.md](query-language.md) |
 | `GetVaultData`, `SetVaultData` | P1-07, P1-09 | W T U | Vault-level UI data as JSON text |
-| `AgentEvent`, `ToolCall` | P3-07, P3-10 | W T U | The agent's run events. `ProposedEdit` is in the tables above (P3-06a) |
+| `AgentEvent`, `ToolCall` | P3-10 | W T U | The agent's run events and the requests that start, resume and stop runs. P3-07 built the loop they drive ([agent-loop.md](agent-loop.md)) and no boundary type. `ProposedEdit` is in the tables above (P3-06a) |
 | `ModelRequest`, `ModelChunk`, `ModelInfo` | P3-01, P3-02 | W, into JS | WebLLM runs in JS, so the web model backend calls out of Wasm |
 | Sync status event | P4-08 | W T U | |
 | `UnlockRequest` (passphrase, passkey PRF output, recovery phrase) | P4-05a/b | W U | The only key-related input that crosses. Zeroized after use, never logged, never in an error, never on T (it is sent to the core only from the leader's own tab, or the unlock moves to the leader). P4-01 defines it |
@@ -1341,7 +1343,7 @@ them, and on the web SQLite is also where the files and state live (P0-S1).
 | `fs` | no | real-folder `Storage` with `notify` (P2-04) | native; `compile_error!` on Wasm |
 | `test-util` | no | `ManualEnv` (P0-03b), `protocol::samples` (P0-05a), storage fault injection (P1-01b), `StatementLog` with rusqlite's `trace` feature (P5-09h) | all |
 | `uniffi` | no | Added by A-02, not P0-03b | native; `compile_error!` on Wasm |
-| `agent` | no | Agent tools (P3-06a, no dependencies yet); `rig-core` and `rig-durable` with P3-07. The proposal types, tables and `Vault` methods are not behind it | all |
+| `agent` | no | Agent tools (P3-06a); the agent loop on `rig-core`, `rig-agent` and `rig-durable`, with `serde_json` and `futures-util` (P3-07). The proposal types, tables and `Vault` methods are not behind it | all |
 | `sync` | no | sync engine and crypto through `rencfs` (P4) | all |
 
 P0-03b declares only `ts` and `test-util`. Each other feature is declared by the row that
@@ -1361,7 +1363,7 @@ pinning.
 | `js-sys`, `web-sys` | 0.3.107 | `WebEnv`; `js-sys` is a dev-dependency of `core-wasm` from P0-05a | P0-05b |
 | `serde` | 1.0.229 | every `api` type | P0-03b |
 | `serde_bytes` | 0.11.19 | `Bytes` | P0-03b |
-| `serde_json` | 1.0.154 | the bridge codec, tests | P0-05a |
+| `serde_json` | 1.0.154 | the bridge codec, tests; the agent's tool arguments in the core, under `agent` | P0-05a, P3-07 |
 | `base64` | 0.23.1 | the bridge codec | P2-01 |
 | `serde-wasm-bindgen` | 0.6.5 | `JsValue` conversion | P0-05a |
 | `wasm-bindgen-test` | 0.3.80 (dev); run by `wasm-bindgen-test-runner` from `wasm-bindgen-cli` 0.2.130 | the Wasm round-trip test, in Node | P0-05a |
@@ -1371,7 +1373,7 @@ pinning.
 | `async-lock` | 3.5.0 | the vault's model lock | P1-02b |
 | `async-channel` | 2.5.0 | subscriptions, doc event queues, `blocking` | P0-03b |
 | `futures-core` | 0.3.34 | `Stream` | P0-03b |
-| `futures-util` | 0.3.34 | combinators | the first row that needs one |
+| `futures-util` | 0.3.34, `std` only | combinators, under `agent` | P3-07 |
 | `getrandom` | 0.4.3 (`wasm_js` feature in `core-wasm`; on 0.4 the feature alone is enough) | `Env::fill_random` | P0-05b (`WebEnv`), A-02 (`TokioEnv`) |
 | `unicode-normalization` | 0.1.26 | `VaultPath::key` | P0-03b |
 | `tracing` | 0.1.44 | logs, under the rule above | the first row that logs |
@@ -1388,7 +1390,8 @@ pinning.
 | `uniffi` | 0.33.0; A-02 checks it matches `gobley` | `core-ffi` | A-02 |
 | `notify` | 9.0.0 | `fs` backend | P2-04 |
 | `blocking` | 1.7.0 | a candidate for the `fs` backend outside tokio | P2-04 |
-| `rig-core` | 0.47.1 | agent | P3-07 |
+| `rig-core`, `rig-agent` | 0.47.2, the same pins as rig-durable's (re-checked on 11 December 2026), no default features | the agent loop, under `agent` | P3-07 |
+| `rig-durable` | git, commit `f04bc7b0` of its main branch: 0.1.0 is not on crates.io yet. Switch to `=0.1.0` once the owner publishes it. Feature `sqlite` natively, `opfs` on Wasm | the run log, under `agent` | P3-07 |
 
 ## Changes made by P0-03b
 
