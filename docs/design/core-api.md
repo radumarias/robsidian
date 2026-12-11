@@ -268,7 +268,9 @@ pub struct VaultConfig {
     /// The vault's files: what the user sees and Obsidian opens.
     pub files: Arc<dyn Storage>,
     /// Private state: path map, alias table, Yjs documents, index. The agent's run log is
-    /// rig-durable's own database beside it (P3-07, agent-loop.md).
+    /// rig-durable's own database beside it: a file of its own, `agent.sqlite3`, next to the
+    /// state natively and in the vault's own OPFS pool on the web (P3-07, P3-07b,
+    /// agent-loop.md).
     /// Opaque here; P1-01a defines it. On the web it shares one SQLite database with
     /// `files`; natively it lives in app data, keyed by `VaultId`, outside the vault.
     pub state: StateStore,

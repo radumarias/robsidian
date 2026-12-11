@@ -1226,7 +1226,7 @@ dependencies = [
 [[package]]
 name = "rig-durable"
 version = "0.1.0"
-source = "git+https://github.com/radumarias/rig-durable?rev=f04bc7b002fb480f883fccdb5af7a0f95baf4435#f04bc7b002fb480f883fccdb5af7a0f95baf4435"
+source = "git+https://github.com/radumarias/rig-durable?rev=0c8bb9f55d5d41ef9b2f51da9007c89fc0949f82#0c8bb9f55d5d41ef9b2f51da9007c89fc0949f82"
 dependencies = [
  "futures",
  "futures-util",

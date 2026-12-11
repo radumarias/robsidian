@@ -21,6 +21,7 @@
 // Usage:
 //   node scripts/agent-browser/run.mjs [--script longest] [--rounds 1] [--points all|turns]
 //     [--settle 1.5] [--skip-build] [--debug] [--json out.json]
+//   node scripts/agent-browser/run.mjs --two-tabs [--mutation old-pool]   (see 1b below)
 // `--rounds 3` repeats the kill sweep three times and reports the median time of each point;
 // `--points turns` kills only right after each turn's last commit; `--settle 1.5` waits for
 // the one-minute load to fall under 1.5 before each point. The times in agent-loop.md are
@@ -92,41 +93,56 @@ const url = `http://127.0.0.1:${server.address().port}/`;
 
 const { chromium } = createRequire(import.meta.url)("playwright");
 const browser = await chromium.launch();
-const page = await browser.newPage();
-page.on("pageerror", (e) => console.error("[pageerror]", e.message));
-page.on("console", (m) => m.type() === "error" && console.error("[console]", m.text()));
-
-// What the worker says. `on` is the current listener.
-let on = () => {};
-await page.exposeFunction("report", (text) => on(JSON.parse(text)));
-const load = async () => {
-  await page.goto(url);
-  await page.waitForFunction(() => window.loaded === true);
-};
-await load();
+// One context: its pages are tabs of one origin, which share OPFS.
+const context = await browser.newContext();
 
 const deadline = (ms, what) =>
   new Promise((_, reject) => setTimeout(() => reject(new Error(`${what}: no answer in ${ms} ms`)), ms));
 
-/** Starts a worker; returns its module's init time. */
-const spawn = () => page.evaluate(() => window.spawn());
-
-/** Calls `cmd` in the worker and collects its tool reports until `until` says stop. */
-async function call(cmd, callArgs, { untilKilled = false } = {}) {
-  const tools = [];
-  const done = new Promise((resolveDone, rejectDone) => {
-    on = (m) => {
-      if (m.type === "tool") tools.push({ tool: m.tool, key: m.key });
-      else if (m.type === "killed" && untilKilled) resolveDone({ killed: m });
-      else if (m.type === "result") (m.error ? rejectDone(new Error(`${cmd}: ${m.error}`)) : resolveDone({ value: m.value }));
-      else if (m.type === "error") rejectDone(new Error(`${cmd}: worker error ${m.message}`));
-    };
-  });
-  await page.evaluate(([c, a]) => window.call(c, a), [cmd, callArgs]);
-  const out = await Promise.race([done, deadline(STEP_MS, cmd)]);
-  on = () => {};
-  return { ...out, tools };
+/** One tab of the origin, with a dedicated worker of its own (`spawn`) at a time. */
+async function openTab(name) {
+  const page = await context.newPage();
+  page.on("pageerror", (e) => console.error(`[pageerror ${name}]`, e.message));
+  page.on("console", (m) => m.type() === "error" && console.error(`[console ${name}]`, m.text()));
+  // What the worker says. `on` is the current listener.
+  let on = () => {};
+  await page.exposeFunction("report", (text) => on(JSON.parse(text)));
+  const tab = {
+    name,
+    page,
+    async load() {
+      await page.goto(url);
+      await page.waitForFunction(() => window.loaded === true);
+    },
+    /** Starts a worker; returns its module's init time. `log` picks where its run log is. */
+    spawn: (log = "vault") => page.evaluate((l) => window.spawn(l), log),
+    terminate: () => page.evaluate(() => window.terminate()),
+    clearOpfs: () => page.evaluate(() => window.clearOpfs()),
+    /** Calls `cmd` in the worker and collects its tool reports until `until` says stop. */
+    async call(cmd, callArgs, { untilKilled = false } = {}) {
+      const tools = [];
+      const done = new Promise((resolveDone, rejectDone) => {
+        on = (m) => {
+          if (m.type === "tool") tools.push({ tool: m.tool, key: m.key });
+          else if (m.type === "killed" && untilKilled) resolveDone({ killed: m });
+          else if (m.type === "result") (m.error ? rejectDone(new Error(`${cmd}: ${m.error}`)) : resolveDone({ value: m.value }));
+          else if (m.type === "error") rejectDone(new Error(`${cmd}: worker error ${m.message}`));
+        };
+      });
+      await page.evaluate(([c, a]) => window.call(c, a), [cmd, callArgs]);
+      const out = await Promise.race([done, deadline(STEP_MS, cmd)]);
+      on = () => {};
+      return { ...out, tools };
+    },
+  };
+  await tab.load();
+  return tab;
 }
+
+const main = await openTab("main");
+const { load, spawn, call } = main;
+const terminate = () => main.terminate();
+const clearOpfs = () => main.clearOpfs();
 
 const callOf = (key) => key.split("/").slice(-2).map(Number);
 // Each kill point has its own new vault, so a note's modification time, which `vault_read`'s
@@ -189,11 +205,11 @@ const ms = (x) => (x == null ? "-" : x.toFixed(1));
 console.log(`agent-browser: ${PROFILE} build, script ${SCRIPT}, ${ROUNDS} round(s), ${cpus().length} CPUs, load ${loadavg().map((l) => l.toFixed(2)).join(" ")}`);
 
 // 1. The reference, and the log's bytes.
-await page.evaluate(() => window.clearOpfs());
+await clearOpfs();
 await spawn();
 const refCall = await call("reference", [crypto.randomUUID(), SCRIPT]);
 const ref = refCall.value;
-await page.evaluate(() => window.terminate());
+await terminate();
 if (ref.changed.length || ref.proposals.length !== ref.keyed || refCall.tools.length !== ref.calls.length) {
   console.error("agent-browser: the reference run is wrong", JSON.stringify(ref, null, 1));
   process.exit(1);
@@ -226,6 +242,73 @@ else {
   if (again.output !== ref.output) console.log(`answer again gave another answer: ${again.output}`);
 }
 
+// 1b. `--two-tabs`: two vaults in two tabs of one origin run the agent at the same time. Each
+// tab's worker opens its own vault and its own run log (a file in the vault's pool) and starts
+// the run, killed part-way (at `append`, before or after its commit; the worker stays parked,
+// holding its pool and log, as a worker in the middle of a run does). So both agents are
+// inside a run at once, each with its log open. Then: a third tab tries to open each of the
+// two vaults and must be refused (`busy`: the vault's lock keeps a second tab of the same
+// vault out of its log); both workers are killed (one by a reload, one by `terminate`, then
+// swapped); and a new worker in each tab resumes its run at the same time, with the same
+// checks as the sweep. `--mutation old-pool` keeps the run logs in rig-durable's own pool
+// for the origin, the way P3-07 did, and must make this fail.
+if (flag("--two-tabs")) {
+  const legacy = option("--mutation", "") === "old-pool";
+  const log = legacy ? "origin" : "vault";
+  const L = ref.appends.length;
+  const pairs = [
+    [{ append: Math.round(L * 0.25), after: false }, { append: Math.round(L * 0.75), after: true }],
+    [{ append: Math.round(L * 0.5), after: true }, { append: Math.round(L * 0.5), after: false }],
+    [{ append: 2, after: false }, { append: L - 1, after: true }],
+  ];
+  const tabs = [main, await openTab("second"), await openTab("third")];
+  let failures = 0;
+  const fail = (what, problems) => {
+    failures += 1;
+    console.error(`FAIL ${what}: ${problems.join("; ")}`);
+  };
+  for (const [n, [pa, pb]] of pairs.entries()) {
+    await clearOpfs();
+    const vaults = [crypto.randomUUID(), crypto.randomUUID()];
+    const points = [pa, pb];
+    const modes = n % 2 ? ["terminate", "reload"] : ["reload", "terminate"];
+    const label = `pair ${n + 1}: vault A killed at append ${pa.append} ${pa.after ? "after" : "before"}, vault B at ${pb.append} ${pb.after ? "after" : "before"}`;
+    try {
+      await Promise.all(tabs.slice(0, 2).map((t) => t.spawn(log)));
+      // Both runs start at once and stop at their kill points, parked with the log open.
+      const killed = await Promise.all(
+        [0, 1].map((i) => tabs[i].call("first", [vaults[i], SCRIPT, points[i].append, points[i].after], { untilKilled: true })),
+      );
+      if (killed.some((k) => !k.killed)) throw new Error("a run ended before its kill");
+      // A third tab of the origin tries each vault: refused while its worker holds it.
+      await tabs[2].spawn(log);
+      for (const [i, v] of vaults.entries()) {
+        const out = (await tabs[2].call("contend", [v])).value;
+        if (out.opened || out.kind !== "busy") fail(`${label}`, [`a third tab on vault ${"AB"[i]}: ${JSON.stringify(out)}`]);
+      }
+      await tabs[2].terminate();
+      for (const [i, mode] of modes.entries()) {
+        if (mode === "reload") await tabs[i].load();
+        else await tabs[i].terminate();
+      }
+      await Promise.all(tabs.slice(0, 2).map((t) => t.spawn(log)));
+      const resumed = await Promise.all([0, 1].map((i) => tabs[i].call("second", [vaults[i], SCRIPT])));
+      for (const [i, r] of resumed.entries()) {
+        const { problems } = check(ref, points[i], killed[i].tools, r.tools, r.value);
+        if (problems.length) fail(`${label}, vault ${"AB"[i]} (${modes[i]})`, problems);
+      }
+      console.log(`${label}: both resumed (${modes.join(", ")})`);
+    } catch (e) {
+      fail(label, [String(e.message ?? e)]);
+    }
+    await Promise.all(tabs.map((t) => t.terminate().catch(() => {})));
+  }
+  console.log(`\ntwo tabs, two vaults, ${pairs.length} pair(s)${legacy ? " (old pool: expected to fail)" : ""}: ${failures ? `${failures} FAILED` : "both agents ran at the same time and both resumed, and no tool ran twice"}`);
+  await browser.close();
+  server.close();
+  process.exit(failures ? 1 : 0);
+}
+
 // 2. The kill sweep: every append, both sides of its commit; or, with `--points turns`, the
 // kill right after each turn's last commit, one point per turn count, for the times.
 const points = [];
@@ -251,19 +334,19 @@ for (let round = 1; round <= ROUNDS; round++) {
     const { at } = r;
     // Alternate the kill: each `when` gets both, and each point both over two rounds.
     const mode = (at.append + (at.after ? 1 : 0) + round - 1) % 2 ? "reload" : "terminate";
-    await page.evaluate(() => window.clearOpfs());
+    await clearOpfs();
     const load1 = await settle();
     const vault = crypto.randomUUID();
     await spawn();
     const killed = await call("first", [vault, SCRIPT, at.append, at.after], { untilKilled: true });
     if (!killed.killed) throw new Error(`point ${n}: the run ended before the kill`);
     if (mode === "reload") await load();
-    else await page.evaluate(() => window.terminate());
+    else await terminate();
     const startedAt = performance.now();
     const initMs = await spawn();
     const resumed = await call("second", [vault, SCRIPT]);
     const wall = performance.now() - startedAt;
-    await page.evaluate(() => window.terminate());
+    await terminate();
     const { problems, turn, committed } = check(ref, at, killed.tools, resumed.tools, resumed.value);
     r.modes = [...(r.modes ?? []), mode];
     r.turn = turn;

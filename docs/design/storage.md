@@ -857,8 +857,12 @@ note fixes:
    warning. The in-memory sample vault stays an explicit choice, labelled "nothing is
    saved".
 3. The leader installs a sahpool VFS named `rbs-<VaultId>` on the OPFS directory
-   `robsidian/<VaultId>/` with an initial capacity of 6 (the database and its journal
-   need two slots; the rest is headroom), and opens `vault.sqlite3`. One pool per vault
+   `robsidian/<VaultId>/` with an initial capacity of 8 (the database and its journal
+   need two slots, the agent's run log three of its own, the rest is headroom), and opens
+   `vault.sqlite3`. The pool holds two databases: `vault.sqlite3` and, once the agent
+   runs, `agent.sqlite3` (`agent::log::open_browser`, [agent-loop.md](agent-loop.md#the-log)),
+   a second connection on the same VFS; a pool made with 6 slots grows to 8 at its next
+   open. One pool per vault
    lets two tabs lead two vaults. Steps 2 to 4 are `SqliteVault::open_browser`; steps 1
    and 5 are the worker's, so `open_browser` assumes its caller holds the lock. A pool
    paused by `close` is resumed by the next `open_browser` in the same worker. A worker
@@ -1541,7 +1545,7 @@ The advisor reviewed the first draft. Each point and what was done:
 | 6 | Full recovery table for a write; the outbox invariant | Applied, with the four cases and the invariant |
 | 7 | Step 3 not its own durable commit | Applied; native write budget is the file plus one state commit |
 | 8 | Moves by identity, size and mtime, confirmed by hash; version only a re-hash signal | Applied in the native sketch and in `FileStat`'s docs |
-| 9 | Pin the browser SQLite settings | Applied: `page_size` 4096, `auto_vacuum = INCREMENTAL`, `foreign_keys`, `temp_store`, capacity 6, `AUTOINCREMENT`, caches after commit, recursive delete by CTE |
+| 9 | Pin the browser SQLite settings | Applied: `page_size` 4096, `auto_vacuum = INCREMENTAL`, `foreign_keys`, `temp_store`, capacity 6 (8 since P3-07b, for the agent's log), `AUTOINCREMENT`, caches after commit, recursive delete by CTE |
 | 10 | Closure generic over `E`; `MaybeSend`; no second lock on `state.sqlite3` | Applied: `E: From<rusqlite::Error>`, `MaybeSend` bounds, sibling `state.lock`, a reader connection, `locking_mode = EXCLUSIVE` rejected because it shuts out the reader |
 | 11 | `modified` on import writes; `Unsupported` without sync access handles | Applied: `BatchOp::Write`, `write_in`, `create_writer`, `WriteFile`; memory vault fallback |
 | 12 | Exact names in the browser; refuse new collisions on every backend; keep existing ones; import never drops a file | Applied; owner to confirm (open question 1) |

@@ -63,13 +63,13 @@ futures-executor = { version = "=0.3.34", optional = true }
 # `agent`: the run log in a SQLite file. rig-durable 0.1.0 is not on crates.io yet (publishing
 # is the owner's step): pinned to a commit of its main branch. Switch to the crates.io
 # version, `=0.1.0` with the same features, once it is published.
-rig-durable = { git = "https://github.com/radumarias/rig-durable", rev = "f04bc7b002fb480f883fccdb5af7a0f95baf4435", features = ["sqlite"], optional = true }
+rig-durable = { git = "https://github.com/radumarias/rig-durable", rev = "0c8bb9f55d5d41ef9b2f51da9007c89fc0949f82", features = ["sqlite"], optional = true }
 rusqlite = { version = "=0.43.0", features = ["bundled"] }
 
 [target.'cfg(target_family = "wasm")'.dependencies]
 js-sys = "=0.3.107"
 # `agent`: the run log in OPFS. The same commit as above; switch to `=0.1.0` once published.
-rig-durable = { git = "https://github.com/radumarias/rig-durable", rev = "f04bc7b002fb480f883fccdb5af7a0f95baf4435", features = ["opfs"], optional = true }
+rig-durable = { git = "https://github.com/radumarias/rig-durable", rev = "0c8bb9f55d5d41ef9b2f51da9007c89fc0949f82", features = ["opfs"], optional = true }
 sqlite-wasm-rs = { version = "=0.6.3", features = ["wasm-bindgen"] }
 sqlite-wasm-vfs = { version = "=0.3.0", features = ["sahpool"] }
 wasm-bindgen.workspace = true
