@@ -17,9 +17,9 @@ ts = ["dep:ts-rs", "ts-rs/indexmap-impl"]
 # Test tools: `MemoryStorage`'s fault tools, `ManualEnv`, the storage conformance suite, and
 # `StatementLog` (SQLite's statement counters, through rusqlite's `trace`).
 test-util = ["dep:futures-executor", "rusqlite/trace"]
-# The agent's tools (docs/design/agent-tools.md). No dependencies yet: P3-07 adds Rig and
-# rig-durable. The proposal store and the `Vault` methods are not behind it.
-agent = []
+# The agent's tools (docs/design/agent-tools.md) and its loop on Rig and rig-durable
+# (docs/design/agent-loop.md). The proposal store and the `Vault` methods are not behind it.
+agent = ["dep:rig-core", "dep:rig-agent", "dep:rig-durable", "dep:serde_json", "dep:futures-util"]
 
 [dependencies]
 async-channel = "=2.5.0"
@@ -27,13 +27,21 @@ async-lock = "=3.5.0"
 chumsky = { version = "=0.14.2", default-features = false }
 comrak = { version = "=1.2.0", default-features = false }
 futures-core = "=0.3.34"
+# `agent`: the stream of a resumed run (`StreamExt`) and `select` in the kill tests.
+futures-util = { version = "=0.3.34", default-features = false, features = ["std"], optional = true }
 indexmap = { version = "=2.14.2", features = ["serde"] }
 # `perf-dfa` (the lazy DFA): 13 times faster scans for 31 KiB of gzipped Wasm; the rest of
 # `perf` is not worth its size (docs/design/query-language.md, "As built").
 regex = { version = "=1.13.2", default-features = false, features = ["std", "unicode", "perf-dfa"] }
+# `agent`: the agent loop. rig-durable pins `rig-core` and `rig-agent` to `=0.47.2`, whose
+# types are in its log; these pins must stay the same as its own, or resolving fails.
+rig-agent = { version = "=0.47.2", default-features = false, optional = true }
+rig-core = { version = "=0.47.2", default-features = false, optional = true }
 rusqlite = "=0.43.0"
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_bytes = "=0.11.19"
+# `agent`: tool arguments arrive as JSON values from Rig.
+serde_json = { version = "=1.0.154", optional = true }
 serde_yaml_ng = "=0.10.0"
 sha2 = "=0.11.3"
 # The diff of the document model. `TextDiffConfig::timeout` is never set: its
@@ -52,10 +60,16 @@ yrs = "=0.28.2"
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 # Runs the conformance tests natively (`test-util`); Wasm tests run on wasm-bindgen-test.
 futures-executor = { version = "=0.3.34", optional = true }
+# `agent`: the run log in a SQLite file. rig-durable 0.1.0 is not on crates.io yet (publishing
+# is the owner's step): pinned to a commit of its main branch. Switch to the crates.io
+# version, `=0.1.0` with the same features, once it is published.
+rig-durable = { git = "https://github.com/radumarias/rig-durable", rev = "f04bc7b002fb480f883fccdb5af7a0f95baf4435", features = ["sqlite"], optional = true }
 rusqlite = { version = "=0.43.0", features = ["bundled"] }
 
 [target.'cfg(target_family = "wasm")'.dependencies]
 js-sys = "=0.3.107"
+# `agent`: the run log in OPFS. The same commit as above; switch to `=0.1.0` once published.
+rig-durable = { git = "https://github.com/radumarias/rig-durable", rev = "f04bc7b002fb480f883fccdb5af7a0f95baf4435", features = ["opfs"], optional = true }
 sqlite-wasm-rs = { version = "=0.6.3", features = ["wasm-bindgen"] }
 sqlite-wasm-vfs = { version = "=0.3.0", features = ["sahpool"] }
 wasm-bindgen.workspace = true
@@ -67,6 +81,13 @@ web-sys = { version = "=0.3.107", features = [
     "WorkerGlobalScope",
     "WorkerNavigator",
 ] }
+
+# The browser half of the agent loop's kill test (scripts/agent-browser/run.mjs): a module
+# for a dedicated worker, built for wasm32-unknown-unknown. Empty natively.
+[[example]]
+name = "agent_browser"
+crate-type = ["cdylib"]
+required-features = ["agent", "test-util"]
 
 [dev-dependencies]
 # The integration tests use the `test-util` tools.

@@ -7,6 +7,8 @@
 )]
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "tests")]
 
+#[cfg(all(feature = "agent", not(target_family = "wasm")))]
+mod agent_loop;
 mod agent_tools;
 mod attachments;
 mod deletes;

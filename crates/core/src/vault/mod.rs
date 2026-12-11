@@ -194,6 +194,14 @@ impl Future for Killable {
     }
 }
 
+impl Vault {
+    /// The vault's `Env`: the agent loop's clock (feature `agent`, agent-loop.md).
+    #[cfg(feature = "agent")]
+    pub(crate) fn env_handle(&self) -> Arc<dyn Env> {
+        Arc::clone(&self.inner.config.env)
+    }
+}
+
 impl VaultInner {
     pub(crate) fn env(&self) -> &dyn Env {
         &*self.config.env
