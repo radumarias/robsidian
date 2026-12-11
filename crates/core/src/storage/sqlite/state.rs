@@ -225,6 +225,19 @@ impl SqliteVault {
         Ok(Self::from_db(Arc::new(db)))
     }
 
+    /// A new connection to the file `file` of the vault's own pool (feature `agent`): the
+    /// agent's run log, in a file of its own, on the vault's VFS and under the vault's Web
+    /// Lock (docs/design/agent-loop.md, "The log"). The caller keeps to one connection per
+    /// file and drops it before it closes the vault.
+    ///
+    /// # Errors
+    ///
+    /// `closed` after [`close`](Self::close); SQLite's error.
+    #[cfg(all(target_family = "wasm", feature = "agent"))]
+    pub(crate) fn open_pool_file(&self, file: &str) -> Result<Connection> {
+        Ok(super::browser::open_file(&self.state.db, file)?)
+    }
+
     /// Removes the vault's OPFS directory `robsidian/<VaultId>/` and everything in it.
     /// Deletes user data: the caller holds the vault's Web Lock, and no pool of this vault
     /// is open in this worker (close it first). A worker that had the vault open keeps its

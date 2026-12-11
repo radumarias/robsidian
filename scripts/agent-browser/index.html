@@ -9,9 +9,11 @@
 <script type="module">
   let worker = null;
 
-  window.spawn = () =>
+  // `log` is "vault" (the run log in the vault's own pool) or "origin" (rig-durable's own pool
+  // for the origin: the mutation of `run.mjs --two-tabs --mutation old-pool`).
+  window.spawn = (log) =>
     new Promise((resolve, reject) => {
-      worker = new Worker("./worker.js", { type: "module" });
+      worker = new Worker(`./worker.js?log=${log}`, { type: "module" });
       worker.onmessage = (e) => {
         const message = JSON.parse(e.data);
         if (message.type === "ready") resolve(message.initMs);

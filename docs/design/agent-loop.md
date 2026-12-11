@@ -1,6 +1,8 @@
 # The agent loop
 
-Row: P3-07 ([#65](https://github.com/radumarias/robsidian/issues/65)). Status: built.
+Row: P3-07 ([#65](https://github.com/radumarias/robsidian/issues/65)). Status: built. P3-07b
+([#297](https://github.com/radumarias/robsidian/issues/297)) moved the web log into the vault's own
+pool.
 
 The core runs the agent: a Rig agent with the twelve tools of
 [agent-tools.md](agent-tools.md), driven by rig-durable over a run log, so that a run cut
@@ -29,12 +31,14 @@ commit the core pins.
    first call's proposal. No tool is `Unsafe`, so the model is never told "the call may or
    may not have taken effect".
 5. The log is rig-durable's own SQLite backend: natively the file `agent.sqlite3` in the
-   directory of the vault's private state, on the web `agent-<VaultId>.sqlite3` in
-   rig-durable's OPFS pool. It holds prompts, note text and tool results in plain text. It
-   stays on the device: not in the vault folder, not synced, not exported.
+   directory of the vault's private state, on the web the file `agent.sqlite3` of its own
+   in the vault's OPFS pool `rbs-<VaultId>`, beside `vault.sqlite3`. It holds prompts, note
+   text and tool results in plain text. It stays on the device: not in the vault folder,
+   not synced, not exported.
 6. Every run has the lease owner `robsidian-agent` and takes its own lease back at once
    after a crash. That is safe only because one process holds the vault (natively its
-   lock, on the web the leader's Web Lock) and the log is opened only while it does.
+   lock, on the web the leader's Web Lock, which is also what holds the pool the log is
+   in) and the log is opened only while it does.
 7. rig-durable's clock is the vault's `Env`. Tests drive it with `ManualEnv`.
 8. Writes stay proposals. The loop adds no write path: it calls the tools, and the tools
    only read or propose (agent-tools.md, decision 1).
@@ -65,8 +69,7 @@ impl<S: Storage> AgentLoop<S> {
 // robsidian_core::agent::log
 pub const LOG_FILE: &str = "agent.sqlite3";
 pub fn open_file(dir: &Path) -> Result<SqliteStorage, StorageError>;               // native
-pub fn browser_name(vault: VaultId) -> String;                                     // web
-pub async fn open_browser(vault: VaultId, env: &dyn Env) -> Result<OpfsStorage, StorageError>;
+pub fn open_browser(vault: &SqliteVault) -> Result<OpfsStorage, StorageError>;     // web
 ```
 
 `agent::run::dispatch(scope, tool, key, args)` calls one tool by its wire name with JSON
@@ -115,18 +118,42 @@ model decides. A call without a key is refused; rig-durable always gives one.
 
 | | Native | Web |
 |---|---|---|
-| Backend | `rig_durable::SqliteStorage` | `rig_durable::OpfsStorage` |
-| Where | `<state dir>/agent.sqlite3`, beside the vault's private state | `agent-<VaultId>.sqlite3` in the OPFS directory `rig-durable` |
-| Durability | WAL, `synchronous = FULL` | rollback journal, `synchronous = FULL`, each commit flushed through the access handle |
-| Opened by | the host that holds the vault | the vault's leader worker |
+| Backend | `rig_durable::SqliteStorage` | `rig_durable::OpfsStorage::from_connection` |
+| Where | `<state dir>/agent.sqlite3`, beside the vault's private state | `agent.sqlite3` in the vault's own sahpool `rbs-<VaultId>` (OPFS `robsidian/<VaultId>/`), a database of its own beside `vault.sqlite3` |
+| Durability | WAL, `synchronous = FULL` | rollback journal (`delete`), `synchronous = FULL`, each commit flushed through the access handle |
+| Opened by | the host that holds the vault | the vault's leader worker, right after the vault |
 
-rig-durable opens and migrates its own connection, so the log cannot live in the vault's
-own database or OPFS pool. On the web that has a cost: rig-durable keeps **one pool for
-the whole origin**, and while one worker has it installed every other worker's open fails.
-So one tab at a time can run the agent, whatever vault it holds; a second leader gets the
-error until the first closes. After a reload the old worker's handles outlive it for a
-moment, so `open_browser` tries again for five seconds. A rig-durable row would lift the
-limit (see [Findings for rig-durable](#findings-for-rig-durable)).
+On the web the log is a second connection on the vault's own VFS, in a file of its own:
+`SqliteVault::open_browser` installs the pool, and `agent::log::open_browser(&SqliteVault)`
+opens `/agent.sqlite3` on it and hands the connection to rig-durable's
+`OpfsStorage::from_connection` (rig-durable's D-17). It is not the vault's database:
+rig-durable creates its own tables and keeps its schema version in `PRAGMA user_version`,
+and refuses a database that has tables of its own and no such version, so the log shares
+the pool and not the file.
+
+- **The vault's lock is the log's lock.** The pool is installed only by the worker that
+  holds the vault's Web Lock, so a second tab of the same vault is refused (`busy`) by the
+  vault's open and never gets as far as the log. Nothing in the log's open can retry or
+  race: after a reload the old worker's handles outlive it for a moment, and it is
+  `SqliteVault::open_browser` that waits them out (the host retries `busy`); the log opens
+  right after it, on handles already held. The five-second retry of `open_browser` and
+  rig-durable's pool for the origin (`rig-durable`) are gone.
+- **Two vaults, two tabs, two agents.** Each vault has its own pool, and so its own log, so
+  workers on different vaults run agents side by side. That was P3-07's limit: one pool
+  for the whole origin, one tab at a time.
+- **Pool slots: 6 before, 8 now.** A pool slot is one OPFS file the pool keeps open. The
+  vault needs two (its database and its journal), the log three (its database, its journal
+  during each write, one spare for a statement journal: rig-durable's ask of a host's
+  pool), and three are headroom. `POOL_CAPACITY` in `storage/sqlite/browser.rs` is 8. A
+  pool that exists grows to it at its next open, so vaults made before this row need no
+  migration. A vault whose agent never runs pays three empty slots.
+- **One connection to the file.** The pool VFS does not coordinate two connections to one
+  file. The host keeps one log per vault in a worker (rig-durable returns clones of one
+  storage), and drops it, and everything holding a clone, before `SqliteVault::close`
+  pauses the pool.
+- **An older log is not carried over.** P3-07 kept `agent-<VaultId>.sqlite3` in rig-durable's
+  `rig-durable` pool. No host opened an agent log before this row, so there is nothing to
+  migrate.
 
 ## "No tool runs twice"
 
@@ -165,20 +192,35 @@ cut-off proposal is answered "interrupted" and the answer's digest changes.
 
 **In the browser** (`scripts/agent-browser/run.mjs`, with
 `crates/core/examples/agent_browser.rs`). The same loop in a dedicated worker, its vault
-and log in OPFS. For every append of the longest run and both sides of its commit, a new
+and log in OPFS, the log in the vault's own pool. For every append of the longest run and both sides of its commit, a new
 vault is made and the run started in a worker; at the kill the script reloads the page or
 terminates the worker (alternately, so each side of a commit gets both). A new worker opens
-the vault and the log again, retrying while the old handles are released, and resumes the
-run. The script makes the same checks as the native test, with one difference: each kill
+the vault again, retrying while the old handles are released, opens the log on the vault's
+pool, and resumes the run. The script makes the same checks as the native test, with one difference: each kill
 point has its own new vault, so a note's modification time, which `vault_read`'s metadata
 view shows, differs from the reference's. The script compares the tool results themselves
 with that time masked, and the answer without its digest.
 
 ```sh
 node scripts/agent-browser/run.mjs        # the longest run, every kill point (124)
+node scripts/agent-browser/run.mjs --skip-build --two-tabs
+                                          # two vaults in two tabs, agents at once
+node scripts/agent-browser/run.mjs --skip-build --two-tabs --mutation old-pool
+                                          # the same with P3-07's pool: must fail
 node scripts/agent-browser/run.mjs --skip-build --rounds 3 --points turns --settle 1.5
                                           # the times: a kill after each turn, three runs
 ```
+
+**Two tabs** (`--two-tabs`, row P3-07b). Two vaults in two tabs of one origin run the agent
+at the same time: each tab's worker opens its own vault and the log in its pool and starts
+the run, killed part-way and left parked, so both agents are inside a run with their logs
+open at once. A third tab then tries to open each vault and is refused (`busy`): the
+vault's lock keeps a second tab of one vault out of its log. Both workers are killed (one
+by a reload, one by `terminate`, swapped between pairs), and a new worker in each tab
+resumes its run at the same time, with the sweep's checks. Three pairs of kill points. With
+`--mutation old-pool`, the example opens each log in rig-durable's pool for the origin as
+P3-07 did, and all three pairs fail: the second tab's open is refused with
+`NoModificationAllowedError`.
 
 ## Numbers
 
@@ -268,7 +310,14 @@ durable. The one-minute load was 0.65 to 1.49 before each point, and 1.48 after 
   call (median of all points); the rest is the replay and the first live append.
 - "From the new worker's start" adds what a reload costs before the resume: instantiating
   the module (17 MB, not optimised; median 104 ms), opening the vault (122 ms) and opening
-  the log (51 ms, with the wait for the old worker's handles).
+  the log (51 ms, with the wait for the old worker's handles). These were measured with
+  the log in rig-durable's own pool, which P3-07b replaced: with the log in the vault's
+  pool a sweep of all 124 points (one round, load up to 2.4) gave a median of 5.7 ms to
+  open the log (13.6 ms at most; it is a second connection on a pool already held, with
+  nothing to wait for), 141 ms to open the vault (it now waits for the old worker's
+  handles alone), 84 ms from the `resume` call to the first live step (median of all
+  points, 149 ms at most) and 420 ms from the new worker's start to it at the last
+  point. The table above was not measured again.
 - Two full sweeps of all 124 kill points, at a higher load (up to 2.6: the sweep itself
   loads the machine), each gave a median of 63 ms, with a maximum of 92 and 91 ms.
 
@@ -276,15 +325,14 @@ durable. The one-minute load was 0.65 to 1.49 before each point, and 1.48 after 
 
 These are for new rig-durable rows; rig-durable is not changed here.
 
-1. **One OPFS pool per origin.** `OpfsStorage::open` installs one pool VFS over the OPFS
-   directory `rig-durable` for the whole origin, and the worker that installed it holds
-   every file in it. Robsidian keeps one leader worker per vault, under a Web Lock per
-   vault, so the agent can run in one tab only, whatever vault the other tabs hold. And the
-   log cannot live in the pool the vault's leader already holds (`robsidian/<VaultId>/`),
-   since rig-durable opens its own connection and `SqliteStorage::init` is crate-private.
-   A rig-durable row could add `OpfsStorage::open_in(directory, name)`, a pool and VFS per
-   directory, or a public way to build the storage on a connection the host opened. The
-   log would then be `robsidian/<VaultId>/agent.sqlite3`, under the vault's own lock.
+1. **One OPFS pool per origin.** (Settled by rig-durable's D-17 and P3-07b.)
+   `OpfsStorage::open` installs one pool VFS over the OPFS directory `rig-durable` for the
+   whole origin, and the worker that installed it holds every file in it. With one leader
+   worker per vault, that let the agent run in one tab only, whatever vault the other tabs
+   held, and the log could not live in the vault's own pool, since `SqliteStorage::init` was
+   crate-private. D-17 added `OpfsStorage::open_in(directory, name)` and
+   `OpfsStorage::from_connection(conn)` (with `rusqlite` re-exported); this row opens the
+   log with the second, on the vault's own pool, under the vault's own lock.
 2. **D-14's two numbers.** Resume to the first live step: 86 ms (median of three) for the
    longest run, on wasm32 with OPFS, against a threshold of a second. The log of one run,
    forks counted: 333 KB for 15 turns, 667 KB with one answer again, 2.25 MB with a fork
@@ -298,7 +346,8 @@ These are for new rig-durable rows; rig-durable is not changed here.
 3. **The OPFS backend held under real kills.** 124 kills by reload or `terminate()`, at
    every append of the longest run and on both sides of its commit: every committed event
    was there after the kill, and none that was cut before its commit. A new worker opened
-   the log in 51 ms (median), retrying while the old worker's handles were released.
+   the log in 51 ms (median), retrying while the old worker's handles were released. (The
+   same 124 kills with the log in the vault's pool, P3-07b: all passed.)
 
 ## Left to other rows
 

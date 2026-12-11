@@ -53,6 +53,18 @@ fn fail(what: &str, e: impl std::fmt::Display) -> JsValue {
     JsValue::from_str(&format!("{what}: {e}"))
 }
 
+/// An error with its causes, for the script's report.
+fn chain(error: &dyn std::error::Error) -> String {
+    let mut text = error.to_string();
+    let mut source = error.source();
+    while let Some(cause) = source {
+        text.push_str(": ");
+        text.push_str(&cause.to_string());
+        source = cause.source();
+    }
+    text
+}
+
 fn script_named(name: &str) -> Result<Arc<Script>, JsValue> {
     script::scripts()
         .into_iter()
@@ -79,7 +91,8 @@ fn probe(report: &js_sys::Function) -> ToolProbe {
 
 /// Opens the vault `id` in OPFS. After a reload or a terminated worker the old worker's
 /// handles outlive it for a moment, so a busy pool is tried again, as the web host does.
-async fn open_vault(id: VaultId, env: &Arc<dyn Env>) -> Result<Vault, JsValue> {
+/// Returns the vault and the storage it was built on, whose pool holds the run log too.
+async fn open_vault(id: VaultId, env: &Arc<dyn Env>) -> Result<(Vault, SqliteVault), JsValue> {
     let until = performance_now() + 10_000.0;
     let sqlite = loop {
         match SqliteVault::open_browser(id, Arc::clone(env)).await {
@@ -90,15 +103,51 @@ async fn open_vault(id: VaultId, env: &Arc<dyn Env>) -> Result<Vault, JsValue> {
             Err(e) => return Err(fail("open the vault", e)),
         }
     };
-    Vault::open(VaultConfig::from_sqlite(sqlite, Arc::clone(env)))
+    let vault = Vault::open(VaultConfig::from_sqlite(sqlite.clone(), Arc::clone(env)))
         .await
-        .map_err(|e| fail("open the vault", e))
+        .map_err(|e| fail("open the vault", e))?;
+    Ok((vault, sqlite))
 }
 
-async fn open_log(id: VaultId, env: &Arc<dyn Env>) -> Result<OpfsStorage, JsValue> {
-    robsidian_core::agent::log::open_browser(id, env.as_ref())
-        .await
-        .map_err(|e| fail("open the log", e))
+thread_local! {
+    /// The mutation of `run.mjs --two-tabs --mutation old-pool`: the run log in rig-durable's
+    /// own pool for the origin, as P3-07 kept it, instead of in the vault's pool.
+    static ORIGIN_POOL: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Puts this worker's run logs in rig-durable's pool for the origin (the old way), for the
+/// mutation check of the two-tab test.
+#[wasm_bindgen]
+pub fn use_origin_pool() {
+    ORIGIN_POOL.with(|on| on.set(true));
+}
+
+/// The run log: a file of its own in the vault's pool, under the vault's hold on it.
+async fn open_log(id: VaultId, sqlite: &SqliteVault) -> Result<OpfsStorage, JsValue> {
+    if ORIGIN_POOL.with(Cell::get) {
+        return OpfsStorage::open(&format!("agent-{id}.sqlite3"))
+            .await
+            .map_err(|e| fail("open the log", chain(&e)));
+    }
+    robsidian_core::agent::log::open_browser(sqlite).map_err(|e| fail("open the log", chain(&e)))
+}
+
+/// A third tab's try at a vault another worker holds: opens it once, with no waiting, and
+/// says whether it could. The vault's lock is what keeps a second tab of the same vault out
+/// of its run log.
+#[wasm_bindgen]
+pub async fn contend(vault: String) -> Result<String, JsValue> {
+    let id = parse_vault(&vault)?;
+    match SqliteVault::open_browser(id, common::env()).await {
+        Ok(sqlite) => {
+            let _ = sqlite.close();
+            Ok(json!({ "opened": true }).to_string())
+        }
+        Err(e) => Ok(
+            json!({ "opened": false, "kind": format!("{:?}", e.kind()).to_lowercase() })
+                .to_string(),
+        ),
+    }
 }
 
 fn parse_vault(id: &str) -> Result<VaultId, JsValue> {
@@ -211,7 +260,7 @@ pub async fn reference(
     let env = common::env();
     let id = parse_vault(&vault)?;
     let script = script_named(&script)?;
-    let vault = open_vault(id, &env).await?;
+    let (vault, sqlite) = open_vault(id, &env).await?;
     for (path, text) in FIXTURE {
         vault
             .create_note(
@@ -225,7 +274,7 @@ pub async fn reference(
         .ready()
         .await
         .map_err(|e| fail("index the vault", e))?;
-    let log = open_log(id, &env).await?;
+    let log = open_log(id, &sqlite).await?;
     let appends = Rc::new(RefCell::new(Vec::new()));
     let seen = Rc::clone(&appends);
     let switch = KillSwitch::new(log.clone(), None).on_append(Arc::new(move |a: &Appended| {
@@ -311,7 +360,7 @@ pub async fn first(
     let env = common::env();
     let id = parse_vault(&vault)?;
     let script = script_named(&script)?;
-    let vault = open_vault(id, &env).await?;
+    let (vault, sqlite) = open_vault(id, &env).await?;
     for (path, text) in FIXTURE {
         vault
             .create_note(
@@ -325,7 +374,7 @@ pub async fn first(
         .ready()
         .await
         .map_err(|e| fail("index the vault", e))?;
-    let log = open_log(id, &env).await?;
+    let log = open_log(id, &sqlite).await?;
     let at = KillAt {
         append,
         when: if after_commit {
@@ -366,9 +415,9 @@ pub async fn second(
     let env = common::env();
     let id = parse_vault(&vault)?;
     let script = script_named(&script)?;
-    let vault = open_vault(id, &env).await?;
+    let (vault, sqlite) = open_vault(id, &env).await?;
     let t_vault = performance_now();
-    let log = open_log(id, &env).await?;
+    let log = open_log(id, &sqlite).await?;
     let t_log = performance_now();
 
     // The time of the commit of `RunResumed`, and of the first append after it: the first

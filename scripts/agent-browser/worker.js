@@ -3,13 +3,14 @@
 // `crates/core/examples/agent_browser.rs`, says `ready`, then runs one call of it per
 // message. Everything it says is JSON text: `tool` and `killed` reports while a call runs,
 // then the call's `result`.
-import init, { first, reference, second } from "./pkg/agent_browser.js";
+import init, { contend, first, reference, second, use_origin_pool } from "./pkg/agent_browser.js";
 
 const started = performance.now();
 await init();
+if (new URL(import.meta.url).searchParams.get("log") === "origin") use_origin_pool();
 const initMs = performance.now() - started;
 
-const calls = { first, reference, second };
+const calls = { contend, first, reference, second };
 const report = (text) => postMessage(text);
 
 onmessage = async (e) => {

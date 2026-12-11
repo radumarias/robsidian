@@ -16,8 +16,12 @@ use crate::storage::{StorageError, StorageErrorKind};
 
 /// The database's name inside the pool.
 const DATABASE: &str = "/vault.sqlite3";
-/// The database and its journal need two slots; the rest is headroom.
-const POOL_CAPACITY: usize = 6;
+/// The pool's slots: the vault's database and its journal need two, the agent's run log
+/// (`agent::log`, feature `agent`) three of its own (its database, its journal during each
+/// write and one for a statement journal, as rig-durable asks of a host's pool), and three
+/// are headroom. It was 6 before the log moved into the pool; a pool that exists grows to
+/// this on its next open.
+const POOL_CAPACITY: usize = 8;
 /// The OPFS directory that holds one directory per vault.
 const ROOT_DIRECTORY: &str = "robsidian";
 
@@ -54,6 +58,27 @@ pub(super) async fn open(vault_id: VaultId, env: Arc<dyn Env>) -> Result<Db, Sto
     let mut db = Db::new(env, Flavour::Browser, opened, None, true);
     db.pool = Some(pool);
     Ok(db)
+}
+
+/// A second connection to the file `file` of the vault's own pool, on the vault's VFS
+/// `rbs-<VaultId>`: the agent's run log (`agent::log::open_browser`), which is a file of its
+/// own, never the vault's database. It exists only while this worker has the vault's pool
+/// installed, which the vault's Web Lock lets one worker per vault do.
+///
+/// # Errors
+///
+/// `closed` when the vault was closed and its pool paused; SQLite's own error.
+#[cfg(feature = "agent")]
+pub(super) fn open_file(db: &Db, file: &str) -> Result<Connection, StorageError> {
+    match &db.pool {
+        Some(pool) if !pool.is_paused() => {}
+        _ => return Err(StorageError::new(StorageErrorKind::Closed)),
+    }
+    Ok(Connection::open_with_flags_and_vfs(
+        file,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE,
+        format!("rbs-{}", db.vault_id).as_str(),
+    )?)
 }
 
 /// The OPFS row of the mapping table in `docs/design/storage.md`.
